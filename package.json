@@ -6,6 +6,7 @@
   "description": "선거여론조사 결과통계표 자동 검산 엔진 (0단계: 구조화 데이터 기반 규칙 엔진)",
   "scripts": {
     "test": "node test/rules.test.mjs",
-    "check": "node cli.mjs"
+    "check": "node cli.mjs",
+    "build": "node viewer/build.mjs"
   }
 }

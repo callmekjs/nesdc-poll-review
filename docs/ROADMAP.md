@@ -1,5 +1,22 @@
 # 개발 로드맵
 
+## 담당 경계 (중요)
+
+이 저장소(Claude 담당)는 **PDF 파일을 직접 읽거나 쓰지 않는다.** PDF 추출·주석 생성 등
+PDF 바이너리를 다루는 작업은 별도 모듈(Codex 담당)에서 진행한다.
+
+두 작업의 연결점은 `docs/SCHEMA.md`에 정의된 bundle JSON 하나뿐이다.
+
+```text
+[ PDF 3종 ] --(Codex: 추출·구조화)--> [ bundle JSON (docs/SCHEMA.md) ] --(Claude: 검산·UI)--> [ 검토 결과 ]
+```
+
+- Codex 쪽 산출물이 이 JSON 스키마를 그대로 따르면, `viewer/index.html`의 "JSON 불러오기"로
+  바로 가져와 검산할 수 있다.
+- 거꾸로 Claude 쪽 UI는 PDF 업로드·렌더링·주석 기능을 만들지 않고, 대신 각 표에
+  `source_file`/`pdf_page`/`printed_page` 메타데이터 입력란만 제공해 추후 연동을 준비해둔다.
+- 3단계(원본 PDF에 하이라이트 표시, 주석 사본 생성)는 PDF를 직접 다루는 작업이므로 Codex 담당이다.
+
 ## 0단계 — 통계표 검산 엔진 (현재, 완료)
 
 - `engine/rules.mjs`: 의존성 없는 순수 JS 규칙 엔진 (Node + 브라우저 공용)

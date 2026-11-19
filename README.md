@@ -1,11 +1,12 @@
-# 선거여론조사 자동 검토 시스템 — 0단계: 통계표 검산 엔진
+# 선거여론조사 자동 검토 시스템 — 0단계: 통계표 검산 엔진 + MVP UI
 
 원본 요구사항·실제 검토 경험 인수인계 문서는 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)에 있습니다.
 전체 개발 단계 계획은 [docs/ROADMAP.md](docs/ROADMAP.md)를 참고하세요.
 
-이 저장소의 현재 상태: **PDF를 아직 읽지 않습니다.** 사람이 표를 구조화된 JSON으로 옮기면
-(형식은 [docs/SCHEMA.md](docs/SCHEMA.md)), 그 숫자를 검산하는 규칙 엔진만 구현되어 있습니다.
-PDF 추출은 1단계입니다.
+**담당 경계**: 이 저장소는 PDF 파일을 직접 읽거나 쓰지 않습니다. PDF 추출·주석 생성은 별도
+모듈(Codex 담당)이 처리하고, 이 저장소는 그 결과(또는 사람이 직접 입력한) 구조화 JSON을
+검산하고 보여주는 UI까지를 담당합니다. 연결 지점은 [docs/SCHEMA.md](docs/SCHEMA.md)의 bundle
+JSON 하나뿐입니다 — 자세한 내용은 `docs/ROADMAP.md`의 "담당 경계" 절 참고.
 
 ## 왜 이렇게 만들었나
 
@@ -28,18 +29,36 @@ node test/rules.test.mjs
 node cli.mjs examples/17324_sample.json --csv
 ```
 
-브라우저 뷰어(파일 하나로 끝나는 오프라인 UI, JSON 붙여넣기/업로드 → 결과 표):
+브라우저 MVP(파일 하나로 끝나는 오프라인 앱 — 조사 건 관리, 표/분기/외부비교 입력 양식,
+JSON 가져오기·내보내기, 검토 결과 대시보드까지 포함):
 
 ```powershell
 Start-Process viewer\index.html
 ```
 
-`viewer/index.html`은 `viewer/template.html` + `engine/rules.mjs`를 합쳐 자동 생성됩니다.
-엔진 코드를 고치면 반드시 다시 빌드하세요:
+`viewer/index.html`은 `viewer/template.html`(UI) + `engine/rules.mjs`(규칙 엔진)를 합쳐
+자동 생성됩니다. 둘 중 하나라도 고치면 반드시 다시 빌드하세요:
 
 ```powershell
 node viewer/build.mjs
 ```
+
+### MVP UI가 하는 일
+
+- **조사 건(case) 관리**: 왼쪽 사이드바에서 조사 건을 만들고 전환합니다. 모든 데이터는
+  브라우저의 `localStorage`에 저장되어 새로고침해도 남아 있습니다(서버·DB 없음).
+- **표 입력**: 표 제목/페이지 등 메타데이터, 응답 항목(열, 소계 포함), 행(사례수·응답값)을
+  양식으로 입력합니다 — JSON을 몰라도 됩니다.
+- **조건부 문항 / 외부 조사 비교 / 가중평균 역산**: 각각 전용 입력 양식이 있습니다.
+- **JSON 탭**: 현재 데이터를 JSON으로 보거나, 파일/붙여넣기로 가져옵니다. PDF 추출 모듈이
+  `docs/SCHEMA.md` 형식으로 만든 결과물을 그대로 가져오는 연결점입니다.
+- **검토 결과 탭**: 규칙 엔진을 실행하고 판정별 필터, 근거(evidence) 상세 보기, JSON/CSV
+  내보내기를 제공합니다.
+- **예시 불러오기 / 전체 내보내기·가져오기**: `examples/`의 3개 예시를 새 조사 건으로
+  불러오거나, 모든 조사 건을 파일 하나로 백업·이전할 수 있습니다.
+
+`file://`로 직접 열어도 동작하도록 `<script type="module">`을 쓰지 않고 엔진 코드를 그대로
+인라인했습니다(브라우저가 로컬 파일 간 모듈 import를 CORS로 막는 문제 회피).
 
 ## 디렉터리 구조
 

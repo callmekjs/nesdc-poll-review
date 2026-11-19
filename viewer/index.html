@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>선거여론조사 검토 결과 뷰어 (0단계)</title>
+<title>선거여론조사 검토 시스템 (0단계 MVP)</title>
 <style>
   :root {
     --bg: #f5f6f8;
@@ -12,6 +12,8 @@
     --text: #1f2430;
     --muted: #6b7280;
     --accent: #2b5fd9;
+    --accent-dark: #1d46ab;
+    --danger: #c0392b;
     --error-bg: #fde8e8;
     --error-text: #9b1c1c;
     --review-bg: #fff3cd;
@@ -22,133 +24,177 @@
     --notcheck-text: #4b4f5a;
   }
   * { box-sizing: border-box; }
+  html, body { height: 100%; }
   body {
     margin: 0;
     font-family: "Malgun Gothic", "맑은 고딕", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
     background: var(--bg);
     color: var(--text);
-    padding: 20px;
+    font-size: 13.5px;
   }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  .subtitle { color: var(--muted); font-size: 13px; margin-bottom: 18px; }
-  .panel {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 16px;
-    margin-bottom: 16px;
-  }
-  .panel h2 { font-size: 15px; margin: 0 0 10px; }
-  textarea {
-    width: 100%;
-    min-height: 160px;
-    font-family: Consolas, "D2Coding", monospace;
-    font-size: 12.5px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 10px;
-    resize: vertical;
-  }
-  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-  button, .btn {
+  button {
     background: var(--accent);
     color: white;
     border: none;
     border-radius: 6px;
-    padding: 8px 14px;
+    padding: 7px 13px;
     font-size: 13px;
     cursor: pointer;
+    font-family: inherit;
   }
+  button:hover { background: var(--accent-dark); }
   button.secondary { background: #e5e7eb; color: var(--text); }
-  button:disabled { opacity: 0.5; cursor: not-allowed; }
-  input[type="file"] { font-size: 13px; }
-  .examples a { margin-right: 10px; font-size: 12.5px; color: var(--accent); cursor: pointer; text-decoration: underline; }
-  .summary { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
-  .pill {
-    border-radius: 999px;
-    padding: 4px 12px;
-    font-size: 12.5px;
-    font-weight: 600;
-    cursor: pointer;
-    border: 1px solid transparent;
-    opacity: 0.55;
+  button.secondary:hover { background: #d8dce2; }
+  button.danger { background: var(--error-bg); color: var(--error-text); }
+  button.danger:hover { background: #f8c9c9; }
+  button.btn-xs { padding: 3px 8px; font-size: 11.5px; border-radius: 4px; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  input[type="text"], input[type="number"], input[type="file"], select, textarea {
+    font-family: inherit; font-size: 12.5px;
+    border: 1px solid var(--border); border-radius: 5px; padding: 5px 7px;
+    background: white; color: var(--text);
   }
+  input[type="number"] { width: 90px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .muted { color: var(--muted); font-size: 11.5px; }
+
+  #app { display: flex; height: 100vh; }
+  #sidebar {
+    width: 260px; flex: none; background: var(--panel); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .sidebar-head { padding: 14px 14px 8px; }
+  .sidebar-head h1 { font-size: 15px; margin: 0 0 8px; }
+  #caseList { flex: 1; overflow-y: auto; padding: 0 8px; }
+  .case-item {
+    padding: 9px 10px; border-radius: 6px; cursor: pointer; margin-bottom: 4px; border: 1px solid transparent;
+  }
+  .case-item:hover { background: #f0f1f4; }
+  .case-item.active { background: #e8edfc; border-color: #c3d0f5; }
+  .case-item .title { font-weight: 600; font-size: 13px; }
+  .case-item .sub { color: var(--muted); font-size: 11px; margin-top: 2px; }
+  .case-item .badges { margin-top: 5px; display: flex; gap: 4px; flex-wrap: wrap; }
+  .mini-pill { font-size: 10px; padding: 1px 6px; border-radius: 999px; font-weight: 700; }
+  .mini-pill.err { background: var(--error-bg); color: var(--error-text); }
+  .mini-pill.rev { background: var(--review-bg); color: var(--review-text); }
+  .mini-pill.ok { background: var(--normal-bg); color: var(--normal-text); }
+  .sidebar-foot { padding: 10px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+  .sidebar-foot .examples { display: flex; gap: 4px; flex-wrap: wrap; }
+
+  #main { flex: 1; overflow-y: auto; padding: 20px 26px; }
+  #noCaseMsg { color: var(--muted); padding: 60px 0; text-align: center; font-size: 14px; }
+
+  #caseHeader { margin-bottom: 14px; }
+  #caseHeader .title-input { font-size: 19px; font-weight: 700; border: 1px solid transparent; padding: 4px 6px; width: 60%; border-radius: 6px; }
+  #caseHeader .title-input:hover, #caseHeader .title-input:focus { border-color: var(--border); background: #fafbfc; }
+  .meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin-top: 8px; max-width: 760px; }
+  .meta-grid label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+  .meta-grid input { width: 100%; }
+
+  #tabBar { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 14px; flex-wrap: wrap; }
+  #tabBar button { background: transparent; color: var(--text); border-radius: 6px 6px 0 0; padding: 8px 14px; font-size: 12.5px; }
+  #tabBar button:hover { background: #eef0f4; }
+  #tabBar button.active { background: var(--panel); border: 1px solid var(--border); border-bottom-color: var(--panel); font-weight: 700; color: var(--accent); margin-bottom: -1px; }
+
+  .hint-banner {
+    background: #eef2ff; border: 1px solid #c7d2fe; color: #3730a3; border-radius: 6px;
+    padding: 9px 13px; font-size: 12px; margin-bottom: 12px; line-height: 1.5;
+  }
+  .empty { color: var(--muted); padding: 18px 0; font-size: 12.5px; }
+
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px; overflow: hidden; }
+  .card-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; }
+  .card-head strong { flex: none; }
+  .card-head .muted { flex: 1; }
+  .card-body { padding: 14px; border-top: 1px solid var(--border); background: #fafbfc; }
+
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .form-grid .field label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+  .form-grid .field input, .form-grid .field select { width: 100%; }
+
+  h3.section-title { font-size: 12.5px; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); margin: 14px 0 8px; }
+
+  table.editor-table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  table.editor-table th, table.editor-table td { border: 1px solid var(--border); padding: 5px 6px; text-align: left; }
+  table.editor-table th { background: #f0f1f4; white-space: nowrap; }
+  table.editor-table input { width: 100%; min-width: 64px; }
+  .table-scroll { overflow-x: auto; }
+  .col-id-badge { font-family: Consolas, monospace; color: var(--accent); font-size: 10.5px; display: block; margin-top: 2px; }
+
+  .entry-row { border: 1px solid var(--border); border-radius: 6px; padding: 10px; margin-bottom: 8px; background: #fafbfc; }
+  .entry-row .row { margin-bottom: 6px; }
+
+  .summary { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 14px; }
+  .pill { border-radius: 999px; padding: 4px 12px; font-size: 12px; font-weight: 700; cursor: pointer; border: 1px solid transparent; opacity: .5; }
   .pill.active { opacity: 1; }
   .pill[data-k="오류 확인"] { background: var(--error-bg); color: var(--error-text); }
   .pill[data-k="추가 확인 필요"] { background: var(--review-bg); color: var(--review-text); }
   .pill[data-k="정상 또는 설명 가능"] { background: var(--normal-bg); color: var(--normal-text); }
   .pill[data-k="검사 불가"] { background: var(--notcheck-bg); color: var(--notcheck-text); }
-  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-  th, td { border-bottom: 1px solid var(--border); padding: 7px 8px; text-align: left; vertical-align: top; }
-  th { background: #f0f1f4; position: sticky; top: 0; }
+  .pill.total { background: #eef0f4; color: var(--text); }
+
+  table.results-table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  table.results-table th, table.results-table td { border-bottom: 1px solid var(--border); padding: 7px 8px; text-align: left; vertical-align: top; }
+  table.results-table th { background: #f0f1f4; position: sticky; top: 0; }
+  td.cls-badge { font-weight: 700; white-space: nowrap; border-radius: 4px; }
   tr.cls-오류확인 td.cls-badge { background: var(--error-bg); color: var(--error-text); }
   tr.cls-추가확인필요 td.cls-badge { background: var(--review-bg); color: var(--review-text); }
   tr.cls-정상또는설명가능 td.cls-badge { background: var(--normal-bg); color: var(--normal-text); }
   tr.cls-검사불가 td.cls-badge { background: var(--notcheck-bg); color: var(--notcheck-text); }
-  td.cls-badge { font-weight: 700; white-space: nowrap; border-radius: 4px; }
-  .explain { max-width: 420px; white-space: pre-wrap; }
-  .error-box {
-    background: var(--error-bg);
-    color: var(--error-text);
-    border: 1px solid #f3b4b4;
-    border-radius: 6px;
-    padding: 10px 14px;
-    font-size: 13px;
-    margin-top: 10px;
-    white-space: pre-wrap;
+  .explain { max-width: 440px; white-space: pre-wrap; }
+  .results-wrap { max-height: 60vh; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+  details.evidence { margin-top: 5px; }
+  details.evidence summary { cursor: pointer; color: var(--accent); font-size: 11px; }
+  details.evidence pre { background: #f0f1f4; padding: 8px; border-radius: 5px; font-size: 10.5px; overflow-x: auto; }
+
+  textarea#jsonTextarea { width: 100%; min-height: 50vh; font-family: Consolas, "D2Coding", monospace; font-size: 12px; }
+
+  #toast {
+    position: fixed; bottom: 18px; right: 18px; display: flex; flex-direction: column; gap: 6px; z-index: 100;
   }
-  .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
-  .table-wrap { max-height: 60vh; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
-  footer { color: var(--muted); font-size: 11.5px; margin-top: 24px; }
+  .toast-msg {
+    background: #1f2430; color: white; padding: 9px 14px; border-radius: 6px; font-size: 12.5px;
+    box-shadow: 0 2px 10px rgba(0,0,0,.2); max-width: 360px;
+  }
+  .toast-msg.err { background: var(--danger); }
 </style>
 </head>
 <body>
 
-<h1>선거여론조사 결과통계표 검토 결과 뷰어 (0단계)</h1>
-<div class="subtitle">
-  인터넷 연결이나 설치가 필요 없는 오프라인 전용 페이지입니다. 이 HTML 파일을 그대로 더블클릭해서 열어도 동작합니다.
-  구조화된 JSON(검증 대상 데이터)을 붙여넣거나 업로드하면 산술 규칙만으로 결과를 검산합니다 — AI가 숫자를 추측하지 않습니다.
+<div id="app">
+  <aside id="sidebar">
+    <div class="sidebar-head">
+      <h1>선거여론조사 검토</h1>
+      <button id="newCaseBtn" data-action="new-case" style="width:100%;">+ 새 조사 건</button>
+    </div>
+    <div id="caseList"></div>
+    <div class="sidebar-foot">
+      <div class="muted">예시 불러오기 (새 조사 건 생성)</div>
+      <div class="examples">
+        <button class="btn-xs secondary" data-action="load-example" data-name="17324">17324</button>
+        <button class="btn-xs secondary" data-action="load-example" data-name="16847">16847</button>
+        <button class="btn-xs secondary" data-action="load-example" data-name="imsil">임실군</button>
+      </div>
+      <button class="secondary" data-action="export-all">전체 내보내기(JSON)</button>
+      <button class="secondary" data-action="import-all-trigger">전체 가져오기(JSON)</button>
+    </div>
+    <input type="file" id="importAllFile" accept="application/json" style="display:none;" />
+    <input type="file" id="importCaseJsonFile" accept="application/json" style="display:none;" />
+  </aside>
+
+  <main id="main">
+    <div id="noCaseMsg">왼쪽에서 "+ 새 조사 건"을 눌러 시작하거나, 예시를 불러와 보세요.<br/>
+      <span class="muted">PDF를 자동으로 읽는 기능은 별도 모듈(추출 담당)에서 연동 예정이며, 지금은 표 값을 직접 입력하거나 JSON으로 불러옵니다.</span>
+    </div>
+    <div id="caseView" style="display:none;">
+      <div id="caseHeader"></div>
+      <nav id="tabBar"></nav>
+      <div id="tabContent"></div>
+    </div>
+  </main>
 </div>
 
-<div class="panel">
-  <h2>1. 입력 데이터</h2>
-  <div class="row">
-    <input type="file" id="fileInput" accept="application/json" />
-    <span class="examples" id="exampleLinks"></span>
-  </div>
-  <div class="hint">또는 아래에 JSON을 직접 붙여넣으세요. 형식은 docs/SCHEMA.md 참고.</div>
-  <textarea id="jsonInput" placeholder='{"tables": [ ... ], "branches": [ ... ], "external_comparisons": [ ... ] }'></textarea>
-  <div class="row" style="margin-top:10px;">
-    <button id="runBtn">검산 실행</button>
-    <button class="secondary" id="clearBtn">지우기</button>
-  </div>
-  <div id="errorBox" class="error-box" style="display:none;"></div>
-</div>
-
-<div class="panel" id="resultsPanel" style="display:none;">
-  <h2>2. 검토 결과</h2>
-  <div class="summary" id="summaryPills"></div>
-  <div class="row" style="margin-top:12px; margin-bottom:10px;">
-    <button class="secondary" id="exportJsonBtn">JSON으로 내보내기</button>
-    <button class="secondary" id="exportCsvBtn">CSV로 내보내기(Excel)</button>
-  </div>
-  <div class="table-wrap">
-    <table id="resultsTable">
-      <thead>
-        <tr>
-          <th>판정</th><th>규칙</th><th>파일</th><th>쪽</th><th>표</th><th>행/열</th>
-          <th>관찰값</th><th>기대값</th><th>차이</th><th>설명</th>
-        </tr>
-      </thead>
-      <tbody id="resultsBody"></tbody>
-    </table>
-  </div>
-</div>
-
-<footer>
-  원본 PDF는 이 페이지에서 수정되지 않습니다. 이 도구는 산술 검산만 수행하며, 모든 "오류 확인/추가 확인 필요" 결과는
-  담당자가 원문을 다시 확인한 뒤 최종 판단해야 합니다 (README §16 열째 원칙).
-</footer>
+<div id="toast"></div>
 
 <script>
 // 이 블록은 engine/rules.mjs에서 viewer/build.mjs로 자동 생성됨. 직접 수정하지 말 것.
@@ -902,127 +948,27 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
   "use strict";
   const { review, Classification } = PollRules;
 
-  const EXAMPLES = {
-    "17324 사례": "../examples/17324_sample.json",
-    "16847 사례": "../examples/16847_sample.json",
-    "임실군 사례": "../examples/imsil_sample.json",
-  };
-
-  const exampleLinksEl = document.getElementById("exampleLinks");
-  for (const [label, path] of Object.entries(EXAMPLES)) {
-    const a = document.createElement("a");
-    a.textContent = `예시: ${label}`;
-    a.title = path;
-    a.addEventListener("click", async () => {
-      try {
-        const res = await fetch(path);
-        const text = await res.text();
-        document.getElementById("jsonInput").value = text;
-      } catch (e) {
-        showError(
-          "예시 파일을 불러오지 못했습니다. file:// 로 직접 연 경우 브라우저가 로컬 fetch를 막을 수 있습니다.\n" +
-            "이 경우 examples/ 폴더의 JSON 파일을 열어 내용을 복사해 붙여넣어 주세요.\n(" + e.message + ")"
-        );
-      }
-    });
-    exampleLinksEl.appendChild(a);
-  }
-
-  document.getElementById("fileInput").addEventListener("change", (ev) => {
-    const file = ev.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      document.getElementById("jsonInput").value = reader.result;
-    };
-    reader.readAsText(file, "utf-8");
-  });
-
-  document.getElementById("clearBtn").addEventListener("click", () => {
-    document.getElementById("jsonInput").value = "";
-    document.getElementById("resultsPanel").style.display = "none";
-    hideError();
-  });
-
-  let lastFindings = [];
-  let activeFilters = new Set(Object.values(Classification));
-
-  function showError(msg) {
-    const box = document.getElementById("errorBox");
-    box.textContent = msg;
-    box.style.display = "block";
-  }
-  function hideError() {
-    document.getElementById("errorBox").style.display = "none";
-  }
-
-  function classRowKey(cls) {
-    return "cls-" + cls.replace(/\s+/g, "");
-  }
-
-  function renderResults(findings, summary) {
-    const panel = document.getElementById("resultsPanel");
-    panel.style.display = "block";
-
-    const pillsEl = document.getElementById("summaryPills");
-    pillsEl.innerHTML = "";
-    for (const cls of Object.values(Classification)) {
-      const count = summary.by_classification[cls] || 0;
-      const pill = document.createElement("span");
-      pill.className = "pill active";
-      pill.dataset.k = cls;
-      pill.textContent = `${cls}: ${count}건`;
-      pill.addEventListener("click", () => {
-        if (activeFilters.has(cls)) {
-          activeFilters.delete(cls);
-          pill.classList.remove("active");
-        } else {
-          activeFilters.add(cls);
-          pill.classList.add("active");
-        }
-        renderTable();
-      });
-      pillsEl.appendChild(pill);
-    }
-
-    const total = document.createElement("span");
-    total.className = "pill active";
-    total.style.background = "#eef0f4";
-    total.style.color = "#1f2430";
-    total.textContent = `전체: ${summary.total}건 (확인 필요: ${summary.needs_manual_review}건)`;
-    pillsEl.appendChild(total);
-
-    renderTable();
-  }
-
-  function renderTable() {
-    const body = document.getElementById("resultsBody");
-    body.innerHTML = "";
-    const rows = lastFindings.filter((f) => activeFilters.has(f.classification));
-    for (const f of rows) {
-      const tr = document.createElement("tr");
-      tr.className = classRowKey(f.classification);
-      tr.innerHTML = `
-        <td class="cls-badge">${esc(f.classification)}</td>
-        <td>${esc(f.rule_id)}</td>
-        <td>${esc(f.source_file ?? "-")}</td>
-        <td>${esc(f.pdf_page ?? "-")}</td>
-        <td>${esc(f.table_title ?? f.table_number ?? "-")}</td>
-        <td>${esc([f.row, f.column].filter(Boolean).join(" / ") || "-")}</td>
-        <td>${esc(f.observed ?? "-")}</td>
-        <td>${esc(f.expected ?? "-")}</td>
-        <td>${esc(f.difference ?? "-")}</td>
-        <td class="explain">${esc(f.explanation ?? "")}</td>
-      `;
-      body.appendChild(tr);
-    }
-  }
-
+  // ---------------------------------------------------------------------
+  // 유틸리티
+  // ---------------------------------------------------------------------
   function esc(v) {
-    const s = String(v);
+    const s = String(v === null || v === undefined ? "" : v);
     return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
-
+  function uid(prefix) {
+    return prefix + "_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  }
+  function slugify(label, existingIds) {
+    let base = String(label || "").trim().toLowerCase().replace(/[^a-z0-9ㄱ-ㅎㅏ-ㅣ가-힣]+/g, "_").replace(/^_+|_+$/g, "");
+    if (!base) base = "col";
+    let candidate = base;
+    let i = 1;
+    while (existingIds.includes(candidate)) {
+      i += 1;
+      candidate = base + "_" + i;
+    }
+    return candidate;
+  }
   function download(filename, content, mime) {
     const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
@@ -1034,56 +980,989 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
   }
-
-  document.getElementById("runBtn").addEventListener("click", () => {
-    hideError();
-    const raw = document.getElementById("jsonInput").value.trim();
-    if (!raw) {
-      showError("먼저 JSON 데이터를 입력하세요.");
+  function toast(msg, isErr) {
+    const box = document.getElementById("toast");
+    const el = document.createElement("div");
+    el.className = "toast-msg" + (isErr ? " err" : "");
+    el.textContent = msg;
+    box.appendChild(el);
+    setTimeout(() => el.remove(), isErr ? 6000 : 3000);
+  }
+  function setNumeric(obj, key, raw) {
+    if (raw === "" || raw === undefined || raw === null) {
+      delete obj[key];
       return;
     }
-    let bundle;
+    const n = Number(raw);
+    if (Number.isNaN(n)) return; // 입력 중(예: '-', '1.') — 다음 입력을 기다림
+    obj[key] = n;
+  }
+  function fmt(v) {
+    return v === null || v === undefined ? "-" : v;
+  }
+  // <input type="number"> 는 value="-" 를 허용하지 않으므로(콘솔 경고 발생) 빈 문자열을 사용
+  function numAttr(v) {
+    return v === null || v === undefined ? "" : v;
+  }
+
+  // ---------------------------------------------------------------------
+  // 저장소 (localStorage) — 조사 건(case) 단위로 bundle을 보관
+  // ---------------------------------------------------------------------
+  const STORAGE_KEY = "nesdc_review_cases_v1";
+
+  function loadState() {
     try {
-      bundle = JSON.parse(raw);
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return { cases: {}, activeCaseId: null };
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || !parsed.cases) return { cases: {}, activeCaseId: null };
+      return parsed;
     } catch (e) {
-      showError("JSON 형식이 올바르지 않습니다: " + e.message);
-      return;
+      console.warn("저장소 불러오기 실패", e);
+      return { cases: {}, activeCaseId: null };
     }
-    let result;
+  }
+  function saveState() {
     try {
-      result = review(bundle);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (e) {
-      showError("검산 중 오류가 발생했습니다: " + e.message);
-      return;
+      toast("브라우저 저장소에 저장하지 못했습니다: " + e.message, true);
     }
-    lastFindings = result.findings;
-    activeFilters = new Set(Object.values(Classification));
-    renderResults(result.findings, result.summary);
-  });
+  }
 
-  document.getElementById("exportJsonBtn").addEventListener("click", () => {
-    download(
-      "review_findings.json",
-      JSON.stringify({ generated_at: new Date().toISOString(), findings: lastFindings }, null, 2),
-      "application/json"
-    );
-  });
-
-  document.getElementById("exportCsvBtn").addEventListener("click", () => {
-    const cols = [
-      "finding_id", "rule_id", "classification", "impact", "survey_id", "source_file",
-      "pdf_page", "printed_page", "table_number", "table_title", "row", "column",
-      "observed", "expected", "difference", "unit", "requires_manual_review", "explanation",
-    ];
-    const escCsv = (v) => {
-      if (v === null || v === undefined) return "";
-      const s = typeof v === "object" ? JSON.stringify(v) : String(v);
-      return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  function emptyBundle() {
+    return { tables: [], branches: [], external_comparisons: [], weighted_average_checks: [] };
+  }
+  function makeCase(title) {
+    const id = uid("case");
+    const now = new Date().toISOString();
+    return {
+      id,
+      title: title || "새 조사 건",
+      survey_id: "",
+      agency: "",
+      period: "",
+      created_at: now,
+      updated_at: now,
+      bundle: emptyBundle(),
+      last_result: null, // { findings, summary, computed_at }
     };
-    const lines = [cols.join(",")];
-    for (const f of lastFindings) lines.push(cols.map((c) => escCsv(f[c])).join(","));
-    download("review_findings.csv", "﻿" + lines.join("\r\n"), "text/csv;charset=utf-8");
+  }
+
+  let state = loadState();
+  const uiState = {
+    activeCaseId: state.activeCaseId && state.cases[state.activeCaseId] ? state.activeCaseId : null,
+    activeTab: "tables",
+    openTableIdx: null,
+    resultFilter: null, // Set, lazily initialized when results computed
+  };
+
+  function getActiveCase() {
+    return uiState.activeCaseId ? state.cases[uiState.activeCaseId] : null;
+  }
+  function touch(kase) {
+    kase.updated_at = new Date().toISOString();
+  }
+
+  // ---------------------------------------------------------------------
+  // 렌더링
+  // ---------------------------------------------------------------------
+  const TABS = [
+    { key: "tables", label: "표 입력" },
+    { key: "branches", label: "조건부 문항" },
+    { key: "external", label: "외부 조사 비교" },
+    { key: "weighted", label: "가중평균 역산" },
+    { key: "json", label: "JSON" },
+    { key: "results", label: "검토 결과" },
+  ];
+
+  function renderAll() {
+    renderSidebar();
+    const kase = getActiveCase();
+    document.getElementById("noCaseMsg").style.display = kase ? "none" : "block";
+    document.getElementById("caseView").style.display = kase ? "block" : "none";
+    if (!kase) return;
+    renderCaseHeader(kase);
+    renderTabBar();
+    renderActiveTab();
+  }
+
+  function caseBadgeCounts(kase) {
+    if (!kase.last_result) return null;
+    return kase.last_result.summary.by_classification || {};
+  }
+
+  function renderSidebar() {
+    const list = document.getElementById("caseList");
+    const cases = Object.values(state.cases).sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1));
+    if (cases.length === 0) {
+      list.innerHTML = '<div class="muted" style="padding:10px;">아직 조사 건이 없습니다.</div>';
+      return;
+    }
+    list.innerHTML = cases
+      .map((c) => {
+        const badges = caseBadgeCounts(c);
+        let badgeHtml = "";
+        if (badges) {
+          const err = badges[Classification.ERROR_CONFIRMED] || 0;
+          const rev = badges[Classification.NEEDS_REVIEW] || 0;
+          const ok = badges[Classification.NORMAL] || 0;
+          badgeHtml = `<div class="badges">
+            ${err ? `<span class="mini-pill err">오류 ${err}</span>` : ""}
+            ${rev ? `<span class="mini-pill rev">확인 ${rev}</span>` : ""}
+            ${ok ? `<span class="mini-pill ok">정상 ${ok}</span>` : ""}
+          </div>`;
+        }
+        return `<div class="case-item ${c.id === uiState.activeCaseId ? "active" : ""}" data-action="select-case" data-id="${c.id}">
+          <div class="title">${esc(c.title || "(제목 없음)")}</div>
+          <div class="sub">${esc(c.survey_id || "등록번호 미입력")} · 표 ${c.bundle.tables.length}개</div>
+          ${badgeHtml}
+        </div>`;
+      })
+      .join("");
+  }
+
+  function renderCaseHeader(kase) {
+    document.getElementById("caseHeader").innerHTML = `
+      <input class="title-input" type="text" value="${esc(kase.title)}" data-field="case-title" />
+      <div class="meta-grid">
+        <div class="field"><label>조사 등록번호</label><input type="text" value="${esc(kase.survey_id)}" data-field="case-survey" /></div>
+        <div class="field"><label>조사기관</label><input type="text" value="${esc(kase.agency)}" data-field="case-agency" /></div>
+        <div class="field"><label>조사기간</label><input type="text" value="${esc(kase.period)}" data-field="case-period" /></div>
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <button class="danger btn-xs" data-action="delete-case" data-id="${kase.id}">이 조사 건 삭제</button>
+      </div>
+    `;
+  }
+
+  function renderTabBar() {
+    document.getElementById("tabBar").innerHTML = TABS.map((t) => {
+      const kase = getActiveCase();
+      let count = "";
+      if (t.key === "tables") count = ` (${kase.bundle.tables.length})`;
+      if (t.key === "branches") count = ` (${kase.bundle.branches.length})`;
+      if (t.key === "external") count = ` (${kase.bundle.external_comparisons.length})`;
+      if (t.key === "weighted") count = ` (${kase.bundle.weighted_average_checks.length})`;
+      if (t.key === "results" && kase.last_result) count = ` (${kase.last_result.summary.total})`;
+      return `<button class="${uiState.activeTab === t.key ? "active" : ""}" data-action="switch-tab" data-tab="${t.key}">${t.label}${count}</button>`;
+    }).join("");
+  }
+
+  function renderActiveTab() {
+    const kase = getActiveCase();
+    const el = document.getElementById("tabContent");
+    switch (uiState.activeTab) {
+      case "tables":
+        el.innerHTML = renderTablesTab(kase);
+        break;
+      case "branches":
+        el.innerHTML = renderBranchesTab(kase);
+        break;
+      case "external":
+        el.innerHTML = renderExternalTab(kase);
+        break;
+      case "weighted":
+        el.innerHTML = renderWeightedTab(kase);
+        break;
+      case "json":
+        el.innerHTML = renderJsonTab(kase);
+        break;
+      case "results":
+        el.innerHTML = renderResultsTab(kase);
+        break;
+    }
+  }
+
+  // ---- 표 입력 탭 -------------------------------------------------------
+  function renderTablesTab(kase) {
+    let html = `<div class="hint-banner">
+      PDF에서 표를 자동으로 읽어오는 기능은 별도 모듈(추출 담당)에서 연동 예정이며 아직 연결되어 있지 않습니다.
+      지금은 표의 값을 아래 양식에 직접 입력하세요. 파일명과 페이지 번호를 적어두면 추후 자동 추출 결과와 쉽게 연결할 수 있습니다.
+    </div>`;
+    html += `<div class="row" style="margin-bottom:10px;"><button data-action="add-table">+ 표 추가</button></div>`;
+    if (kase.bundle.tables.length === 0) {
+      html += `<div class="empty">아직 추가된 표가 없습니다. "+ 표 추가"를 눌러 시작하세요.</div>`;
+    }
+    kase.bundle.tables.forEach((t, idx) => {
+      const isOpen = uiState.openTableIdx === idx;
+      html += `<div class="card">
+        <div class="card-head">
+          <span style="cursor:pointer; flex:1; display:flex; gap:10px; align-items:center;" data-action="open-table" data-t="${idx}">
+            <strong>${esc(t.table_title || "(제목 없음)")}</strong>
+            <span class="muted">${esc(t.source_file || "")}${t.pdf_page ? " · p." + esc(t.pdf_page) : ""} · 행 ${t.rows.length} · 열 ${t.columns.length}</span>
+          </span>
+          <button class="btn-xs danger" data-action="delete-table" data-t="${idx}">삭제</button>
+        </div>
+        ${isOpen ? renderTableEditor(t, idx) : ""}
+      </div>`;
+    });
+    return html;
+  }
+
+  function renderTableEditor(t, tIdx) {
+    const colIds = t.columns.map((c) => c.id);
+    let html = `<div class="card-body">
+      <h3 class="section-title">표 기본정보</h3>
+      <div class="form-grid">
+        <div class="field"><label>표 제목</label><input type="text" value="${esc(t.table_title || "")}" data-field="tmeta" data-key="table_title" data-t="${tIdx}" /></div>
+        <div class="field"><label>표 번호</label><input type="text" value="${esc(t.table_number || "")}" data-field="tmeta" data-key="table_number" data-t="${tIdx}" /></div>
+        <div class="field"><label>원본 파일명(_3.pdf 등)</label><input type="text" value="${esc(t.source_file || "")}" data-field="tmeta" data-key="source_file" data-t="${tIdx}" /></div>
+        <div class="field"><label>PDF 쪽</label><input type="number" value="${numAttr(t.pdf_page)}" data-field="tmeta" data-key="pdf_page" data-t="${tIdx}" /></div>
+        <div class="field"><label>인쇄 쪽번호</label><input type="number" value="${numAttr(t.printed_page)}" data-field="tmeta" data-key="printed_page" data-t="${tIdx}" /></div>
+        <div class="field"><label>소수 자릿수</label>
+          <select data-field="tmeta-decimals" data-t="${tIdx}">
+            <option value="1" ${t.decimals === 1 ? "selected" : ""}>소수 1자리 (예: 36.3%)</option>
+            <option value="0" ${t.decimals === 0 ? "selected" : ""}>정수 (예: 36%)</option>
+          </select>
+        </div>
+        <div class="field"><label>교차분석 집단 라벨(선택)</label><input type="text" value="${esc(t.group_label || "")}" data-field="tmeta" data-key="group_label" data-t="${tIdx}" /></div>
+      </div>
+
+      <h3 class="section-title">전체 합계 검증 (RULE-001/002, 선택사항 — 이 표의 모든 행이 상호배타적 전체 집단일 때만 입력)</h3>
+      <div class="form-grid">
+        <div class="field"><label>전체 조사완료 사례수</label><input type="number" value="${numAttr(t.group_total && t.group_total.n_completed)}" data-field="group-total" data-key="n_completed" data-t="${tIdx}" /></div>
+        <div class="field"><label>전체 가중 적용 사례수</label><input type="number" value="${numAttr(t.group_total && t.group_total.n_weighted)}" data-field="group-total" data-key="n_weighted" data-t="${tIdx}" /></div>
+        <div class="field"><label>등록현황 가중값 허용범위 최소(선택)</label><input type="number" value="${numAttr(t.declared_weight_range && t.declared_weight_range.min)}" data-field="decl-range" data-key="min" data-t="${tIdx}" /></div>
+        <div class="field"><label>등록현황 가중값 허용범위 최대(선택)</label><input type="number" value="${numAttr(t.declared_weight_range && t.declared_weight_range.max)}" data-field="decl-range" data-key="max" data-t="${tIdx}" /></div>
+      </div>
+
+      <h3 class="section-title">응답 항목(열) <button class="btn-xs" data-action="add-column" data-t="${tIdx}">+ 열 추가</button></h3>
+      <div class="table-scroll" style="margin-bottom:14px;">
+        <table class="editor-table">
+          <thead><tr><th>라벨</th><th>id</th><th>구분</th><th>소계 구성 id(콤마구분)</th><th></th></tr></thead>
+          <tbody>
+            ${t.columns
+              .map(
+                (c, cIdx) => `<tr>
+              <td><input type="text" value="${esc(c.label || "")}" data-field="col-label" data-t="${tIdx}" data-c="${cIdx}" /></td>
+              <td><input type="text" value="${esc(c.id)}" data-field="col-id" data-t="${tIdx}" data-c="${cIdx}" /></td>
+              <td><select data-field="col-role" data-t="${tIdx}" data-c="${cIdx}">
+                  <option value="item" ${c.role !== "subtotal" ? "selected" : ""}>응답항목</option>
+                  <option value="subtotal" ${c.role === "subtotal" ? "selected" : ""}>소계</option>
+                </select></td>
+              <td>${c.role === "subtotal" ? `<input type="text" placeholder="예: none,dk" value="${esc((c.components || []).join(","))}" data-field="col-components" data-t="${tIdx}" data-c="${cIdx}" />` : '<span class="muted">-</span>'}</td>
+              <td><button class="btn-xs danger" data-action="delete-column" data-t="${tIdx}" data-c="${cIdx}">삭제</button></td>
+            </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+      ${t.columns.length === 0 ? '<div class="empty">열을 먼저 추가하세요.</div>' : ""}
+
+      <h3 class="section-title">행(응답 집단) <button class="btn-xs" data-action="add-row" data-t="${tIdx}" ${t.columns.length === 0 ? "disabled" : ""}>+ 행 추가</button></h3>
+      <div class="table-scroll">
+        <table class="editor-table">
+          <thead><tr>
+            <th>행 라벨</th><th>조사완료</th><th>가중적용</th>
+            ${t.columns.map((c) => `<th>${esc(c.label)}<span class="col-id-badge">${esc(c.id)}</span></th>`).join("")}
+            <th></th>
+          </tr></thead>
+          <tbody>
+            ${t.rows
+              .map(
+                (r, rIdx) => `<tr>
+              <td><input type="text" value="${esc(r.label || "")}" data-field="row-label" data-t="${tIdx}" data-r="${rIdx}" /></td>
+              <td><input type="number" value="${numAttr(r.n_completed)}" data-field="row-ncompleted" data-t="${tIdx}" data-r="${rIdx}" /></td>
+              <td><input type="number" value="${numAttr(r.n_weighted)}" data-field="row-nweighted" data-t="${tIdx}" data-r="${rIdx}" /></td>
+              ${t.columns
+                .map(
+                  (c) => `<td><input type="number" step="any" value="${numAttr(r.values[c.id])}" data-field="row-value" data-t="${tIdx}" data-r="${rIdx}" data-col="${esc(c.id)}" /></td>`
+                )
+                .join("")}
+              <td><button class="btn-xs danger" data-action="delete-row" data-t="${tIdx}" data-r="${rIdx}">삭제</button></td>
+            </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+      ${t.rows.length === 0 ? '<div class="empty">행을 추가해 값을 입력하세요.</div>' : ""}
+    </div>`;
+    return html;
+  }
+
+  // ---- 조건부 문항(분기) 탭 ---------------------------------------------
+  function renderBranchesTab(kase) {
+    let html = `<div class="hint-banner">조건부 문항(예: Q1 긍정평가자만 Q2-1 응답)의 사례수가 분기 조건과 일치하는지 검증합니다(RULE-005).</div>`;
+    html += `<button data-action="add-branch" style="margin-bottom:10px;">+ 분기 검증 추가</button>`;
+    if (kase.bundle.branches.length === 0) html += '<div class="empty">아직 추가된 분기 검증이 없습니다.</div>';
+    kase.bundle.branches.forEach((b, idx) => {
+      html += `<div class="entry-row">
+        <div class="row">
+          <div class="field"><label class="muted">표 제목(선택)</label><br/><input type="text" value="${esc(b.table_title || "")}" data-field="branch" data-key="table_title" data-i="${idx}" /></div>
+          <button class="btn-xs danger" data-action="delete-branch" data-i="${idx}" style="margin-left:auto;">삭제</button>
+        </div>
+        <div class="row">
+          <div class="field"><label class="muted">상위 조건 라벨</label><br/><input type="text" value="${esc(b.parent_label || "")}" data-field="branch" data-key="parent_label" data-i="${idx}" /></div>
+          <div class="field"><label class="muted">상위 조건 사례수</label><br/><input type="number" value="${numAttr(b.parent_n)}" data-field="branch" data-key="parent_n" data-i="${idx}" /></div>
+        </div>
+        <div class="row">
+          <div class="field"><label class="muted">후속 문항 라벨</label><br/><input type="text" value="${esc(b.child_label || "")}" data-field="branch" data-key="child_label" data-i="${idx}" /></div>
+          <div class="field"><label class="muted">후속 문항 사례수</label><br/><input type="number" value="${numAttr(b.child_n)}" data-field="branch" data-key="child_n" data-i="${idx}" /></div>
+          <label class="muted"><input type="checkbox" ${b.weighted ? "checked" : ""} data-field="branch-weighted" data-i="${idx}" /> 가중 사례수 기준(반올림 허용)</label>
+        </div>
+      </div>`;
+    });
+    return html;
+  }
+
+  // ---- 외부 조사 비교 탭 -------------------------------------------------
+  function renderExternalTab(kase) {
+    let html = `<div class="hint-banner">같은 지역·지표의 외부/과거 조사와 비교해 표본오차를 감안한 이상 징후를 탐지합니다(RULE-011). 큰 차이도 "추가 확인 필요"로만 분류하며 오류로 단정하지 않습니다.</div>`;
+    html += `<button data-action="add-external" style="margin-bottom:10px;">+ 외부 비교 추가</button>`;
+    if (kase.bundle.external_comparisons.length === 0) html += '<div class="empty">아직 추가된 외부 비교가 없습니다.</div>';
+    kase.bundle.external_comparisons.forEach((e, idx) => {
+      html += `<div class="entry-row">
+        <div class="row">
+          <div class="field"><label class="muted">비교 라벨</label><br/><input type="text" value="${esc(e.label || "")}" data-field="external" data-key="label" data-i="${idx}" /></div>
+          <div class="field"><label class="muted">지역</label><br/><input type="text" value="${esc(e.region || "")}" data-field="external" data-key="region" data-i="${idx}" /></div>
+          <div class="field"><label class="muted">항목</label><br/><input type="text" value="${esc(e.item || "")}" data-field="external" data-key="item" data-i="${idx}" /></div>
+          <button class="btn-xs danger" data-action="delete-external" data-i="${idx}" style="margin-left:auto;">삭제</button>
+        </div>
+        <div class="row">
+          <div class="field"><label class="muted">이번 조사 비율(%)</label><br/><input type="number" step="any" value="${numAttr(e.p1)}" data-field="external" data-key="p1" data-i="${idx}" /></div>
+          <div class="field"><label class="muted">이번 조사 사례수</label><br/><input type="number" value="${numAttr(e.n1)}" data-field="external" data-key="n1" data-i="${idx}" /></div>
+          <div class="field"><label class="muted">외부/과거 조사 비율(%)</label><br/><input type="number" step="any" value="${numAttr(e.p2)}" data-field="external" data-key="p2" data-i="${idx}" /></div>
+          <div class="field"><label class="muted">외부/과거 조사 사례수</label><br/><input type="number" value="${numAttr(e.n2)}" data-field="external" data-key="n2" data-i="${idx}" /></div>
+        </div>
+      </div>`;
+    });
+    return html;
+  }
+
+  // ---- 가중평균 역산 탭 --------------------------------------------------
+  function renderWeightedTab(kase) {
+    let html = `<div class="hint-banner">소그룹(권역 등)별 가중 사례수·응답비율로부터 "전체" 표시값이 양립 가능한지 검산합니다(RULE-014). 반올림이 두 단계(n, 비율)에 걸쳐 있어 벗어나도 항상 "추가 확인 필요"로만 분류합니다.</div>`;
+    html += `<button data-action="add-weighted" style="margin-bottom:10px;">+ 가중평균 검증 추가</button>`;
+    if (kase.bundle.weighted_average_checks.length === 0) html += '<div class="empty">아직 추가된 가중평균 검증이 없습니다.</div>';
+    kase.bundle.weighted_average_checks.forEach((w, idx) => {
+      html += `<div class="entry-row">
+        <div class="row">
+          <div class="field"><label class="muted">항목(예: 후보명)</label><br/><input type="text" value="${esc(w.item || "")}" data-field="weighted" data-key="item" data-i="${idx}" /></div>
+          <div class="field"><label class="muted">전체 표시값(%)</label><br/><input type="number" step="any" value="${numAttr(w.overall)}" data-field="weighted" data-key="overall" data-i="${idx}" /></div>
+          <button class="btn-xs danger" data-action="delete-weighted" data-i="${idx}" style="margin-left:auto;">삭제</button>
+        </div>
+        <table class="editor-table" style="max-width:420px;">
+          <thead><tr><th>소그룹</th><th>가중 사례수</th><th>비율(%)</th><th></th></tr></thead>
+          <tbody>
+            ${w.subgroups
+              .map(
+                (s, sIdx) => `<tr>
+              <td><input type="text" value="${esc(s.label || s.id || "")}" data-field="weighted-sub" data-key="label" data-i="${idx}" data-s="${sIdx}" /></td>
+              <td><input type="number" value="${numAttr(s.n)}" data-field="weighted-sub" data-key="n" data-i="${idx}" data-s="${sIdx}" /></td>
+              <td><input type="number" step="any" value="${numAttr(s.p)}" data-field="weighted-sub" data-key="p" data-i="${idx}" data-s="${sIdx}" /></td>
+              <td><button class="btn-xs danger" data-action="delete-weighted-sub" data-i="${idx}" data-s="${sIdx}">삭제</button></td>
+            </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+        <button class="btn-xs secondary" data-action="add-weighted-sub" data-i="${idx}" style="margin-top:6px;">+ 소그룹 추가</button>
+      </div>`;
+    });
+    return html;
+  }
+
+  // ---- JSON 탭 -----------------------------------------------------------
+  function renderJsonTab(kase) {
+    return `<div class="hint-banner">
+      위 양식으로 입력한 내용을 JSON으로 확인·내보내거나, 다른 곳(예: PDF 추출 모듈)에서 만든 JSON을 가져올 수 있습니다.
+      형식은 docs/SCHEMA.md를 따릅니다.
+    </div>
+    <div class="row" style="margin-bottom:8px;">
+      <button data-action="refresh-json">현재 데이터로 새로고침</button>
+      <button class="secondary" data-action="apply-json">이 내용을 양식에 반영</button>
+      <button class="secondary" data-action="export-case-json">파일로 저장</button>
+      <button class="secondary" data-action="import-case-json-trigger">파일에서 불러오기</button>
+    </div>
+    <textarea id="jsonTextarea">${esc(JSON.stringify(kase.bundle, null, 2))}</textarea>`;
+  }
+
+  // ---- 검토 결과 탭 -------------------------------------------------------
+  function renderResultsTab(kase) {
+    let html = `<div class="row" style="margin-bottom:12px;">
+      <button data-action="run-review">검산 실행</button>
+      <button class="secondary" data-action="export-results-json" ${kase.last_result ? "" : "disabled"}>결과 JSON 내보내기</button>
+      <button class="secondary" data-action="export-results-csv" ${kase.last_result ? "" : "disabled"}>결과 CSV 내보내기(Excel)</button>
+    </div>`;
+    if (!kase.last_result) {
+      html += '<div class="empty">아직 검산을 실행하지 않았습니다. "검산 실행"을 눌러주세요.</div>';
+      return html;
+    }
+    const { findings, summary, computed_at } = kase.last_result;
+    if (!uiState.resultFilter) uiState.resultFilter = new Set(Object.values(Classification));
+
+    html += `<div class="muted" style="margin-bottom:6px;">마지막 검산: ${esc(new Date(computed_at).toLocaleString("ko-KR"))}</div>`;
+    html += '<div class="summary">';
+    for (const cls of Object.values(Classification)) {
+      const count = summary.by_classification[cls] || 0;
+      html += `<span class="pill ${uiState.resultFilter.has(cls) ? "active" : ""}" data-action="toggle-filter" data-cls="${esc(cls)}" data-k="${esc(cls)}">${esc(cls)}: ${count}건</span>`;
+    }
+    html += `<span class="pill total active">전체 ${summary.total}건 (확인 필요 ${summary.needs_manual_review}건)</span>`;
+    html += "</div>";
+
+    const rows = findings.filter((f) => uiState.resultFilter.has(f.classification));
+    html += '<div class="results-wrap"><table class="results-table"><thead><tr>';
+    html += "<th>판정</th><th>규칙</th><th>파일</th><th>쪽</th><th>표</th><th>행/열</th><th>관찰값</th><th>기대값</th><th>차이</th><th>설명</th>";
+    html += "</tr></thead><tbody>";
+    for (const f of rows) {
+      const rowCls = "cls-" + f.classification.replace(/\s+/g, "");
+      html += `<tr class="${rowCls}">
+        <td class="cls-badge">${esc(f.classification)}</td>
+        <td>${esc(f.rule_id)}</td>
+        <td>${esc(fmt(f.source_file))}</td>
+        <td>${esc(fmt(f.pdf_page))}</td>
+        <td>${esc(fmt(f.table_title || f.table_number))}</td>
+        <td>${esc([f.row, f.column].filter(Boolean).join(" / ") || "-")}</td>
+        <td>${esc(fmt(f.observed))}</td>
+        <td>${esc(fmt(f.expected))}</td>
+        <td>${esc(fmt(f.difference))}</td>
+        <td class="explain">${esc(f.explanation || "")}${
+        f.evidence
+          ? `<details class="evidence"><summary>근거 보기</summary><pre>${esc(JSON.stringify(f.evidence, null, 2))}</pre></details>`
+          : ""
+      }</td>
+      </tr>`;
+    }
+    html += "</tbody></table></div>";
+    if (rows.length === 0) html += '<div class="empty">선택된 판정에 해당하는 결과가 없습니다.</div>';
+    return html;
+  }
+
+  // ---------------------------------------------------------------------
+  // 액션 핸들러
+  // ---------------------------------------------------------------------
+  const EXAMPLE_PATHS = {
+    17324: "../examples/17324_sample.json",
+    16847: "../examples/16847_sample.json",
+    imsil: "../examples/imsil_sample.json",
+  };
+
+  async function handleAction(action, target, ev) {
+    const kase = getActiveCase();
+    const t = target.dataset.t !== undefined ? Number(target.dataset.t) : null;
+    const c = target.dataset.c !== undefined ? Number(target.dataset.c) : null;
+    const r = target.dataset.r !== undefined ? Number(target.dataset.r) : null;
+    const i = target.dataset.i !== undefined ? Number(target.dataset.i) : null;
+    const s = target.dataset.s !== undefined ? Number(target.dataset.s) : null;
+
+    switch (action) {
+      case "new-case": {
+        const kase2 = makeCase();
+        state.cases[kase2.id] = kase2;
+        uiState.activeCaseId = kase2.id;
+        state.activeCaseId = kase2.id;
+        uiState.activeTab = "tables";
+        uiState.openTableIdx = null;
+        saveState();
+        renderAll();
+        break;
+      }
+      case "select-case": {
+        uiState.activeCaseId = target.dataset.id;
+        state.activeCaseId = target.dataset.id;
+        uiState.activeTab = "tables";
+        uiState.openTableIdx = null;
+        uiState.resultFilter = null;
+        saveState();
+        renderAll();
+        break;
+      }
+      case "delete-case": {
+        if (!confirm("이 조사 건을 삭제할까요? 되돌릴 수 없습니다.")) return;
+        delete state.cases[target.dataset.id];
+        if (uiState.activeCaseId === target.dataset.id) {
+          uiState.activeCaseId = null;
+          state.activeCaseId = null;
+        }
+        saveState();
+        renderAll();
+        break;
+      }
+      case "switch-tab": {
+        uiState.activeTab = target.dataset.tab;
+        renderTabBar();
+        renderActiveTab();
+        break;
+      }
+
+      // 표
+      case "add-table": {
+        kase.bundle.tables.push({
+          survey_id: kase.survey_id || "",
+          source_file: "",
+          pdf_page: undefined,
+          printed_page: undefined,
+          table_number: "",
+          table_title: "",
+          decimals: 1,
+          group_label: "",
+          columns: [],
+          rows: [],
+        });
+        uiState.openTableIdx = kase.bundle.tables.length - 1;
+        touch(kase);
+        saveState();
+        renderTabBar();
+        renderActiveTab();
+        break;
+      }
+      case "open-table": {
+        uiState.openTableIdx = uiState.openTableIdx === t ? null : t;
+        renderActiveTab();
+        break;
+      }
+      case "delete-table": {
+        if (!confirm("이 표를 삭제할까요?")) return;
+        kase.bundle.tables.splice(t, 1);
+        if (uiState.openTableIdx === t) uiState.openTableIdx = null;
+        touch(kase);
+        saveState();
+        renderTabBar();
+        renderActiveTab();
+        break;
+      }
+      case "add-column": {
+        const tbl = kase.bundle.tables[t];
+        const label = "항목" + (tbl.columns.length + 1);
+        tbl.columns.push({ id: slugify(label, tbl.columns.map((c) => c.id)), label, role: "item" });
+        touch(kase);
+        saveState();
+        renderActiveTab();
+        break;
+      }
+      case "delete-column": {
+        const tbl = kase.bundle.tables[t];
+        const removedId = tbl.columns[c].id;
+        tbl.columns.splice(c, 1);
+        tbl.columns.forEach((col) => {
+          if (col.components) col.components = col.components.filter((x) => x !== removedId);
+        });
+        tbl.rows.forEach((row) => {
+          delete row.values[removedId];
+        });
+        touch(kase);
+        saveState();
+        renderActiveTab();
+        break;
+      }
+      case "add-row": {
+        const tbl = kase.bundle.tables[t];
+        tbl.rows.push({ id: uid("row"), label: "행" + (tbl.rows.length + 1), values: {} });
+        touch(kase);
+        saveState();
+        renderActiveTab();
+        break;
+      }
+      case "delete-row": {
+        kase.bundle.tables[t].rows.splice(r, 1);
+        touch(kase);
+        saveState();
+        renderActiveTab();
+        break;
+      }
+
+      // 분기
+      case "add-branch": {
+        kase.bundle.branches.push({ parent_label: "", parent_n: undefined, child_label: "", child_n: undefined, weighted: false, table_title: "" });
+        touch(kase);
+        saveState();
+        renderTabBar();
+        renderActiveTab();
+        break;
+      }
+      case "delete-branch": {
+        kase.bundle.branches.splice(i, 1);
+        touch(kase);
+        saveState();
+        renderTabBar();
+        renderActiveTab();
+        break;
+      }
+
+      // 외부비교
+      case "add-external": {
+        kase.bundle.external_comparisons.push({ label: "", region: "", item: "", p1: undefined, n1: undefined, p2: undefined, n2: undefined });
+        touch(kase);
+        saveState();
+        renderTabBar();
+        renderActiveTab();
+        break;
+      }
+      case "delete-external": {
+        kase.bundle.external_comparisons.splice(i, 1);
+        touch(kase);
+        saveState();
+        renderTabBar();
+        renderActiveTab();
+        break;
+      }
+
+      // 가중평균
+      case "add-weighted": {
+        kase.bundle.weighted_average_checks.push({ item: "", overall: undefined, decimalsN: 0, decimalsP: 0, subgroups: [] });
+        touch(kase);
+        saveState();
+        renderTabBar();
+        renderActiveTab();
+        break;
+      }
+      case "delete-weighted": {
+        kase.bundle.weighted_average_checks.splice(i, 1);
+        touch(kase);
+        saveState();
+        renderTabBar();
+        renderActiveTab();
+        break;
+      }
+      case "add-weighted-sub": {
+        const w = kase.bundle.weighted_average_checks[i];
+        w.subgroups.push({ id: uid("sub"), label: "", n: undefined, p: undefined });
+        touch(kase);
+        saveState();
+        renderActiveTab();
+        break;
+      }
+      case "delete-weighted-sub": {
+        kase.bundle.weighted_average_checks[i].subgroups.splice(s, 1);
+        touch(kase);
+        saveState();
+        renderActiveTab();
+        break;
+      }
+
+      // JSON
+      case "refresh-json": {
+        renderActiveTab();
+        break;
+      }
+      case "apply-json": {
+        const raw = document.getElementById("jsonTextarea").value;
+        try {
+          const parsed = JSON.parse(raw);
+          if (typeof parsed !== "object" || parsed === null) throw new Error("최상위 요소가 객체가 아닙니다.");
+          kase.bundle = {
+            tables: Array.isArray(parsed.tables) ? parsed.tables : [],
+            branches: Array.isArray(parsed.branches) ? parsed.branches : [],
+            external_comparisons: Array.isArray(parsed.external_comparisons) ? parsed.external_comparisons : [],
+            weighted_average_checks: Array.isArray(parsed.weighted_average_checks) ? parsed.weighted_average_checks : [],
+          };
+          // 표의 row.values/columns 등 필수 하위 구조가 없으면 보강
+          kase.bundle.tables.forEach((tb) => {
+            tb.columns = tb.columns || [];
+            tb.rows = (tb.rows || []).map((rw) => ({ ...rw, values: rw.values || {} }));
+          });
+          kase.bundle.weighted_average_checks.forEach((w) => {
+            w.subgroups = w.subgroups || [];
+          });
+          touch(kase);
+          kase.last_result = null;
+          saveState();
+          uiState.openTableIdx = null;
+          toast("JSON을 양식에 반영했습니다.");
+          renderAll();
+        } catch (e) {
+          toast("JSON을 해석할 수 없습니다: " + e.message, true);
+        }
+        break;
+      }
+      case "export-case-json": {
+        download((kase.survey_id || kase.title || "case") + ".bundle.json", JSON.stringify(kase.bundle, null, 2), "application/json");
+        break;
+      }
+      case "import-case-json-trigger": {
+        document.getElementById("importCaseJsonFile").click();
+        break;
+      }
+
+      // 결과
+      case "run-review": {
+        try {
+          const result = review(kase.bundle);
+          kase.last_result = { findings: result.findings, summary: result.summary, computed_at: new Date().toISOString() };
+          uiState.resultFilter = new Set(Object.values(Classification));
+          touch(kase);
+          saveState();
+          uiState.activeTab = "results";
+          renderSidebar();
+          renderTabBar();
+          renderActiveTab();
+          toast(`검산 완료: ${result.summary.total}건 (확인 필요 ${result.summary.needs_manual_review}건)`);
+        } catch (e) {
+          toast("검산 중 오류: " + e.message, true);
+        }
+        break;
+      }
+      case "toggle-filter": {
+        const cls = target.dataset.cls;
+        if (uiState.resultFilter.has(cls)) uiState.resultFilter.delete(cls);
+        else uiState.resultFilter.add(cls);
+        renderActiveTab();
+        break;
+      }
+      case "export-results-json": {
+        download("review_findings.json", JSON.stringify({ generated_at: new Date().toISOString(), summary: kase.last_result.summary, findings: kase.last_result.findings }, null, 2), "application/json");
+        break;
+      }
+      case "export-results-csv": {
+        const cols = ["finding_id", "rule_id", "classification", "impact", "survey_id", "source_file", "pdf_page", "printed_page", "table_number", "table_title", "row", "column", "observed", "expected", "difference", "unit", "requires_manual_review", "explanation"];
+        const escCsv = (v) => {
+          if (v === null || v === undefined) return "";
+          const sVal = typeof v === "object" ? JSON.stringify(v) : String(v);
+          return /[",\n]/.test(sVal) ? '"' + sVal.replace(/"/g, '""') + '"' : sVal;
+        };
+        const lines = [cols.join(",")];
+        for (const f of kase.last_result.findings) lines.push(cols.map((col) => escCsv(f[col])).join(","));
+        download("review_findings.csv", "﻿" + lines.join("\r\n"), "text/csv;charset=utf-8");
+        break;
+      }
+
+      // 예시 / 전체 내보내기·가져오기
+      case "load-example": {
+        const name = target.dataset.name;
+        try {
+          const res = await fetch(EXAMPLE_PATHS[name]);
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          const bundle = await res.json();
+          const kase2 = makeCase(name + " 예시");
+          kase2.bundle = {
+            tables: bundle.tables || [],
+            branches: bundle.branches || [],
+            external_comparisons: bundle.external_comparisons || [],
+            weighted_average_checks: bundle.weighted_average_checks || [],
+          };
+          kase2.bundle.tables.forEach((tb) => {
+            tb.rows = (tb.rows || []).map((rw) => ({ ...rw, values: rw.values || {} }));
+          });
+          if (kase2.bundle.tables[0]) kase2.survey_id = kase2.bundle.tables[0].survey_id || "";
+          state.cases[kase2.id] = kase2;
+          uiState.activeCaseId = kase2.id;
+          state.activeCaseId = kase2.id;
+          uiState.activeTab = "tables";
+          saveState();
+          renderAll();
+          toast("예시를 새 조사 건으로 불러왔습니다.");
+        } catch (e) {
+          toast("예시 파일을 불러오지 못했습니다(file://로 직접 연 경우 로컬 fetch가 막힐 수 있습니다): " + e.message, true);
+        }
+        break;
+      }
+      case "export-all": {
+        download("nesdc_review_all_cases.json", JSON.stringify(state, null, 2), "application/json");
+        break;
+      }
+      case "import-all-trigger": {
+        document.getElementById("importAllFile").click();
+        break;
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // 입력 이벤트 위임: 타이핑 중에는 모델만 갱신(리렌더 없음 → 포커스 유지)
+  // ---------------------------------------------------------------------
+  function handleInput(ev) {
+    const target = ev.target;
+    const field = target.dataset.field;
+    if (!field) return;
+    const kase = getActiveCase();
+    if (!kase) return;
+    const t = target.dataset.t !== undefined ? Number(target.dataset.t) : null;
+    const c = target.dataset.c !== undefined ? Number(target.dataset.c) : null;
+    const r = target.dataset.r !== undefined ? Number(target.dataset.r) : null;
+    const i = target.dataset.i !== undefined ? Number(target.dataset.i) : null;
+    const s = target.dataset.s !== undefined ? Number(target.dataset.s) : null;
+
+    switch (field) {
+      case "case-title":
+        kase.title = target.value;
+        break;
+      case "case-survey":
+        kase.survey_id = target.value;
+        break;
+      case "case-agency":
+        kase.agency = target.value;
+        break;
+      case "case-period":
+        kase.period = target.value;
+        break;
+      case "tmeta": {
+        const key = target.dataset.key;
+        const tbl = kase.bundle.tables[t];
+        if (key === "pdf_page" || key === "printed_page") setNumeric(tbl, key, target.value);
+        else tbl[key] = target.value;
+        break;
+      }
+      case "group-total": {
+        const key = target.dataset.key;
+        const tbl = kase.bundle.tables[t];
+        if (!tbl.group_total) tbl.group_total = {};
+        setNumeric(tbl.group_total, key, target.value);
+        if (Object.keys(tbl.group_total).length === 0) delete tbl.group_total;
+        break;
+      }
+      case "decl-range": {
+        const key = target.dataset.key;
+        const tbl = kase.bundle.tables[t];
+        if (!tbl.declared_weight_range) tbl.declared_weight_range = {};
+        setNumeric(tbl.declared_weight_range, key, target.value);
+        if (Object.keys(tbl.declared_weight_range).length === 0) delete tbl.declared_weight_range;
+        break;
+      }
+      case "col-label": {
+        kase.bundle.tables[t].columns[c].label = target.value;
+        break;
+      }
+      case "col-id": {
+        kase.bundle.tables[t].columns[c].id = target.value;
+        break;
+      }
+      case "col-components": {
+        kase.bundle.tables[t].columns[c].components = target.value.split(",").map((x) => x.trim()).filter(Boolean);
+        break;
+      }
+      case "row-label": {
+        kase.bundle.tables[t].rows[r].label = target.value;
+        break;
+      }
+      case "row-ncompleted": {
+        setNumeric(kase.bundle.tables[t].rows[r], "n_completed", target.value);
+        break;
+      }
+      case "row-nweighted": {
+        setNumeric(kase.bundle.tables[t].rows[r], "n_weighted", target.value);
+        break;
+      }
+      case "row-value": {
+        const colId = target.dataset.col;
+        const row = kase.bundle.tables[t].rows[r];
+        setNumeric(row.values, colId, target.value);
+        break;
+      }
+      case "branch": {
+        const key = target.dataset.key;
+        const b = kase.bundle.branches[i];
+        if (key === "parent_n" || key === "child_n") setNumeric(b, key, target.value);
+        else b[key] = target.value;
+        break;
+      }
+      case "external": {
+        const key = target.dataset.key;
+        const e = kase.bundle.external_comparisons[i];
+        if (["p1", "n1", "p2", "n2"].includes(key)) setNumeric(e, key, target.value);
+        else e[key] = target.value;
+        break;
+      }
+      case "weighted": {
+        const key = target.dataset.key;
+        const w = kase.bundle.weighted_average_checks[i];
+        if (key === "overall") setNumeric(w, key, target.value);
+        else w[key] = target.value;
+        break;
+      }
+      case "weighted-sub": {
+        const key = target.dataset.key;
+        const sub = kase.bundle.weighted_average_checks[i].subgroups[s];
+        if (key === "n" || key === "p") setNumeric(sub, key, target.value);
+        else sub[key] = target.value;
+        break;
+      }
+      default:
+        return;
+    }
+    touch(kase);
+    saveState();
+  }
+
+  function handleChange(ev) {
+    const target = ev.target;
+    const field = target.dataset.field;
+    if (!field) return;
+    const kase = getActiveCase();
+    if (!kase) return;
+    const t = target.dataset.t !== undefined ? Number(target.dataset.t) : null;
+    const c = target.dataset.c !== undefined ? Number(target.dataset.c) : null;
+    const i = target.dataset.i !== undefined ? Number(target.dataset.i) : null;
+
+    if (field === "tmeta-decimals") {
+      kase.bundle.tables[t].decimals = Number(target.value);
+      touch(kase);
+      saveState();
+      renderActiveTab();
+      return;
+    }
+    if (field === "col-role") {
+      const col = kase.bundle.tables[t].columns[c];
+      col.role = target.value;
+      if (col.role !== "subtotal") delete col.components;
+      else if (!col.components) col.components = [];
+      touch(kase);
+      saveState();
+      renderActiveTab();
+      return;
+    }
+    if (field === "branch-weighted") {
+      kase.bundle.branches[i].weighted = target.checked;
+      touch(kase);
+      saveState();
+      return;
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // 초기화
+  // ---------------------------------------------------------------------
+  document.getElementById("app").addEventListener("click", (ev) => {
+    const target = ev.target.closest("[data-action]");
+    if (!target) return;
+    handleAction(target.dataset.action, target, ev);
   });
+  document.getElementById("app").addEventListener("input", (ev) => {
+    const tag = ev.target.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA") handleInput(ev);
+  });
+  document.getElementById("app").addEventListener("change", (ev) => {
+    const tag = ev.target.tagName;
+    if (tag === "SELECT" || (tag === "INPUT" && ev.target.type === "checkbox")) handleChange(ev);
+  });
+
+  document.getElementById("importCaseJsonFile").addEventListener("change", (ev) => {
+    const file = ev.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      document.getElementById("jsonTextarea").value = reader.result;
+      toast('파일을 불러왔습니다. "이 내용을 양식에 반영"을 눌러 적용하세요.');
+    };
+    reader.readAsText(file, "utf-8");
+    ev.target.value = "";
+  });
+
+  document.getElementById("importAllFile").addEventListener("change", (ev) => {
+    const file = ev.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(reader.result);
+        if (!parsed || typeof parsed !== "object" || !parsed.cases) throw new Error("형식이 올바르지 않습니다(cases 없음).");
+        const n = Object.keys(parsed.cases).length;
+        if (!confirm(`${n}개 조사 건을 가져옵니다. 같은 id가 있으면 덮어씁니다. 계속할까요?`)) return;
+        for (const [id, kase2] of Object.entries(parsed.cases)) state.cases[id] = kase2;
+        saveState();
+        renderAll();
+        toast(`${n}개 조사 건을 가져왔습니다.`);
+      } catch (e) {
+        toast("가져오기 실패: " + e.message, true);
+      }
+    };
+    reader.readAsText(file, "utf-8");
+    ev.target.value = "";
+  });
+
+  renderAll();
 })();
 </script>
 </body>
