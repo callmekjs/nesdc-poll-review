@@ -830,16 +830,20 @@ export function checkArticleChecklist(articleText, checklistItems, meta = {}) {
 // ---------------------------------------------------------------------------
 // 기사 본문의 수치(% , 명)를 추출해 결과표 값과 대조
 // ---------------------------------------------------------------------------
-// "45.8%", "45.8 %", "501명", "2,003명" 형태를 인식한다. 날짜·페이지 번호 등
-// 무관한 숫자도 섞여 나올 수 있으므로, 추출 자체는 참고용이고 최종 판단은
-// 사람이 한다.
+// "45.8%", "45.8 %", "501명", "2,003명", "3.8%p" 형태를 인식한다. 날짜·페이지 번호 등
+// 무관한 숫자도 섞여 나올 수 있으므로, 추출 자체는 참고용이고 최종 판단은 사람이 한다.
+//
+// "%p"(퍼센트포인트 — 증감폭·격차를 나타내는 단위, 예: "3.8%p 하락", "격차는 14.3%p")는
+// 단위가 "%"와 다르게 별도로 인식한다. 이건 결과표의 단일 시점 값과 절대 비교할 수 없는
+// "차이값"이기 때문이다(실제 17358 사례에서 "6.9%p 상승"이 우연히 표의 다른 셀과 비슷해
+// 엉뚱하게 "일치"로 오판정된 적이 있음 — 교차검증 대상에서 반드시 제외해야 함).
 export function extractNumbersFromText(text) {
   const t = String(text || "");
   const out = [];
-  const pctRe = /(\d+(?:\.\d+)?)\s*%/g;
+  const pctRe = /(\d+(?:\.\d+)?)\s*%(p\b)?/g;
   let m;
   while ((m = pctRe.exec(t)) !== null) {
-    out.push({ raw: m[0], value: Number(m[1]), unit: "%", index: m.index });
+    out.push({ raw: m[0], value: Number(m[1]), unit: m[2] ? "%p" : "%", index: m.index });
   }
   const nRe = /(\d{1,3}(?:,\d{3})*)\s*명/g;
   while ((m = nRe.exec(t)) !== null) {
@@ -850,13 +854,46 @@ export function extractNumbersFromText(text) {
 
 // allValues: 케이스의 모든 표에서 모은 {value, unit, context} 목록
 // (뷰어 쪽에서 table.rows[].values / n_completed / n_weighted를 모아 전달)
-export function crossVerifyArticleNumbers(articleText, allValues, meta = {}, { pctTolerance = 0.5 } = {}) {
+//
+// 표 하나에 수십 개의 셀이 있을 수 있으므로(실제 17358 사례: 48개), 허용오차를 느슨하게
+// 두면 전혀 무관한 셀과 우연히 가까워서 "일치"로 잘못 판정되는 사례가 실제로 나왔다
+// (예: 표본오차 "3.1%p"가 어떤 소그룹의 응답값 3.2%와 우연히 가까웠던 경우).
+// 그래서 기본 허용오차를 아주 좁게(0.05%p — 표시 자릿수 반올림 수준) 두고, 그 안에서도
+// "가장 가까운" 후보 하나만 고른다(첫 번째로 찾은 후보가 아니라).
+export function crossVerifyArticleNumbers(articleText, allValues, meta = {}, { pctTolerance = 0.05 } = {}) {
   const extracted = extractNumbersFromText(articleText);
   return extracted.map((n) => {
+    const snippet = String(articleText).slice(Math.max(0, n.index - 20), n.index + n.raw.length + 20);
+
+    if (n.unit === "%p") {
+      return makeFinding({
+        rule_id: "RULE-102",
+        column: "기사 수치(증감·격차)",
+        observed: n.raw,
+        expected: "-",
+        unit: n.unit,
+        classification: Classification.NOT_CHECKABLE,
+        impact: Impact.INFO,
+        requires_manual_review: false,
+        explanation:
+          `기사의 "${n.raw}"(본문: "...${snippet}...")는 증감폭·격차(퍼센트포인트) 값으로 보여 ` +
+          `결과표의 단일 시점 값과 직접 비교하지 않음(계산 과정을 사람이 별도로 확인해야 함).`,
+        evidence: { extracted: n, snippet },
+        ...meta,
+      });
+    }
+
     const candidates = allValues.filter((v) => v.unit === n.unit);
     const tolerance = n.unit === "%" ? pctTolerance : 0; // 명(사례수)은 정확히 일치해야 함
-    const match = candidates.find((v) => Math.abs(v.value - n.value) <= tolerance);
-    const snippet = String(articleText).slice(Math.max(0, n.index - 20), n.index + n.raw.length + 20);
+    let match = null;
+    let bestDiff = Infinity;
+    for (const v of candidates) {
+      const diff = Math.abs(v.value - n.value);
+      if (diff <= tolerance && diff < bestDiff) {
+        match = v;
+        bestDiff = diff;
+      }
+    }
 
     return makeFinding({
       rule_id: "RULE-102",
@@ -872,7 +909,7 @@ export function crossVerifyArticleNumbers(articleText, allValues, meta = {}, { p
         ? `기사의 "${n.raw}"(본문: "...${snippet}...")는 결과표의 ${match.context} 값(${match.value}${n.unit})과 ` +
           `${n.unit === "%" ? `허용오차 ±${pctTolerance}%p 이내로` : "정확히"} 일치.`
         : `기사의 "${n.raw}"(본문: "...${snippet}...")와 허용오차 내로 일치하는 값을 현재 입력된 결과표에서 찾지 못함. ` +
-          `기사가 결과표에 없는 다른 수치(표본오차, 과거 조사 등)를 인용했거나, 오기재일 수 있음 — 원문 대조 필요.`,
+          `기사가 결과표에 없는 다른 수치(표본오차, 응답률, 과거 조사 등)를 인용했거나, 오기재일 수 있음 — 원문 대조 필요.`,
       evidence: { extracted: n, snippet },
       ...meta,
     });

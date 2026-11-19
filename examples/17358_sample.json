@@ -1,0 +1,43 @@
+{
+  "_note": "실제 사례. 등록번호 17358, (주)에브리뉴스 의뢰·(주)에브리리서치 조사, 2026-11-13~14, 전국 1000명, 무선 ARS 100%. _1/_3.pdf의 표 3(정당지지도) 전체 데이터를 그대로 옮김. 보도기사 검토(RULE-101/102) 데모용 — 실제로 Claude가 _1.pdf의 매체명·최초공표일시를 보고 everynews.co.kr에서 찾아낸 기사(https://www.everynews.co.kr/news/articleView.html?idxno=48878)와 교차검증하는 데 사용.",
+  "tables": [
+    {
+      "survey_id": "17358",
+      "source_file": "17358_3.pdf",
+      "pdf_page": 12,
+      "printed_page": 12,
+      "table_number": "표 3",
+      "table_title": "정당 지지도",
+      "decimals": 1,
+      "group_label": "성별·연령별·지역별",
+      "columns": [
+        { "id": "dpk", "label": "더불어민주당" },
+        { "id": "ppp", "label": "국민의힘" },
+        { "id": "rk", "label": "조국혁신당" },
+        { "id": "jb", "label": "진보당" },
+        { "id": "rf", "label": "개혁신당" },
+        { "id": "etc", "label": "기타 정당" },
+        { "id": "none", "label": "지지 정당 없음" },
+        { "id": "dk", "label": "잘 모르겠다" }
+      ],
+      "rows": [
+        { "id": "total", "label": "전체", "n_completed": 1000, "n_weighted": 1000, "values": { "dpk": 27.2, "ppp": 41.5, "rk": 10.1, "jb": 1.6, "rf": 2.3, "etc": 4.0, "none": 12.2, "dk": 1.0 } },
+        { "id": "male", "label": "남성", "n_completed": 541, "n_weighted": 495, "values": { "dpk": 25.2, "ppp": 44.6, "rk": 10.3, "jb": 1.6, "rf": 3.2, "etc": 3.3, "none": 11.1, "dk": 0.7 } },
+        { "id": "female", "label": "여성", "n_completed": 459, "n_weighted": 505, "values": { "dpk": 29.2, "ppp": 38.5, "rk": 9.9, "jb": 1.7, "rf": 1.5, "etc": 4.7, "none": 13.2, "dk": 1.3 } },
+        { "id": "age_18_29", "label": "18-29세", "n_completed": 105, "n_weighted": 144, "values": { "dpk": 23.7, "ppp": 41.1, "rk": 8.4, "jb": 2.8, "rf": 6.9, "etc": 3.6, "none": 13.6, "dk": 0.0 } },
+        { "id": "age_30", "label": "30대", "n_completed": 157, "n_weighted": 152, "values": { "dpk": 26.7, "ppp": 40.9, "rk": 7.0, "jb": 2.6, "rf": 3.8, "etc": 4.0, "none": 13.1, "dk": 1.9 } },
+        { "id": "age_40", "label": "40대", "n_completed": 169, "n_weighted": 168, "values": { "dpk": 27.0, "ppp": 42.1, "rk": 12.0, "jb": 0.6, "rf": 2.3, "etc": 4.9, "none": 9.3, "dk": 1.8 } },
+        { "id": "age_50", "label": "50대", "n_completed": 203, "n_weighted": 192, "values": { "dpk": 26.5, "ppp": 34.5, "rk": 17.5, "jb": 2.0, "rf": 1.6, "etc": 4.2, "none": 13.2, "dk": 0.5 } },
+        { "id": "age_60", "label": "60대", "n_completed": 203, "n_weighted": 179, "values": { "dpk": 29.5, "ppp": 41.2, "rk": 8.9, "jb": 2.0, "rf": 0.5, "etc": 4.3, "none": 13.2, "dk": 0.4 } },
+        { "id": "age_70", "label": "70세 이상", "n_completed": 163, "n_weighted": 165, "values": { "dpk": 29.5, "ppp": 50.2, "rk": 5.4, "jb": 0.0, "rf": 0.0, "etc": 3.0, "none": 10.5, "dk": 1.4 } },
+        { "id": "seoul", "label": "서울", "n_completed": 200, "n_weighted": 185, "values": { "dpk": 25.0, "ppp": 47.2, "rk": 9.1, "jb": 2.5, "rf": 3.3, "etc": 2.4, "none": 10.2, "dk": 0.4 } },
+        { "id": "incheon_gg", "label": "인천/경기", "n_completed": 342, "n_weighted": 326, "values": { "dpk": 27.2, "ppp": 40.4, "rk": 9.7, "jb": 1.2, "rf": 2.6, "etc": 4.6, "none": 13.5, "dk": 0.8 } },
+        { "id": "daejeon_etc", "label": "대전/세종/충북/충남", "n_completed": 94, "n_weighted": 108, "values": { "dpk": 24.7, "ppp": 38.1, "rk": 14.0, "jb": 1.2, "rf": 3.6, "etc": 3.3, "none": 14.1, "dk": 1.0 } },
+        { "id": "honam", "label": "전남광주/전북", "n_completed": 102, "n_weighted": 96, "values": { "dpk": 36.9, "ppp": 31.6, "rk": 14.8, "jb": 1.8, "rf": 3.2, "etc": 4.1, "none": 4.5, "dk": 3.1 } },
+        { "id": "daegu_gb", "label": "대구/경북", "n_completed": 93, "n_weighted": 97, "values": { "dpk": 18.1, "ppp": 51.2, "rk": 5.7, "jb": 1.4, "rf": 1.2, "etc": 3.3, "none": 17.9, "dk": 1.2 } },
+        { "id": "busan_etc", "label": "부산/울산/경남", "n_completed": 129, "n_weighted": 145, "values": { "dpk": 30.0, "ppp": 42.0, "rk": 8.2, "jb": 2.6, "rf": 0.6, "etc": 5.4, "none": 10.3, "dk": 0.9 } },
+        { "id": "gangwon_jeju", "label": "강원/제주", "n_completed": 40, "n_weighted": 43, "values": { "dpk": 32.8, "ppp": 32.2, "rk": 13.9, "jb": 0.0, "rf": 0.0, "etc": 4.9, "none": 16.3, "dk": 0.0 } }
+      ]
+    }
+  ]
+}

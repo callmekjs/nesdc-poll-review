@@ -303,6 +303,41 @@ test("crossVerifyArticleNumbers: 결과표에 없는 수치는 '추가 확인 �
   assert.notEqual(findings[0].classification, Classification.ERROR_CONFIRMED);
 });
 
+test("extractNumbersFromText: '%p'(증감·격차)는 '%'와 다른 단위로 인식", () => {
+  const nums = extractNumbersFromText("더불어민주당 3.8%p 하락, 격차는 14.3%p로 벌어졌다. 지지율은 27.2%다.");
+  assert.deepEqual(
+    nums.map((n) => [n.value, n.unit]),
+    [
+      [3.8, "%p"],
+      [14.3, "%p"],
+      [27.2, "%"],
+    ]
+  );
+});
+
+test("crossVerifyArticleNumbers: 실제 17358 사례 — %p 증감값은 결과표 셀과 대조하지 않음(검사 불가)", () => {
+  // 실제 버그: 과거엔 "6.9%p 상승"이 '%'로 잘못 인식되어, 전혀 무관한 표의 다른 셀(6.9%)과
+  // 우연히 일치한다고 오판정됐었다. 이제는 %p로 인식해 비교 자체를 하지 않아야 한다.
+  const allValues = [{ value: 6.9, unit: "%", context: "18-29세 / 개혁신당(무관한 셀)" }];
+  const findings = crossVerifyArticleNumbers("국민의힘 6.9%p 상승하였다.", allValues);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].classification, Classification.NOT_CHECKABLE);
+  assert.equal(findings[0].unit, "%p");
+});
+
+test("crossVerifyArticleNumbers: 후보가 여러 개면 가장 가까운(정확히 일치하는) 값을 고른다", () => {
+  // 실제 버그: 과거엔 느슨한 허용오차(±0.5) 때문에 배열에서 먼저 나온 '전체/없음'(12.2, diff 0.2)이
+  // 선택되고, 실제로 정확히 일치하는 '40대/조국혁신당'(12.0, diff 0)은 무시됐었다.
+  const allValues = [
+    { value: 12.2, unit: "%", context: "전체 / 지지 정당 없음" },
+    { value: 12.0, unit: "%", context: "40대 / 조국혁신당" },
+  ];
+  const findings = crossVerifyArticleNumbers("조국혁신당 지지율이 40대(12.0%)로 나타났다.", allValues);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].classification, Classification.NORMAL);
+  assert.ok(findings[0].expected.includes("40대 / 조국혁신당"));
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail > 0) {
   process.exitCode = 1;
