@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>보도기사 검토 웹서비스 (프로토타입)</title>
+<style>
+  :root { --accent:#2b5fd9; --accent-dark:#1d46ab; --border:#d8dce2; --bg:#f5f6f8; --text:#1f2430; --muted:#6b7280;
+    --error-bg:#fde8e8; --error-text:#9b1c1c; --review-bg:#fff3cd; --review-text:#7a5b00;
+    --normal-bg:#e6f4ea; --normal-text:#1e6b34; --notcheck-bg:#e9e9ef; --notcheck-text:#4b4f5a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Malgun Gothic","맑은 고딕","Apple SD Gothic Neo","Noto Sans KR",sans-serif;
+    background:var(--bg); color:var(--text); font-size:13.5px; padding:20px 26px; }
+  h1 { font-size:19px; margin:0 0 4px; }
+  .subtitle { color:var(--muted); font-size:12.5px; margin-bottom:16px; }
+  .panel { background:white; border:1px solid var(--border); border-radius:8px; padding:16px; margin-bottom:16px; }
+  .form-grid { display:grid; grid-template-columns: 2fr 1fr 1fr; gap:10px; margin-bottom:10px; }
+  .field label { display:block; font-size:11px; color:var(--muted); margin-bottom:3px; }
+  .field input, .field select { width:100%; font-family:inherit; font-size:12.5px; border:1px solid var(--border);
+    border-radius:5px; padding:6px 8px; }
+  button { background:var(--accent); color:white; border:none; border-radius:6px; padding:8px 16px; font-size:13px;
+    cursor:pointer; font-family:inherit; }
+  button:hover { background:var(--accent-dark); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .hint-banner { background:#eef2ff; border:1px solid #c7d2fe; color:#3730a3; border-radius:6px; padding:9px 13px;
+    font-size:12px; margin-bottom:12px; line-height:1.5; }
+  #status { margin-top:10px; font-size:12.5px; color:var(--muted); }
+  #status.err { color:var(--error-text); font-weight:600; }
+  #screenshotWrap { margin-top:16px; border:1px solid var(--border); border-radius:8px; overflow:auto; max-height:80vh; }
+  #screenshotWrap img { width:100%; display:block; }
+  table.results-table { border-collapse:collapse; width:100%; font-size:12px; margin-top:10px; }
+  table.results-table th, table.results-table td { border-bottom:1px solid var(--border); padding:7px 8px; text-align:left; vertical-align:top; }
+  table.results-table th { background:#f0f1f4; }
+  td.cls-badge { font-weight:700; white-space:nowrap; border-radius:4px; }
+  tr.cls-오류확인 td.cls-badge { background:var(--error-bg); color:var(--error-text); }
+  tr.cls-추가확인필요 td.cls-badge { background:var(--review-bg); color:var(--review-text); }
+  tr.cls-정상또는설명가능 td.cls-badge { background:var(--normal-bg); color:var(--normal-text); }
+  tr.cls-검사불가 td.cls-badge { background:var(--notcheck-bg); color:var(--notcheck-text); }
+  h3.section-title { font-size:12.5px; margin:18px 0 6px; }
+  #fileHint { font-size:11px; color:var(--muted); margin-top:4px; }
+</style>
+</head>
+<body>
+
+<h1>보도기사 검토 웹서비스 (0단계 기초 프로토타입)</h1>
+<div class="subtitle">실제 기사 URL을 열어 법정 기재사항(선거여론조사기준 제18조)을 찾아 빨간 네모로 표시하고, 결과표 값과 수치를 대조합니다.</div>
+
+<div class="hint-banner">
+  이 웹서비스는 인터넷과 서버(Node + 실제 Chromium 브라우저)가 필요합니다 — 공공기관 내부망 PC용 오프라인 도구(<code>viewer/index.html</code>)와는
+  별개입니다. 키워드 매칭·수치 대조는 모두 참고용이며, 최종 판단은 사람이 합니다.
+</div>
+
+<div class="panel">
+  <div class="form-grid">
+    <div class="field"><label>기사 URL</label><input type="text" id="urlInput" placeholder="https://..." /></div>
+    <div class="field"><label>구분</label>
+      <select id="kindSelect">
+        <option value="initial">최초 공표·보도 (12개)</option>
+        <option value="citation">인용 공표·보도 (5개)</option>
+      </select>
+    </div>
+    <div class="field"><label>전화조사 무선 응답비율(%, 선택)</label><input type="number" id="wirelessInput" placeholder="예: 100" /></div>
+  </div>
+  <div class="field" style="max-width:420px;">
+    <label>결과표 데이터(선택, docs/SCHEMA.md bundle JSON — 수치 교차검증용)</label>
+    <input type="file" id="bundleFile" accept="application/json" />
+    <div id="fileHint">예: examples/17358_sample.json</div>
+  </div>
+  <div style="margin-top:12px;">
+    <button id="runBtn">검사 실행</button>
+    <span id="status"></span>
+  </div>
+</div>
+
+<div id="resultsPanel" class="panel" style="display:none;">
+  <h3 class="section-title">페이지 스크린샷(하이라이트 포함)</h3>
+  <div id="screenshotWrap"><img id="screenshotImg" alt="결과 스크린샷" /></div>
+
+  <h3 class="section-title">법정 기재사항 점검 결과</h3>
+  <table class="results-table" id="checklistTable">
+    <thead><tr><th>항목</th><th>판정</th><th>설명</th></tr></thead>
+    <tbody></tbody>
+  </table>
+
+  <h3 class="section-title">기사 수치 ↔ 결과표 대조</h3>
+  <table class="results-table" id="numberTable">
+    <thead><tr><th>기사 수치</th><th>판정</th><th>결과표 대조</th><th>설명</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
+
+<script>
+function esc(v) {
+  const s = String(v === null || v === undefined ? "" : v);
+  return s.replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+}
+
+function collectTableValues(bundle) {
+  const out = [];
+  for (const t of bundle.tables || []) {
+    for (const r of t.rows || []) {
+      for (const c of t.columns || []) {
+        const v = r.values ? r.values[c.id] : undefined;
+        if (v !== undefined && v !== null) out.push({ value: v, unit: "%", context: `${t.table_title || "표"} / ${r.label || ""} / ${c.label || c.id}` });
+      }
+      if (r.n_completed !== undefined) out.push({ value: r.n_completed, unit: "명", context: `${t.table_title || "표"} / ${r.label || ""} / 조사완료 사례수` });
+      if (r.n_weighted !== undefined) out.push({ value: r.n_weighted, unit: "명", context: `${t.table_title || "표"} / ${r.label || ""} / 가중 적용 사례수` });
+    }
+  }
+  return out;
+}
+
+async function readBundleFile() {
+  const fileInput = document.getElementById("bundleFile");
+  if (!fileInput.files[0]) return [];
+  const text = await fileInput.files[0].text();
+  const bundle = JSON.parse(text);
+  return collectTableValues(bundle);
+}
+
+function renderChecklist(findings) {
+  const tbody = document.querySelector("#checklistTable tbody");
+  tbody.innerHTML = findings.map(f => {
+    const cls = "cls-" + f.classification.replace(/\s+/g, "");
+    return `<tr class="${cls}"><td>${esc(f.column)}</td><td class="cls-badge">${esc(f.classification)}</td><td>${esc(f.explanation)}</td></tr>`;
+  }).join("");
+}
+
+function renderNumbers(findings) {
+  const tbody = document.querySelector("#numberTable tbody");
+  if (findings.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="4" style="color:#6b7280;">결과표 데이터를 올리지 않아 수치 교차검증을 건너뛰었습니다.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = findings.map(f => {
+    const cls = "cls-" + f.classification.replace(/\s+/g, "");
+    return `<tr class="${cls}"><td>${esc(f.observed)}</td><td class="cls-badge">${esc(f.classification)}</td><td>${esc(f.expected)}</td><td>${esc(f.explanation)}</td></tr>`;
+  }).join("");
+}
+
+document.getElementById("runBtn").addEventListener("click", async () => {
+  const url = document.getElementById("urlInput").value.trim();
+  const kind = document.getElementById("kindSelect").value;
+  const wirelessRaw = document.getElementById("wirelessInput").value;
+  const statusEl = document.getElementById("status");
+  const runBtn = document.getElementById("runBtn");
+
+  if (!url) { statusEl.textContent = "URL을 입력하세요."; statusEl.className = "err"; return; }
+
+  runBtn.disabled = true;
+  statusEl.className = "";
+  statusEl.textContent = "기사 페이지를 열어 분석하는 중... (몇 초~수십 초 걸릴 수 있습니다)";
+  document.getElementById("resultsPanel").style.display = "none";
+
+  try {
+    const tableValues = await readBundleFile();
+    const body = { url, kind, tableValues };
+    if (wirelessRaw !== "") body.wirelessPercentage = Number(wirelessRaw);
+
+    const res = await fetch("/api/check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+
+    document.getElementById("screenshotImg").src = "data:image/png;base64," + data.screenshotBase64;
+    renderChecklist(data.checklistFindings);
+    renderNumbers(data.numberFindings);
+    document.getElementById("resultsPanel").style.display = "block";
+    statusEl.textContent = `완료 (본문 ${data.articleTextLength}자 분석).`;
+  } catch (e) {
+    statusEl.className = "err";
+    statusEl.textContent = "실패: " + e.message;
+  } finally {
+    runBtn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>

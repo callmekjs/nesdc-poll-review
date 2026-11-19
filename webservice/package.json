@@ -1,0 +1,14 @@
+{
+  "name": "nesdc-article-check-webservice",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "보도기사 검토 웹서비스 (0단계 기초 프로토타입) — URL을 주면 실제 기사 페이지에서 법정 기재사항 12/5개를 찾아 빨간 네모로 표시해 보여줌",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "playwright": "^1.65.1"
+  }
+}
