@@ -992,7 +992,12 @@ const DEFAULT_CHECKLISTS = {
       { id: "sampling_method", label: "⑧ 피조사자 선정방법", keywords: ["피조사자 선정", "RDD", "표본추출", "가상번호", "유·무선", "유무선"] },
       { id: "response_rate", label: "⑨ 응답률", keywords: ["응답률"] },
       { id: "margin_of_error", label: "⑩ 표본오차", keywords: ["표본오차", "신뢰수준"] },
-      { id: "questions", label: "⑪ 질문내용(공표한 결과에 해당하는 질문)", keywords: ["질문내용", "질문은", "문항"] },
+      {
+        id: "questions",
+        label: "⑪ 질문내용(공표한 결과에 해당하는 질문)",
+        keywords: ["질문내용", "질문은", "문항"],
+        alwaysManual: true, // 기사는 설문지 문항을 원문 그대로 인용하지 않는 게 보통이라 키워드 대조로 판단 불가(아래 참고)
+      },
       {
         id: "wireless_rate",
         label: "⑫ 권고 무선 응답비율 (전화조사·무선 응답비율 70% 미만일 때만 적용)",
@@ -1049,6 +1054,30 @@ function checkChecklistItem(articleText, item, meta = {}, context = {}) {
   }
   const found = matched !== null;
   const snippet = found ? text.slice(Math.max(0, index - 15), index + matched.length + 15) : null;
+
+  // ⑪ 질문내용처럼, 기사가 설문지 문항을 원문 그대로 인용하지 않고 취지만 전달하는 게
+  // 보통인 항목은 "키워드가 없다" ≠ "누락됐다"라서 found/not-found 이분법 자체가 부적절하다
+  // (실무자 확인, 2026-11-19: "질문은 정확하게 설문지처럼 나오진 않아... 어느정도 비슷하게
+  // 나올 거야"). 이런 항목은 키워드 매칭 결과와 무관하게 항상 "검사 불가"로 분류하고,
+  // 사람이 설문지(_2.pdf) 원문과 기사 내용을 직접 비교해 취지가 전달됐는지 판단하게 한다.
+  if (item.alwaysManual) {
+    return makeFinding({
+      rule_id: "RULE-101",
+      column: item.label,
+      classification: Classification.NOT_CHECKABLE,
+      impact: Impact.DOCUMENT,
+      observed: found ? `참고: "${matched}" 발견` : "참고: 키워드 없음",
+      expected: "설문지(_2.pdf)의 해당 문항 원문과 직접 비교 필요",
+      requires_manual_review: true,
+      explanation:
+        `이 항목은 기사가 설문지 문항을 원문 그대로 인용하지 않고 취지만 전달하는 경우가 ` +
+        `일반적이라 키워드 대조로 판단할 수 없음. 설문지(_2.pdf)에서 이 결과에 해당하는 질문의 ` +
+        `실제 문항을 찾아, 기사 내용이 그 취지를 전달하는지 사람이 직접 비교해야 함.` +
+        (found ? ` (참고로 "${matched}" 키워드는 본문에 있었음: "...${snippet}...")` : ""),
+      evidence: { matched_keyword: matched, snippet },
+      ...meta,
+    });
+  }
 
   return makeFinding({
     rule_id: "RULE-101",

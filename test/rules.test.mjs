@@ -288,6 +288,15 @@ test("⑫ 권고 무선 응답비율: 무선 응답비율을 모르면(미입력
   assert.equal(f.classification, Classification.NORMAL);
 });
 
+test("⑪ 질문내용: 설문지 문항은 원문 그대로 인용되지 않는 게 보통이라 키워드 없어도 '검사 불가'(추가 확인 아님)", () => {
+  // 실무자 확인(2026-11-19): 기사는 설문지 문항을 그대로 베끼지 않고 취지만 전달하는 게
+  // 일반적이므로, 키워드가 없다고 "추가 확인 필요"로 단정하면 매번 경고가 뜨게 됨.
+  const item = DEFAULT_CHECKLISTS.initial.items.find((i) => i.id === "questions");
+  const f = checkChecklistItem("정당지지도 조사 결과 더불어민주당 27.2%로 나타났다.", item);
+  assert.equal(f.classification, Classification.NOT_CHECKABLE);
+  assert.notEqual(f.classification, Classification.NEEDS_REVIEW);
+});
+
 test("checkArticleChecklist: 체크리스트 전체를 한 번에 적용", () => {
   const text = "조사기관 OOO리서치, 응답률 12.3%, 표본오차는 ±3.1%p.";
   const findings = checkArticleChecklist(text, DEFAULT_CHECKLISTS.initial.items);
