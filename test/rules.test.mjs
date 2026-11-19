@@ -264,16 +264,35 @@ test("법정 기재사항 키워드가 없으면 '추가 확인 필요'로만 �
   assert.notEqual(f.classification, Classification.ERROR_CONFIRMED);
 });
 
-test("기본 체크리스트(초안)는 최초 12개, 인용 5개 항목을 갖는다", () => {
+test("기본 체크리스트(선거여론조사기준 제18조)는 최초 12개, 인용 5개 항목을 갖는다", () => {
   assert.equal(DEFAULT_CHECKLISTS.initial.items.length, 12);
   assert.equal(DEFAULT_CHECKLISTS.citation.items.length, 5);
+});
+
+test("⑫ 권고 무선 응답비율: 무선 응답비율 70% 이상이면 본문에 없어도 정상(기재 의무 없음)", () => {
+  const item = DEFAULT_CHECKLISTS.initial.items.find((i) => i.id === "wireless_rate");
+  const f = checkChecklistItem("이 기사에는 무선 관련 언급이 전혀 없다.", item, {}, { wirelessPercentage: 100 });
+  assert.equal(f.classification, Classification.NORMAL);
+  assert.equal(f.requires_manual_review, false);
+});
+
+test("⑫ 권고 무선 응답비율: 70% 미만이면 일반 키워드 검사를 수행", () => {
+  const item = DEFAULT_CHECKLISTS.initial.items.find((i) => i.id === "wireless_rate");
+  const f = checkChecklistItem("이 기사에는 무선 관련 언급이 전혀 없다.", item, {}, { wirelessPercentage: 50 });
+  assert.equal(f.classification, Classification.NEEDS_REVIEW);
+});
+
+test("⑫ 권고 무선 응답비율: 무선 응답비율을 모르면(미입력) 평소처럼 키워드 검사", () => {
+  const item = DEFAULT_CHECKLISTS.initial.items.find((i) => i.id === "wireless_rate");
+  const f = checkChecklistItem("무선 100% ARS로 조사했다.", item);
+  assert.equal(f.classification, Classification.NORMAL);
 });
 
 test("checkArticleChecklist: 체크리스트 전체를 한 번에 적용", () => {
   const text = "조사기관 OOO리서치, 응답률 12.3%, 표본오차는 ±3.1%p.";
   const findings = checkArticleChecklist(text, DEFAULT_CHECKLISTS.initial.items);
   assert.equal(findings.length, 12);
-  const agencyFinding = findings.find((f) => f.column === "조사기관·단체명");
+  const agencyFinding = findings.find((f) => f.column === "② 선거여론조사기관");
   assert.equal(agencyFinding.classification, Classification.NORMAL);
 });
 

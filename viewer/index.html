@@ -961,14 +961,16 @@ function countBy(arr, keyFn) {
 // 보도기사 검토: 법정 기재사항 점검 + 기사 수치 교차검증 (RULE-101, RULE-102)
 // ===========================================================================
 //
-// ⚠️ 매우 중요한 주의사항
-// DEFAULT_CHECKLISTS는 공직선거법·선거여론조사기준의 정확한 조문을 확인하지
-// 못한 상태에서 만든 "초안"이다(검색 자료마다 항목 수와 구체적 문구가 달랐음 —
-// 특히 "인용 보도" 시 기재사항은 자료마다 4~5개로 다르게 나타났다).
-// 실제 업무에 쓰기 전에 반드시 선거여론조사기준 원문(국가법령정보센터 또는
-// 중앙선거여론조사심의위원회)과 대조해 수정해야 한다. UI에서는 이 목록을
-// 그대로 노출하지 않고 "확인 필요" 배너와 함께 보여주고, 사용자가 직접
-// 추가·수정·삭제할 수 있게 한다.
+// 법적 근거: 선거여론조사기준(중앙선거여론조사심의위원회 규칙) 제18조 제1항(최초
+// 공표·보도, 12개 항목) · 제3항(인용 공표·보도, 5개 항목) — 2026-11-19 사용자(여심위
+// 실무자)가 조문 그대로 확인해줌. 번호·항목명은 조문과 동일하게 유지하고, keywords만
+// "이 키워드가 실제 기사 문장에 보통 어떻게 나타나는지"를 보고 보강한 것이다.
+//
+// 12번(권고 무선 응답비율)은 조건부 항목이다 — 전화조사이면서 무선 응답비율이 70%
+// 미만인 경우에만 기재 의무가 있다. 무선 100%(또는 70% 이상)인 조사에서는 누락이어도
+// 정상이므로, checkChecklistItem에 조사의 무선 응답비율(context.wirelessPercentage)을
+// 넘겨주면 자동으로 "해당 없음"으로 처리한다. 모르면(값을 안 넘기면) 평소처럼 키워드
+// 존재 여부만 확인한다(모른다고 건너뛰면 진짜 누락을 놓칠 수 있어서).
 //
 // 이 점검 방식 자체의 한계도 분명히 알아야 한다: 키워드가 "본문에 있는지
 // 없는지"만 보는 단순 대조이므로, 다른 표현을 썼거나 다른 기사에 링크로
@@ -978,37 +980,62 @@ function countBy(arr, keyFn) {
 // 원칙을 그대로 적용).
 const DEFAULT_CHECKLISTS = {
   initial: {
-    label: "최초 공표·보도 (초안 — 확인 필요)",
+    label: "최초 공표·보도 (선거여론조사기준 제18조 제1항)",
     items: [
-      { id: "requester", label: "조사의뢰자", keywords: ["의뢰"] },
-      { id: "agency", label: "조사기관·단체명", keywords: ["조사기관", "여론조사기관"] },
-      { id: "region", label: "조사지역", keywords: ["조사지역", "대상 지역"] },
-      { id: "period", label: "조사일시(기간)", keywords: ["조사일시", "조사기간", "조사 기간"] },
-      { id: "target", label: "조사대상", keywords: ["조사대상", "조사 대상"] },
-      { id: "method", label: "조사방법", keywords: ["조사방법", "전화면접", "ARS", "면접조사", "웹조사", "모바일조사"] },
-      { id: "sample_size", label: "표본의 크기", keywords: ["표본", "사례수", "명을 대상"] },
-      { id: "sampling_method", label: "피조사자 선정방법", keywords: ["피조사자 선정", "표본추출", "추출틀"] },
-      { id: "response_rate", label: "응답률", keywords: ["응답률"] },
-      { id: "weighting", label: "가중값 산출 및 적용방법", keywords: ["가중값", "가중치"] },
-      { id: "margin_of_error", label: "표본오차", keywords: ["표본오차", "오차범위", "신뢰수준"] },
-      { id: "questions", label: "질문내용", keywords: ["질문내용", "질문지", "문항"] },
+      { id: "requester", label: "① 조사의뢰자", keywords: ["의뢰"] },
+      { id: "agency", label: "② 선거여론조사기관", keywords: ["여론조사기관", "여론조사전문기관", "조사기관"] },
+      { id: "region", label: "③ 조사지역", keywords: ["조사지역", "전국", "지역"] },
+      { id: "date", label: "④ 조사일자", keywords: ["조사일", "조사기간", "조사 기간"] },
+      { id: "target", label: "⑤ 조사대상", keywords: ["조사대상", "대상으로", "세 이상"] },
+      { id: "method", label: "⑥ 조사방법", keywords: ["조사방법", "전화면접", "ARS", "면접조사", "웹조사", "모바일조사"] },
+      { id: "sample_size", label: "⑦ 표본의 크기", keywords: ["표본", "명을 대상", "응답자 수"] },
+      { id: "sampling_method", label: "⑧ 피조사자 선정방법", keywords: ["피조사자 선정", "RDD", "표본추출", "가상번호", "유·무선", "유무선"] },
+      { id: "response_rate", label: "⑨ 응답률", keywords: ["응답률"] },
+      { id: "margin_of_error", label: "⑩ 표본오차", keywords: ["표본오차", "신뢰수준"] },
+      { id: "questions", label: "⑪ 질문내용(공표한 결과에 해당하는 질문)", keywords: ["질문내용", "질문은", "문항"] },
+      {
+        id: "wireless_rate",
+        label: "⑫ 권고 무선 응답비율 (전화조사·무선 응답비율 70% 미만일 때만 적용)",
+        keywords: ["무선 응답", "무선 비율", "무선 100%", "유선"],
+        conditional: true,
+      },
     ],
   },
   citation: {
-    label: "인용 공표·보도 (초안 — 확인 필요, 항목 수 자체가 불확실함)",
+    label: "인용 공표·보도 (선거여론조사기준 제18조 제3항)",
     items: [
-      { id: "requester", label: "조사의뢰자", keywords: ["의뢰"] },
-      { id: "agency", label: "조사기관", keywords: ["조사기관", "여론조사기관"] },
-      { id: "period", label: "조사기간", keywords: ["조사일시", "조사기간", "조사 기간"] },
-      { id: "original_source", label: "최초 공표·보도 매체명 및 일자", keywords: ["최초 공표", "최초 보도", "앞서"] },
-      { id: "nesdc_reference", label: "중앙선거여론조사심의위원회 홈페이지 참조 안내", keywords: ["선거여론조사심의위원회", "여심위", "참조"] },
+      { id: "requester", label: "① 조사의뢰자", keywords: ["의뢰"] },
+      { id: "agency", label: "② 선거여론조사기관", keywords: ["여론조사기관", "여론조사전문기관", "조사기관"] },
+      { id: "date", label: "③ 조사일자", keywords: ["조사일", "조사기간", "조사 기간"] },
+      { id: "method", label: "④ 조사방법", keywords: ["조사방법", "전화면접", "ARS", "면접조사", "웹조사", "모바일조사"] },
+      { id: "nesdc_reference", label: "⑤ 그 밖의 사항은 중앙선거여론조사심의위원회 홈페이지 참조 안내", keywords: ["선거여론조사심의위원회", "여심위", "참조"] },
     ],
   },
 };
 
 // 본문(text)에서 item.keywords 중 하나라도 찾으면 "발견", 없으면 "확인 필요"로
 // 분류한다. 찾은 경우 어떤 키워드로, 어느 위치에서 찾았는지 근거로 남긴다.
-function checkChecklistItem(articleText, item, meta = {}) {
+// context.wirelessPercentage: 해당 조사의 전화조사 무선 응답비율(%, _1.pdf에서 확인).
+// 12번(권고 무선 응답비율) 항목에만 쓰인다 — 70 이상이면 기재 의무가 없어 자동으로
+// "해당 없음(정상)"으로 처리한다.
+function checkChecklistItem(articleText, item, meta = {}, context = {}) {
+  if (item.conditional && item.id === "wireless_rate" && typeof context.wirelessPercentage === "number") {
+    if (context.wirelessPercentage >= 70) {
+      return makeFinding({
+        rule_id: "RULE-101",
+        column: item.label,
+        classification: Classification.NORMAL,
+        impact: Impact.DOCUMENT,
+        observed: "해당 없음",
+        expected: "-",
+        requires_manual_review: false,
+        explanation: `이 조사의 무선 응답비율이 ${context.wirelessPercentage}%(70% 이상)라서 이 항목은 기재 의무가 없음 — 본문에 없어도 정상(누락 아님).`,
+        evidence: { wirelessPercentage: context.wirelessPercentage },
+        ...meta,
+      });
+    }
+  }
+
   const text = String(articleText || "");
   let matched = null;
   let index = -1;
@@ -1042,8 +1069,8 @@ function checkChecklistItem(articleText, item, meta = {}) {
 }
 
 // 기사 하나에 체크리스트 전체를 적용
-function checkArticleChecklist(articleText, checklistItems, meta = {}) {
-  return checklistItems.map((item) => checkChecklistItem(articleText, item, meta));
+function checkArticleChecklist(articleText, checklistItems, meta = {}, context = {}) {
+  return checklistItems.map((item) => checkChecklistItem(articleText, item, meta, context));
 }
 
 // ---------------------------------------------------------------------------
@@ -1255,6 +1282,7 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
       survey_id: "",
       agency: "",
       period: "",
+      wirelessPercentage: undefined, // 전화조사 무선 응답비율(%) — RULE-101 ⑫번 조건부 판정용
       created_at: now,
       updated_at: now,
       bundle: emptyBundle(),
@@ -1362,6 +1390,7 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
         <div class="field"><label>조사 등록번호</label><input type="text" value="${esc(kase.survey_id)}" data-field="case-survey" /></div>
         <div class="field"><label>조사기관</label><input type="text" value="${esc(kase.agency)}" data-field="case-agency" /></div>
         <div class="field"><label>조사기간</label><input type="text" value="${esc(kase.period)}" data-field="case-period" /></div>
+        <div class="field"><label>전화조사 무선 응답비율(%, _1.pdf 참고 — ⑫번 항목 판정용)</label><input type="number" step="any" value="${numAttr(kase.wirelessPercentage)}" data-field="case-wireless" /></div>
       </div>
       <div class="row" style="margin-top:8px;">
         <button class="danger btn-xs" data-action="delete-case" data-id="${kase.id}">이 조사 건 삭제</button>
@@ -1627,17 +1656,18 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
   const CHECKLIST_KIND_LABEL = { initial: "최초 공표·보도", citation: "인용 공표·보도" };
 
   function renderChecklistSettings() {
-    let html = `<div class="warn-banner">
-      <strong>⚠️ 이 목록은 초안입니다.</strong> 공직선거법·선거여론조사기준의 정확한 조문을 확인하지 못한 상태에서
-      작성했습니다(검색 자료마다 항목 수·문구가 달랐고, 특히 "인용 공표·보도" 기재사항은 자료마다 4~5개로 다르게
-      나타났습니다). <strong>실제 업무에 쓰기 전에 반드시 선거여론조사기준 원문과 대조해 아래에서 직접 수정하세요.</strong>
-      키워드는 본문에 그 단어가 있는지 단순 대조하는 용도일 뿐, 의미까지 확인하지는 않습니다.
+    let html = `<div class="hint-banner">
+      항목명·개수는 <strong>선거여론조사기준 제18조</strong>(최초 공표·보도 제1항 12개 / 인용 공표·보도 제3항 5개)를
+      실무자가 직접 확인해 확정한 것입니다. <strong>탐지 키워드</strong>는 "본문에 이 단어가 있는지"만 보는 단순
+      대조용이므로 기사 문장 표현에 따라 조정이 필요할 수 있습니다 — 자유롭게 수정하세요.
+      ⑫번(권고 무선 응답비율)은 무선 응답비율이 70% 미만일 때만 적용되는 조건부 항목이며, 조사 건 상단의
+      "전화조사 무선 응답비율(%)"에 값을 넣으면 자동으로 판정됩니다.
     </div>`;
     for (const kind of ["initial", "citation"]) {
       const cl = state.checklists[kind];
       html += `<h3 class="section-title">${esc(CHECKLIST_KIND_LABEL[kind])} 기재사항 (${cl.items.length}개)
         <button class="btn-xs" data-action="add-checklist-item" data-kind="${kind}">+ 항목 추가</button>
-        <button class="btn-xs secondary" data-action="reset-checklist" data-kind="${kind}">초안으로 되돌리기</button>
+        <button class="btn-xs secondary" data-action="reset-checklist" data-kind="${kind}">기본값으로 되돌리기</button>
       </h3>
       <table class="checklist-table">
         <thead><tr><th style="width:30%;">항목명</th><th>탐지 키워드(콤마로 구분)</th><th></th></tr></thead>
@@ -1660,7 +1690,7 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
   function renderArticlesTab(kase) {
     const pdfReady = !!window.pdfjsLib;
     let html = `<div class="hint-banner">
-      보도기사 PDF(또는 원문 텍스트)를 입력하면 ① 법정 기재사항(초안) 키워드가 본문에 있는지, ② 기사에 나온 수치가
+      보도기사 PDF(또는 원문 텍스트)를 입력하면 ① 법정 기재사항(선거여론조사기준 제18조) 키워드가 본문에 있는지, ② 기사에 나온 수치가
       "표 입력" 탭에 넣어둔 결과표 값과 맞는지 대조합니다(RULE-101/102). 본문 추출·키워드 대조 모두 참고용이며,
       최종 판단은 사람이 합니다 — 이 도구는 "확인해야 할 후보"를 걸러내는 역할입니다.
     </div>`;
@@ -2061,8 +2091,9 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
           source_file: article.source_file || article.title,
           table_title: article.title || "(제목 없음)",
         };
+        const context = { wirelessPercentage: kase.wirelessPercentage };
         const findings = [
-          ...checkArticleChecklist(article.raw_text, checklist.items, meta),
+          ...checkArticleChecklist(article.raw_text, checklist.items, meta, context),
           ...crossVerifyArticleNumbers(article.raw_text, collectCaseValues(kase), meta),
         ];
         article.last_result = { findings, computed_at: new Date().toISOString() };
@@ -2081,7 +2112,7 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
       }
       case "reset-checklist": {
         const kind = target.dataset.kind;
-        if (!confirm(`"${CHECKLIST_KIND_LABEL[kind]}" 체크리스트를 초안 상태로 되돌릴까요? 직접 수정한 내용은 사라집니다.`)) return;
+        if (!confirm(`"${CHECKLIST_KIND_LABEL[kind]}" 체크리스트를 기본값(선거여론조사기준 제18조)으로 되돌릴까요? 직접 수정한 내용은 사라집니다.`)) return;
         state.checklists[kind] = deepClone(DEFAULT_CHECKLISTS[kind]);
         saveState();
         renderActiveTab();
@@ -2257,6 +2288,9 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
         break;
       case "case-period":
         kase.period = target.value;
+        break;
+      case "case-wireless":
+        setNumeric(kase, "wirelessPercentage", target.value);
         break;
       case "tmeta": {
         const key = target.dataset.key;

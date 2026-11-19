@@ -333,6 +333,7 @@
       survey_id: "",
       agency: "",
       period: "",
+      wirelessPercentage: undefined, // 전화조사 무선 응답비율(%) — RULE-101 ⑫번 조건부 판정용
       created_at: now,
       updated_at: now,
       bundle: emptyBundle(),
@@ -440,6 +441,7 @@
         <div class="field"><label>조사 등록번호</label><input type="text" value="${esc(kase.survey_id)}" data-field="case-survey" /></div>
         <div class="field"><label>조사기관</label><input type="text" value="${esc(kase.agency)}" data-field="case-agency" /></div>
         <div class="field"><label>조사기간</label><input type="text" value="${esc(kase.period)}" data-field="case-period" /></div>
+        <div class="field"><label>전화조사 무선 응답비율(%, _1.pdf 참고 — ⑫번 항목 판정용)</label><input type="number" step="any" value="${numAttr(kase.wirelessPercentage)}" data-field="case-wireless" /></div>
       </div>
       <div class="row" style="margin-top:8px;">
         <button class="danger btn-xs" data-action="delete-case" data-id="${kase.id}">이 조사 건 삭제</button>
@@ -705,17 +707,18 @@
   const CHECKLIST_KIND_LABEL = { initial: "최초 공표·보도", citation: "인용 공표·보도" };
 
   function renderChecklistSettings() {
-    let html = `<div class="warn-banner">
-      <strong>⚠️ 이 목록은 초안입니다.</strong> 공직선거법·선거여론조사기준의 정확한 조문을 확인하지 못한 상태에서
-      작성했습니다(검색 자료마다 항목 수·문구가 달랐고, 특히 "인용 공표·보도" 기재사항은 자료마다 4~5개로 다르게
-      나타났습니다). <strong>실제 업무에 쓰기 전에 반드시 선거여론조사기준 원문과 대조해 아래에서 직접 수정하세요.</strong>
-      키워드는 본문에 그 단어가 있는지 단순 대조하는 용도일 뿐, 의미까지 확인하지는 않습니다.
+    let html = `<div class="hint-banner">
+      항목명·개수는 <strong>선거여론조사기준 제18조</strong>(최초 공표·보도 제1항 12개 / 인용 공표·보도 제3항 5개)를
+      실무자가 직접 확인해 확정한 것입니다. <strong>탐지 키워드</strong>는 "본문에 이 단어가 있는지"만 보는 단순
+      대조용이므로 기사 문장 표현에 따라 조정이 필요할 수 있습니다 — 자유롭게 수정하세요.
+      ⑫번(권고 무선 응답비율)은 무선 응답비율이 70% 미만일 때만 적용되는 조건부 항목이며, 조사 건 상단의
+      "전화조사 무선 응답비율(%)"에 값을 넣으면 자동으로 판정됩니다.
     </div>`;
     for (const kind of ["initial", "citation"]) {
       const cl = state.checklists[kind];
       html += `<h3 class="section-title">${esc(CHECKLIST_KIND_LABEL[kind])} 기재사항 (${cl.items.length}개)
         <button class="btn-xs" data-action="add-checklist-item" data-kind="${kind}">+ 항목 추가</button>
-        <button class="btn-xs secondary" data-action="reset-checklist" data-kind="${kind}">초안으로 되돌리기</button>
+        <button class="btn-xs secondary" data-action="reset-checklist" data-kind="${kind}">기본값으로 되돌리기</button>
       </h3>
       <table class="checklist-table">
         <thead><tr><th style="width:30%;">항목명</th><th>탐지 키워드(콤마로 구분)</th><th></th></tr></thead>
@@ -738,7 +741,7 @@
   function renderArticlesTab(kase) {
     const pdfReady = !!window.pdfjsLib;
     let html = `<div class="hint-banner">
-      보도기사 PDF(또는 원문 텍스트)를 입력하면 ① 법정 기재사항(초안) 키워드가 본문에 있는지, ② 기사에 나온 수치가
+      보도기사 PDF(또는 원문 텍스트)를 입력하면 ① 법정 기재사항(선거여론조사기준 제18조) 키워드가 본문에 있는지, ② 기사에 나온 수치가
       "표 입력" 탭에 넣어둔 결과표 값과 맞는지 대조합니다(RULE-101/102). 본문 추출·키워드 대조 모두 참고용이며,
       최종 판단은 사람이 합니다 — 이 도구는 "확인해야 할 후보"를 걸러내는 역할입니다.
     </div>`;
@@ -1139,8 +1142,9 @@
           source_file: article.source_file || article.title,
           table_title: article.title || "(제목 없음)",
         };
+        const context = { wirelessPercentage: kase.wirelessPercentage };
         const findings = [
-          ...checkArticleChecklist(article.raw_text, checklist.items, meta),
+          ...checkArticleChecklist(article.raw_text, checklist.items, meta, context),
           ...crossVerifyArticleNumbers(article.raw_text, collectCaseValues(kase), meta),
         ];
         article.last_result = { findings, computed_at: new Date().toISOString() };
@@ -1159,7 +1163,7 @@
       }
       case "reset-checklist": {
         const kind = target.dataset.kind;
-        if (!confirm(`"${CHECKLIST_KIND_LABEL[kind]}" 체크리스트를 초안 상태로 되돌릴까요? 직접 수정한 내용은 사라집니다.`)) return;
+        if (!confirm(`"${CHECKLIST_KIND_LABEL[kind]}" 체크리스트를 기본값(선거여론조사기준 제18조)으로 되돌릴까요? 직접 수정한 내용은 사라집니다.`)) return;
         state.checklists[kind] = deepClone(DEFAULT_CHECKLISTS[kind]);
         saveState();
         renderActiveTab();
@@ -1335,6 +1339,9 @@
         break;
       case "case-period":
         kase.period = target.value;
+        break;
+      case "case-wireless":
+        setNumeric(kase, "wirelessPercentage", target.value);
         break;
       case "tmeta": {
         const key = target.dataset.key;
