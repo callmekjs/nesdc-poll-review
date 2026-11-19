@@ -331,6 +331,27 @@ test("crossVerifyArticleNumbers: 결과표에 없는 수치는 '추가 확인 �
   assert.notEqual(findings[0].classification, Classification.ERROR_CONFIRMED);
 });
 
+test("extractNumbersFromText: '%대'(범위 표현, 예: 20%대)는 '%'와 다른 단위로 인식", () => {
+  const nums = extractNumbersFromText("40대와 50대 지지율이 20%대로 하락했다. 지지율은 27.2%다.");
+  assert.deepEqual(
+    nums.map((n) => [n.value, n.unit]),
+    [
+      [20, "%대"],
+      [27.2, "%"],
+    ]
+  );
+});
+
+test("crossVerifyArticleNumbers: 실제 17358 사례 — '20%대' 같은 범위 표현은 특정 행과 대조하지 않음(검사 불가)", () => {
+  // 실제 버그: "40대와 50대 지지율이 20%대로 하락"의 "20%"가 '%'로 잘못 인식돼, 근처에
+  // 있던 "50대" 행과 문맥이 우연히 맞아떨어지면서 ±4 이상 차이로 "오류 확인"이 잘못 떴었다.
+  const allValues = [{ value: 26.5, unit: "%", context: "정당 지지도 / 50대 / 더불어민주당" }];
+  const findings = crossVerifyArticleNumbers("40대와 50대 지지율이 20%대로 하락했다.", allValues);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].classification, Classification.NOT_CHECKABLE);
+  assert.notEqual(findings[0].classification, Classification.ERROR_CONFIRMED);
+});
+
 test("extractNumbersFromText: '%p'(증감·격차)는 '%'와 다른 단위로 인식", () => {
   const nums = extractNumbersFromText("더불어민주당 3.8%p 하락, 격차는 14.3%p로 벌어졌다. 지지율은 27.2%다.");
   assert.deepEqual(
@@ -351,6 +372,36 @@ test("crossVerifyArticleNumbers: 실제 17358 사례 — %p 증감값은 결과�
   assert.equal(findings.length, 1);
   assert.equal(findings[0].classification, Classification.NOT_CHECKABLE);
   assert.equal(findings[0].unit, "%p");
+});
+
+test("crossVerifyArticleNumbers: 같은 항목인데 ±4 이상 차이나면 '오류 확인'(빨간색)", () => {
+  // 실무자 요청(2026-11-19): "0.01 같은 라운딩 에러는 무시하고, ±4 이상이면 빨간색으로"
+  const allValues = [{ value: 20.0, unit: "%", context: "정당 지지도 / 전체 / 더불어민주당" }];
+  const findings = crossVerifyArticleNumbers("더불어민주당 지지율은 24.5%로 나타났다.", allValues);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].classification, Classification.ERROR_CONFIRMED);
+  assert.equal(findings[0].difference, 4.5);
+});
+
+test("crossVerifyArticleNumbers: 같은 항목이고 차이가 0.01 수준(반올림)이면 정상, 빨간색 아님", () => {
+  const allValues = [{ value: 20.0, unit: "%", context: "정당 지지도 / 전체 / 더불어민주당" }];
+  const findings = crossVerifyArticleNumbers("더불어민주당 지지율은 20.01%로 나타났다.", allValues);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].classification, Classification.NORMAL);
+});
+
+test("crossVerifyArticleNumbers: 같은 항목이고 차이가 반올림 범위는 넘지만 4 미만이면 '추가 확인 필요'(오류 확인 아님)", () => {
+  const allValues = [{ value: 20.0, unit: "%", context: "정당 지지도 / 전체 / 더불어민주당" }];
+  const findings = crossVerifyArticleNumbers("더불어민주당 지지율은 21.5%로 나타났다.", allValues);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].classification, Classification.NEEDS_REVIEW);
+  assert.notEqual(findings[0].classification, Classification.ERROR_CONFIRMED);
+});
+
+test("crossVerifyArticleNumbers: 줄임말(민주당 vs 더불어민주당)도 문맥 매칭이 됨", () => {
+  const allValues = [{ value: 36.9, unit: "%", context: "정당 지지도 / 전남광주/전북 / 더불어민주당" }];
+  const findings = crossVerifyArticleNumbers("전남광주/전북 지역에서 민주당 36.9%로 나타났다.", allValues);
+  assert.equal(findings[0].classification, Classification.NORMAL);
 });
 
 test("crossVerifyArticleNumbers: 후보가 여러 개면 가장 가까운(정확히 일치하는) 값을 고른다", () => {
