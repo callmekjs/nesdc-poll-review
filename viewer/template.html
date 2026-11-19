@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>선거여론조사 검토 결과 뷰어 (0단계)</title>
+<style>
+  :root {
+    --bg: #f5f6f8;
+    --panel: #ffffff;
+    --border: #d8dce2;
+    --text: #1f2430;
+    --muted: #6b7280;
+    --accent: #2b5fd9;
+    --error-bg: #fde8e8;
+    --error-text: #9b1c1c;
+    --review-bg: #fff3cd;
+    --review-text: #7a5b00;
+    --normal-bg: #e6f4ea;
+    --normal-text: #1e6b34;
+    --notcheck-bg: #e9e9ef;
+    --notcheck-text: #4b4f5a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Malgun Gothic", "맑은 고딕", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 20px;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .subtitle { color: var(--muted); font-size: 13px; margin-bottom: 18px; }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  .panel h2 { font-size: 15px; margin: 0 0 10px; }
+  textarea {
+    width: 100%;
+    min-height: 160px;
+    font-family: Consolas, "D2Coding", monospace;
+    font-size: 12.5px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px;
+    resize: vertical;
+  }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  button, .btn {
+    background: var(--accent);
+    color: white;
+    border: none;
+    border-radius: 6px;
+    padding: 8px 14px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  button.secondary { background: #e5e7eb; color: var(--text); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  input[type="file"] { font-size: 13px; }
+  .examples a { margin-right: 10px; font-size: 12.5px; color: var(--accent); cursor: pointer; text-decoration: underline; }
+  .summary { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+  .pill {
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid transparent;
+    opacity: 0.55;
+  }
+  .pill.active { opacity: 1; }
+  .pill[data-k="오류 확인"] { background: var(--error-bg); color: var(--error-text); }
+  .pill[data-k="추가 확인 필요"] { background: var(--review-bg); color: var(--review-text); }
+  .pill[data-k="정상 또는 설명 가능"] { background: var(--normal-bg); color: var(--normal-text); }
+  .pill[data-k="검사 불가"] { background: var(--notcheck-bg); color: var(--notcheck-text); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { border-bottom: 1px solid var(--border); padding: 7px 8px; text-align: left; vertical-align: top; }
+  th { background: #f0f1f4; position: sticky; top: 0; }
+  tr.cls-오류확인 td.cls-badge { background: var(--error-bg); color: var(--error-text); }
+  tr.cls-추가확인필요 td.cls-badge { background: var(--review-bg); color: var(--review-text); }
+  tr.cls-정상또는설명가능 td.cls-badge { background: var(--normal-bg); color: var(--normal-text); }
+  tr.cls-검사불가 td.cls-badge { background: var(--notcheck-bg); color: var(--notcheck-text); }
+  td.cls-badge { font-weight: 700; white-space: nowrap; border-radius: 4px; }
+  .explain { max-width: 420px; white-space: pre-wrap; }
+  .error-box {
+    background: var(--error-bg);
+    color: var(--error-text);
+    border: 1px solid #f3b4b4;
+    border-radius: 6px;
+    padding: 10px 14px;
+    font-size: 13px;
+    margin-top: 10px;
+    white-space: pre-wrap;
+  }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .table-wrap { max-height: 60vh; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+  footer { color: var(--muted); font-size: 11.5px; margin-top: 24px; }
+</style>
+</head>
+<body>
+
+<h1>선거여론조사 결과통계표 검토 결과 뷰어 (0단계)</h1>
+<div class="subtitle">
+  인터넷 연결이나 설치가 필요 없는 오프라인 전용 페이지입니다. 이 HTML 파일을 그대로 더블클릭해서 열어도 동작합니다.
+  구조화된 JSON(검증 대상 데이터)을 붙여넣거나 업로드하면 산술 규칙만으로 결과를 검산합니다 — AI가 숫자를 추측하지 않습니다.
+</div>
+
+<div class="panel">
+  <h2>1. 입력 데이터</h2>
+  <div class="row">
+    <input type="file" id="fileInput" accept="application/json" />
+    <span class="examples" id="exampleLinks"></span>
+  </div>
+  <div class="hint">또는 아래에 JSON을 직접 붙여넣으세요. 형식은 docs/SCHEMA.md 참고.</div>
+  <textarea id="jsonInput" placeholder='{"tables": [ ... ], "branches": [ ... ], "external_comparisons": [ ... ] }'></textarea>
+  <div class="row" style="margin-top:10px;">
+    <button id="runBtn">검산 실행</button>
+    <button class="secondary" id="clearBtn">지우기</button>
+  </div>
+  <div id="errorBox" class="error-box" style="display:none;"></div>
+</div>
+
+<div class="panel" id="resultsPanel" style="display:none;">
+  <h2>2. 검토 결과</h2>
+  <div class="summary" id="summaryPills"></div>
+  <div class="row" style="margin-top:12px; margin-bottom:10px;">
+    <button class="secondary" id="exportJsonBtn">JSON으로 내보내기</button>
+    <button class="secondary" id="exportCsvBtn">CSV로 내보내기(Excel)</button>
+  </div>
+  <div class="table-wrap">
+    <table id="resultsTable">
+      <thead>
+        <tr>
+          <th>판정</th><th>규칙</th><th>파일</th><th>쪽</th><th>표</th><th>행/열</th>
+          <th>관찰값</th><th>기대값</th><th>차이</th><th>설명</th>
+        </tr>
+      </thead>
+      <tbody id="resultsBody"></tbody>
+    </table>
+  </div>
+</div>
+
+<footer>
+  원본 PDF는 이 페이지에서 수정되지 않습니다. 이 도구는 산술 검산만 수행하며, 모든 "오류 확인/추가 확인 필요" 결과는
+  담당자가 원문을 다시 확인한 뒤 최종 판단해야 합니다 (README §16 열째 원칙).
+</footer>
+
+<script>
+/*__ENGINE_CODE__*/
+</script>
+<script>
+(function () {
+  "use strict";
+  const { review, Classification } = PollRules;
+
+  const EXAMPLES = {
+    "17324 사례": "../examples/17324_sample.json",
+    "16847 사례": "../examples/16847_sample.json",
+    "임실군 사례": "../examples/imsil_sample.json",
+  };
+
+  const exampleLinksEl = document.getElementById("exampleLinks");
+  for (const [label, path] of Object.entries(EXAMPLES)) {
+    const a = document.createElement("a");
+    a.textContent = `예시: ${label}`;
+    a.title = path;
+    a.addEventListener("click", async () => {
+      try {
+        const res = await fetch(path);
+        const text = await res.text();
+        document.getElementById("jsonInput").value = text;
+      } catch (e) {
+        showError(
+          "예시 파일을 불러오지 못했습니다. file:// 로 직접 연 경우 브라우저가 로컬 fetch를 막을 수 있습니다.\n" +
+            "이 경우 examples/ 폴더의 JSON 파일을 열어 내용을 복사해 붙여넣어 주세요.\n(" + e.message + ")"
+        );
+      }
+    });
+    exampleLinksEl.appendChild(a);
+  }
+
+  document.getElementById("fileInput").addEventListener("change", (ev) => {
+    const file = ev.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      document.getElementById("jsonInput").value = reader.result;
+    };
+    reader.readAsText(file, "utf-8");
+  });
+
+  document.getElementById("clearBtn").addEventListener("click", () => {
+    document.getElementById("jsonInput").value = "";
+    document.getElementById("resultsPanel").style.display = "none";
+    hideError();
+  });
+
+  let lastFindings = [];
+  let activeFilters = new Set(Object.values(Classification));
+
+  function showError(msg) {
+    const box = document.getElementById("errorBox");
+    box.textContent = msg;
+    box.style.display = "block";
+  }
+  function hideError() {
+    document.getElementById("errorBox").style.display = "none";
+  }
+
+  function classRowKey(cls) {
+    return "cls-" + cls.replace(/\s+/g, "");
+  }
+
+  function renderResults(findings, summary) {
+    const panel = document.getElementById("resultsPanel");
+    panel.style.display = "block";
+
+    const pillsEl = document.getElementById("summaryPills");
+    pillsEl.innerHTML = "";
+    for (const cls of Object.values(Classification)) {
+      const count = summary.by_classification[cls] || 0;
+      const pill = document.createElement("span");
+      pill.className = "pill active";
+      pill.dataset.k = cls;
+      pill.textContent = `${cls}: ${count}건`;
+      pill.addEventListener("click", () => {
+        if (activeFilters.has(cls)) {
+          activeFilters.delete(cls);
+          pill.classList.remove("active");
+        } else {
+          activeFilters.add(cls);
+          pill.classList.add("active");
+        }
+        renderTable();
+      });
+      pillsEl.appendChild(pill);
+    }
+
+    const total = document.createElement("span");
+    total.className = "pill active";
+    total.style.background = "#eef0f4";
+    total.style.color = "#1f2430";
+    total.textContent = `전체: ${summary.total}건 (확인 필요: ${summary.needs_manual_review}건)`;
+    pillsEl.appendChild(total);
+
+    renderTable();
+  }
+
+  function renderTable() {
+    const body = document.getElementById("resultsBody");
+    body.innerHTML = "";
+    const rows = lastFindings.filter((f) => activeFilters.has(f.classification));
+    for (const f of rows) {
+      const tr = document.createElement("tr");
+      tr.className = classRowKey(f.classification);
+      tr.innerHTML = `
+        <td class="cls-badge">${esc(f.classification)}</td>
+        <td>${esc(f.rule_id)}</td>
+        <td>${esc(f.source_file ?? "-")}</td>
+        <td>${esc(f.pdf_page ?? "-")}</td>
+        <td>${esc(f.table_title ?? f.table_number ?? "-")}</td>
+        <td>${esc([f.row, f.column].filter(Boolean).join(" / ") || "-")}</td>
+        <td>${esc(f.observed ?? "-")}</td>
+        <td>${esc(f.expected ?? "-")}</td>
+        <td>${esc(f.difference ?? "-")}</td>
+        <td class="explain">${esc(f.explanation ?? "")}</td>
+      `;
+      body.appendChild(tr);
+    }
+  }
+
+  function esc(v) {
+    const s = String(v);
+    return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function download(filename, content, mime) {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  document.getElementById("runBtn").addEventListener("click", () => {
+    hideError();
+    const raw = document.getElementById("jsonInput").value.trim();
+    if (!raw) {
+      showError("먼저 JSON 데이터를 입력하세요.");
+      return;
+    }
+    let bundle;
+    try {
+      bundle = JSON.parse(raw);
+    } catch (e) {
+      showError("JSON 형식이 올바르지 않습니다: " + e.message);
+      return;
+    }
+    let result;
+    try {
+      result = review(bundle);
+    } catch (e) {
+      showError("검산 중 오류가 발생했습니다: " + e.message);
+      return;
+    }
+    lastFindings = result.findings;
+    activeFilters = new Set(Object.values(Classification));
+    renderResults(result.findings, result.summary);
+  });
+
+  document.getElementById("exportJsonBtn").addEventListener("click", () => {
+    download(
+      "review_findings.json",
+      JSON.stringify({ generated_at: new Date().toISOString(), findings: lastFindings }, null, 2),
+      "application/json"
+    );
+  });
+
+  document.getElementById("exportCsvBtn").addEventListener("click", () => {
+    const cols = [
+      "finding_id", "rule_id", "classification", "impact", "survey_id", "source_file",
+      "pdf_page", "printed_page", "table_number", "table_title", "row", "column",
+      "observed", "expected", "difference", "unit", "requires_manual_review", "explanation",
+    ];
+    const escCsv = (v) => {
+      if (v === null || v === undefined) return "";
+      const s = typeof v === "object" ? JSON.stringify(v) : String(v);
+      return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    const lines = [cols.join(",")];
+    for (const f of lastFindings) lines.push(cols.map((c) => escCsv(f[c])).join(","));
+    download("review_findings.csv", "﻿" + lines.join("\r\n"), "text/csv;charset=utf-8");
+  });
+})();
+</script>
+</body>
+</html>

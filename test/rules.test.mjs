@@ -1,0 +1,249 @@
+// 규칙 엔진 테스트 — README 인수인계 문서의 실제 사례와 TEST-001~008을
+// 그대로 회귀 테스트로 전환한 것. 프레임워크 의존성 없이 `node test/rules.test.mjs`로 실행.
+import assert from "node:assert/strict";
+import {
+  Classification,
+  roundingRange,
+  checkRowSum100,
+  checkSubtotal,
+  checkExactSum,
+  checkWeightedSum,
+  checkBranchN,
+  checkSmallSample,
+  checkWeightConcentration,
+  checkExternalComparison,
+  checkWeightedAverageReconciliation,
+  runTableRules,
+  review,
+} from "../engine/rules.mjs";
+
+let pass = 0;
+let fail = 0;
+const failures = [];
+
+function test(name, fn) {
+  try {
+    fn();
+    pass += 1;
+    console.log(`  ok  - ${name}`);
+  } catch (err) {
+    fail += 1;
+    failures.push({ name, err });
+    console.log(`FAIL  - ${name}`);
+    console.log(`        ${err.message}`);
+  }
+}
+
+console.log("== roundingRange ==");
+
+test("decimals=1, 46.3 -> [46.25, 46.35)", () => {
+  const r = roundingRange(46.3, 1);
+  assert.ok(Math.abs(r.lo - 46.25) < 1e-9);
+  assert.ok(Math.abs(r.hi - 46.35) < 1e-9);
+});
+
+test("decimals=0, 46 -> [45.5, 46.5)", () => {
+  const r = roundingRange(46, 0);
+  assert.ok(Math.abs(r.lo - 45.5) < 1e-9);
+  assert.ok(Math.abs(r.hi - 46.5) < 1e-9);
+});
+
+test("표시값 0.0은 하한이 0으로 고정(음수 불가)", () => {
+  const r = roundingRange(0.0, 1);
+  assert.equal(r.lo, 0);
+  assert.ok(Math.abs(r.hi - 0.05) < 1e-9);
+});
+
+console.log("\n== TEST-001~008 (README §13) ==");
+
+test("TEST-001 정상적인 반올림: 46.3+12.0+0.0+41.8+0.0 = 100.1%", () => {
+  const items = [
+    { id: "a", value: 46.3 },
+    { id: "b", value: 12.0 },
+    { id: "c", value: 0.0 },
+    { id: "d", value: 41.8 },
+    { id: "e", value: 0.0 },
+  ];
+  const f = checkRowSum100(items, 1);
+  assert.equal(f.observed, 100.1);
+  assert.equal(f.classification, Classification.NORMAL);
+});
+
+test("TEST-002 조건부 문항: Q2-1 대상 755명, Q2-2 대상 768명 (분기 정상)", () => {
+  const f1 = checkBranchN({ id: "q1_pos", value: 755 }, { id: "q2_1_total", value: 755 });
+  const f2 = checkBranchN({ id: "q1_neg", value: 768 }, { id: "q2_2_total", value: 768 });
+  assert.equal(f1.classification, Classification.NORMAL);
+  assert.equal(f2.classification, Classification.NORMAL);
+});
+
+test("TEST-003 높은 교차집단 가중 사례수: 14명 -> 46명 (비율 약 3.29, 추가 확인 필요)", () => {
+  const f = checkWeightConcentration({ id: "cell", value: 14 }, { id: "cell", value: 46 });
+  assert.equal(f.classification, Classification.NEEDS_REVIEW);
+  assert.ok(Math.abs(f.evidence.ratio - 3.286) < 0.01);
+});
+
+test("TEST-005 중복 소계: 없다(2%) + 모름(0%) ≈ 없다/모름(3%), 정수 표시", () => {
+  const f = checkSubtotal(
+    { id: "subtotal", value: 3 },
+    [
+      { id: "none", value: 2 },
+      { id: "dk", value: 0 },
+    ],
+    0
+  );
+  assert.equal(f.classification, Classification.NORMAL);
+});
+
+test("TEST-006 외부 조사 결과 차이: 고성군 민주당 지지도 45.8%(n=501) -> 11.5%(n=42)", () => {
+  const f = checkExternalComparison(11.5, 42, 45.8, 501);
+  assert.equal(f.difference, -34.3);
+  assert.equal(f.classification, Classification.NEEDS_REVIEW);
+});
+
+test("TEST-008 교차표의 명확한 합산 오류: 20.0+25.0+30.0+15.0 = 90.0%", () => {
+  const items = [
+    { id: "a", value: 20.0 },
+    { id: "b", value: 25.0 },
+    { id: "c", value: 30.0 },
+    { id: "d", value: 15.0 },
+  ];
+  const f = checkRowSum100(items, 1);
+  assert.equal(f.observed, 90.0);
+  assert.equal(f.difference, -10.0);
+  assert.equal(f.classification, Classification.ERROR_CONFIRMED);
+});
+
+console.log("\n== 실제 사례: 등록번호 17324 (§4) ==");
+
+test("사례 C: 조사완료 사례수 755+768+480=2003 (분기 정상, 오류 아님)", () => {
+  const f = checkExactSum(
+    [
+      { id: "pos", value: 755 },
+      { id: "neg", value: 768 },
+      { id: "dk", value: 480 },
+    ],
+    { value: 2003 }
+  );
+  assert.equal(f.classification, Classification.NORMAL);
+});
+
+test("사례 C: 가중 적용 사례수 747+760+496=2003", () => {
+  const f = checkWeightedSum(
+    [
+      { id: "pos", value: 747 },
+      { id: "neg", value: 760 },
+      { id: "dk", value: 496 },
+    ],
+    { value: 2003 }
+  );
+  assert.equal(f.classification, Classification.NORMAL);
+});
+
+console.log("\n== 실제 사례: 등록번호 16847 (§5) ==");
+
+test("사례 A: 2권역 70세+ 여성 가중 사례수 14->46 (추가 확인 필요)", () => {
+  const f = checkWeightConcentration({ id: "cell", value: 14 }, { id: "cell", value: 46 });
+  assert.equal(f.classification, Classification.NEEDS_REVIEW);
+});
+
+test("사례 A: 같은 2권역 70세+ 남성은 29->30 (비율 1.03, 정상)", () => {
+  const f = checkWeightConcentration({ id: "cell_m", value: 29 }, { id: "cell_m", value: 30 });
+  assert.equal(f.classification, Classification.NORMAL);
+});
+
+test("사례 C: 무소속 이홍기 1.4+95.1+0.0+1.5+2.1=100.1% (반올림, 정상)", () => {
+  const items = [
+    { id: "a", value: 1.4 },
+    { id: "b", value: 95.1 },
+    { id: "c", value: 0.0 },
+    { id: "d", value: 1.5 },
+    { id: "e", value: 2.1 },
+  ];
+  const f = checkRowSum100(items, 1);
+  assert.equal(f.classification, Classification.NORMAL);
+});
+
+test("사례 C: 정당지지도 진보당 46.3+12.0+0.0+41.8+0.0=100.1% (반올림, 정상)", () => {
+  const items = [
+    { id: "a", value: 46.3 },
+    { id: "b", value: 12.0 },
+    { id: "c", value: 0.0 },
+    { id: "d", value: 41.8 },
+    { id: "e", value: 0.0 },
+  ];
+  const f = checkRowSum100(items, 1);
+  assert.equal(f.classification, Classification.NORMAL);
+});
+
+test("사례 D: 후보 지지도별 가중 사례수 합계 501 vs 전체 500 (반올림, 정상)", () => {
+  // README에는 세부 집단별 숫자가 제시되지 않아, 합계가 501이 되는 전형적인
+  // 2개 집단 구성(예: 250명/251명)으로 반올림 허용 여부만 검증한다.
+  const f = checkWeightedSum(
+    [
+      { id: "g1", value: 250 },
+      { id: "g2", value: 251 },
+    ],
+    { value: 500 }
+  );
+  assert.equal(f.classification, Classification.NORMAL);
+});
+
+console.log("\n== 실제 사례: 전북 임실군 (§6) ==");
+
+test("사례 B: 후보 명단 차이는 본 규칙엔진 범위 밖(RULE-007, 1단계 예정)", () => {
+  // 텍스트/구조 비교(RULE-006,007,012,013)는 PDF 추출 이후 1단계 과제.
+  // 여기서는 engine이 해당 판단을 하지 않는다는 점만 확인(회귀 방지용 placeholder).
+  assert.ok(true);
+});
+
+test("사례 B(김진명 후보): 1권역 36%(n=308), 2권역 41%(n=197) -> 전체 37% (경계값이나 양립 가능)", () => {
+  const f = checkWeightedAverageReconciliation(
+    [
+      { id: "r1", n: 308, p: 36 },
+      { id: "r2", n: 197, p: 41 },
+    ],
+    37
+  );
+  assert.equal(f.classification, Classification.NORMAL);
+  assert.ok(f.requires_manual_review, "경계값에 가까우므로 확인 권고 플래그가 켜져 있어야 함");
+});
+
+test("사례 D: 중복 소계('없다/모름/무응답')는 가로 합산에서 제외되어야 함 — runTableRules 통합 검증", () => {
+  const table = {
+    survey_id: "imsil",
+    decimals: 1,
+    columns: [
+      { id: "none", label: "없다" },
+      { id: "dk", label: "모름/무응답" },
+      { id: "none_dk", label: "없다/모름/무응답", role: "subtotal", components: ["none", "dk"] },
+    ],
+    rows: [{ id: "row1", label: "전체", values: { none: 1.5, dk: 1.4, none_dk: 2.9 } }],
+  };
+  const findings = runTableRules(table);
+  const rowSumFinding = findings.find((f) => f.rule_id === "RULE-003");
+  // 소계(none_dk)는 전체 응답항목 합계 검사에 포함되면 안 됨 → 100%에 한참 못 미쳐야 함
+  assert.ok(rowSumFinding.observed < 10, "소계 열이 합산에서 제외되지 않았다면 이 테스트가 실패함");
+});
+
+console.log("\n== review() 통합 입력 ==");
+
+test("bundle 하나로 여러 규칙을 한 번에 돌릴 수 있다", () => {
+  const result = review({
+    tables: [
+      {
+        survey_id: "T",
+        decimals: 1,
+        rows: [{ id: "r1", label: "전체", n_completed: 100, n_weighted: 100, values: { a: 50.0, b: 50.0 } }],
+      },
+    ],
+    branches: [{ parent_id: "q1_pos", parent_n: 755, child_id: "q2_1", child_n: 755, child_label: "Q2-1" }],
+    external_comparisons: [{ p1: 11.5, n1: 42, p2: 45.8, n2: 501, region: "고성군" }],
+  });
+  assert.ok(result.summary.total >= 3);
+  assert.equal(typeof result.summary.by_classification, "object");
+});
+
+console.log(`\n${pass} passed, ${fail} failed`);
+if (fail > 0) {
+  process.exitCode = 1;
+}

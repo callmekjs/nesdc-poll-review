@@ -1,0 +1,739 @@
+// 선거여론조사 결과통계표 자동 검산 엔진 (0단계)
+//
+// 의존성 없는 순수 ES 모듈. Node(`node --test` 불필요, 자체 러너 사용)와
+// 브라우저(<script type="module">) 양쪽에서 그대로 동작한다.
+//
+// 이 모듈은 "구조화된 표 데이터(JSON)"를 입력으로 받아 산술 검증만 수행한다.
+// PDF에서 표를 추출하는 작업(1단계)과, 질문지·등록현황과의 문구/구조 비교
+// (RULE-006, RULE-007, RULE-012, RULE-013)는 범위 밖이며 docs/ROADMAP.md 참고.
+//
+// 핵심 원칙(README §15 금지사항 반영):
+//   - AI/추측이 아니라 검증 가능한 계산으로만 판정한다.
+//   - 반올림으로 설명되는 차이와 실제 오류를 구간(interval) 계산으로 구분한다.
+//   - 확실성이 부족하면 무조건 "추가 확인 필요"로 분류한다(오류로 단정하지 않음).
+
+// ---------------------------------------------------------------------------
+// 판정 등급 (확실성 축) — README §10 A/B/C + "검사 불가" 상태 추가
+// ---------------------------------------------------------------------------
+export const Classification = Object.freeze({
+  ERROR_CONFIRMED: "오류 확인", // 객관적 증거로 오류가 확인됨
+  NEEDS_REVIEW: "추가 확인 필요", // 이상 징후는 있으나 문서만으로 확정 불가
+  NORMAL: "정상 또는 설명 가능", // 반올림 등으로 정상 설명됨
+  NOT_CHECKABLE: "검사 불가", // 입력 데이터가 부족해 판정 자체를 할 수 없음
+});
+
+// 영향도 축 — 결과 수치에 영향을 주는지, 표기 문제인지 구분
+export const Impact = Object.freeze({
+  VALUE: "결과 수치", // 집계된 숫자 자체가 틀렸거나 의심되는 경우
+  DOCUMENT: "문서·표기", // 용어/번호 표기 등 수치와 무관한 문제
+  INFO: "참고 정보", // 통계적 주의사항(소표본 등), 판정이 아닌 정보 제공
+});
+
+const EPS = 1e-9;
+
+// ---------------------------------------------------------------------------
+// 반올림 구간 계산
+// ---------------------------------------------------------------------------
+// 표시값(decimals 자리까지 반올림된 값)이 가질 수 있는 "참값"의 구간을 구한다.
+// half-up(사사오입, 0.05 → 0.1쪽으로) 기준이 기본값이며, 표시값이 0인 경우는
+// 음수가 될 수 없으므로 하한을 0으로 자른다(표시값이 음수인 경우는 다루지 않음).
+//
+// 예) decimals=1, displayed=46.3  → [46.25, 46.35)
+//     decimals=0, displayed=46   → [45.5, 46.5)
+//     decimals=1, displayed=0.0  → [0, 0.05)
+export function roundingRange(displayed, decimals, { mode = "half-up" } = {}) {
+  if (!Number.isFinite(displayed)) {
+    throw new TypeError(`displayed 값이 숫자가 아님: ${displayed}`);
+  }
+  const step = Math.pow(10, -decimals);
+  const half = step / 2;
+  let lo = displayed - half;
+  let hi = displayed + half;
+  if (displayed <= EPS) lo = 0; // 0% 또는 0명은 음수가 될 수 없음
+  if (mode === "half-up") {
+    // half-up: 경계값(.05)은 위로 올라감 → 하한 포함, 상한 미포함
+    return { lo, hi, displayed, decimals };
+  }
+  // half-even(은행원 반올림) 등 다른 규칙은 필요 시 확장
+  return { lo, hi, displayed, decimals };
+}
+
+// 두 구간이 겹치는지(= 공통 참값이 존재하는지) 확인
+function intervalsOverlap(aLo, aHi, bLo, bHi) {
+  return aLo - EPS <= bHi && bLo <= aHi + EPS;
+}
+
+// 값 target이 [lo, hi) 구간에 포함되는지 (epsilon 허용)
+function inRange(target, lo, hi) {
+  return target >= lo - EPS && target < hi + EPS;
+}
+
+// 구간 안에서 target이 경계에 얼마나 가까운지(0~1, 0=정중앙, 1=경계에 닿음)
+// margin이 작을수록 "반올림 전 값이 거의 끝까지 가야만 성립" → 경계값 주의
+function boundaryTightness(target, lo, hi) {
+  const half = (hi - lo) / 2;
+  if (half <= EPS) return 1;
+  const center = (lo + hi) / 2;
+  const dist = Math.abs(target - center);
+  return Math.min(1, dist / half);
+}
+
+function round(n, digits = 2) {
+  const f = Math.pow(10, digits);
+  return Math.round((n + Number.EPSILON) * f) / f;
+}
+
+// ---------------------------------------------------------------------------
+// Finding(발견사항) 생성 helper — README §12 근거 JSON 구조를 따른다
+// ---------------------------------------------------------------------------
+let _findingSeq = 0;
+function makeFinding(base) {
+  _findingSeq += 1;
+  return {
+    finding_id: `F${String(_findingSeq).padStart(4, "0")}`,
+    rule_id: null,
+    survey_id: null,
+    source_file: null,
+    pdf_page: null,
+    printed_page: null,
+    table_number: null,
+    table_title: null,
+    row: null,
+    column: null,
+    observed: null,
+    expected: null,
+    difference: null,
+    unit: null,
+    classification: null,
+    impact: null,
+    requires_manual_review: true,
+    explanation: "",
+    evidence: null,
+    ...base,
+  };
+}
+
+function resetFindingSeq() {
+  _findingSeq = 0;
+}
+export { resetFindingSeq as _resetFindingSeqForTests };
+
+// ---------------------------------------------------------------------------
+// RULE-003: 행별 백분율 합계 ≈ 100%  (반올림 구간 기반)
+// ---------------------------------------------------------------------------
+// items: [{ id, label, value }]  — 소계(subtotal)는 호출 전에 제외하고 넘길 것
+// decimals: 표시 소수 자릿수 (1 = 소수1자리, 0 = 정수)
+export function checkRowSum100(items, decimals, meta = {}) {
+  if (!items || items.length === 0) {
+    return makeFinding({
+      rule_id: "RULE-003",
+      classification: Classification.NOT_CHECKABLE,
+      impact: Impact.VALUE,
+      explanation: "검사할 응답항목이 없음(모두 소계로 제외되었거나 데이터 누락).",
+      ...meta,
+    });
+  }
+  let lo = 0;
+  let hi = 0;
+  let observedSum = 0;
+  for (const it of items) {
+    const r = roundingRange(it.value, decimals);
+    lo += r.lo;
+    hi += r.hi;
+    observedSum += it.value;
+  }
+  observedSum = round(observedSum, 4);
+  const diff = round(observedSum - 100, 4);
+  const overlaps = inRange(100, lo, hi);
+  const tightness = overlaps ? boundaryTightness(100, lo, hi) : null;
+
+  let classification;
+  let explanation;
+  if (!overlaps) {
+    classification = Classification.ERROR_CONFIRMED;
+    explanation =
+      `표시값 합계 ${observedSum}% (차이 ${diff > 0 ? "+" : ""}${diff}%p)가 ` +
+      `반올림 허용구간 [${round(lo, 3)}, ${round(hi, 3)}) 밖에 있어 반올림으로 설명되지 않음.`;
+  } else if (tightness !== null && tightness > 0.8) {
+    classification = Classification.NORMAL;
+    explanation =
+      `표시값 합계 ${observedSum}%는 반올림 허용구간 [${round(lo, 3)}, ${round(hi, 3)})에 ` +
+      `포함되나 경계값에 가까움(100%는 하한/상한 근처에서만 성립). 반올림 전 수치 확인 권고.`;
+  } else {
+    classification = Classification.NORMAL;
+    explanation =
+      `표시값 합계 ${observedSum}%는 소수점 ${decimals}자리 반올림으로 설명 가능 ` +
+      `(허용구간 [${round(lo, 3)}, ${round(hi, 3)})).`;
+  }
+
+  return makeFinding({
+    rule_id: "RULE-003",
+    observed: observedSum,
+    expected: 100,
+    difference: diff,
+    unit: "%p",
+    classification,
+    impact: Impact.VALUE,
+    requires_manual_review: classification !== Classification.NORMAL,
+    explanation,
+    evidence: { lo: round(lo, 4), hi: round(hi, 4), items: items.map((i) => ({ id: i.id, value: i.value })) },
+    ...meta,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// RULE-004: 소계 검산 (소계 = 구성항목의 합)
+// ---------------------------------------------------------------------------
+export function checkSubtotal(subtotal, components, decimals, meta = {}) {
+  const subR = roundingRange(subtotal.value, decimals);
+  let compLo = 0;
+  let compHi = 0;
+  let compSum = 0;
+  for (const c of components) {
+    const r = roundingRange(c.value, decimals);
+    compLo += r.lo;
+    compHi += r.hi;
+    compSum += c.value;
+  }
+  compSum = round(compSum, 4);
+  const overlap = intervalsOverlap(subR.lo, subR.hi, compLo, compHi);
+  const diff = round(subtotal.value - compSum, 4);
+
+  const classification = overlap ? Classification.NORMAL : Classification.ERROR_CONFIRMED;
+  const explanation = overlap
+    ? `소계 표시값 ${subtotal.value}%와 구성항목 합 ${compSum}%는 반올림으로 설명 가능 ` +
+      `(소계 구간 [${round(subR.lo, 3)}, ${round(subR.hi, 3)}), 구성항목 합 구간 [${round(compLo, 3)}, ${round(compHi, 3)})).`
+    : `소계 표시값 ${subtotal.value}%와 구성항목 합 ${compSum}%(차이 ${diff}%p)가 반올림으로 설명되지 않음.`;
+
+  return makeFinding({
+    rule_id: "RULE-004",
+    row: meta.row,
+    column: subtotal.id,
+    observed: subtotal.value,
+    expected: compSum,
+    difference: diff,
+    unit: "%p",
+    classification,
+    impact: Impact.VALUE,
+    requires_manual_review: classification !== Classification.NORMAL,
+    explanation,
+    evidence: {
+      subtotal_range: [round(subR.lo, 4), round(subR.hi, 4)],
+      components_range: [round(compLo, 4), round(compHi, 4)],
+      components: components.map((c) => ({ id: c.id, value: c.value })),
+    },
+    ...meta,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// RULE-001: 조사완료 사례수(원사례수) 합계 — 정수 실측값이므로 정확히 일치해야 함
+// ---------------------------------------------------------------------------
+export function checkExactSum(parts, total, meta = {}) {
+  const sum = parts.reduce((s, p) => s + p.value, 0);
+  const diff = total.value - sum;
+  const classification = diff === 0 ? Classification.NORMAL : Classification.ERROR_CONFIRMED;
+  const explanation =
+    diff === 0
+      ? `${parts.map((p) => `${p.label ?? p.id}(${p.value})`).join(" + ")} = ${sum} = 전체(${total.value}명). 정상.`
+      : `${parts.map((p) => `${p.label ?? p.id}(${p.value})`).join(" + ")} = ${sum} ≠ 전체(${total.value}명). ` +
+        `조사완료 사례수는 반올림 대상이 아닌 실측값이므로 정확히 일치해야 함.`;
+
+  return makeFinding({
+    rule_id: "RULE-001",
+    observed: sum,
+    expected: total.value,
+    difference: diff,
+    unit: "명",
+    classification,
+    impact: Impact.VALUE,
+    requires_manual_review: classification !== Classification.NORMAL,
+    explanation,
+    evidence: { parts: parts.map((p) => ({ id: p.id, value: p.value })) },
+    ...meta,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// RULE-002: 가중 적용 사례수 합계 — 정수로 "표시"된 값이므로 반올림 구간으로 검사
+// ---------------------------------------------------------------------------
+export function checkWeightedSum(parts, total, meta = {}) {
+  let lo = 0;
+  let hi = 0;
+  let sum = 0;
+  for (const p of parts) {
+    const r = roundingRange(p.value, 0); // 가중 사례수는 정수로 표시됨
+    lo += r.lo;
+    hi += r.hi;
+    sum += p.value;
+  }
+  const overlap = inRange(total.value, lo, hi);
+  const diff = total.value - sum;
+  const classification = overlap ? Classification.NORMAL : Classification.ERROR_CONFIRMED;
+  const explanation = overlap
+    ? `표시 사례수 합계 ${sum}명과 전체 ${total.value}명의 차이(${diff}명)는 ` +
+      `정수 반올림으로 설명 가능(허용구간 [${round(lo, 2)}, ${round(hi, 2)})).`
+    : `표시 사례수 합계 ${sum}명과 전체 ${total.value}명의 차이(${diff}명)는 ` +
+      `반올림 허용구간 [${round(lo, 2)}, ${round(hi, 2)}) 밖에 있어 설명되지 않음.`;
+
+  return makeFinding({
+    rule_id: "RULE-002",
+    observed: sum,
+    expected: total.value,
+    difference: diff,
+    unit: "명",
+    classification,
+    impact: Impact.VALUE,
+    requires_manual_review: classification !== Classification.NORMAL,
+    explanation,
+    evidence: { lo: round(lo, 2), hi: round(hi, 2), parts: parts.map((p) => ({ id: p.id, value: p.value })) },
+    ...meta,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// RULE-005: 조건부 문항(분기) 사례수 검증
+// ---------------------------------------------------------------------------
+// parentN: 분기 조건을 만족하는 상위 문항의 사례수 (예: Q1 긍정평가 755명)
+// childN: 후속 문항(Q2-1 등)에 표시된 전체 사례수
+// weighted: true면 반올림 구간으로, false(기본)면 정확히 일치해야 함
+export function checkBranchN(parentN, childN, meta = {}, { weighted = false } = {}) {
+  let classification;
+  let explanation;
+  let diff = childN.value - parentN.value;
+
+  if (!weighted) {
+    classification = diff === 0 ? Classification.NORMAL : Classification.NEEDS_REVIEW;
+    explanation =
+      diff === 0
+        ? `${childN.label ?? childN.id}의 사례수(${childN.value}명)가 분기 조건 ` +
+          `${parentN.label ?? parentN.id}(${parentN.value}명)과 정확히 일치. 정상 분기 처리.`
+        : `${childN.label ?? childN.id}의 사례수(${childN.value}명)가 분기 조건 ` +
+          `${parentN.label ?? parentN.id}(${parentN.value}명)과 다름(차이 ${diff}명). ` +
+          `분기 구조를 다시 확인 필요(조건부 문항의 보기 중 일부 무응답 처리 가능성 등).`;
+  } else {
+    const r = roundingRange(parentN.value, 0);
+    const overlap = inRange(childN.value, r.lo, r.hi);
+    classification = overlap ? Classification.NORMAL : Classification.NEEDS_REVIEW;
+    explanation = overlap
+      ? `가중 사례수 기준으로도 반올림 범위 내에서 분기 조건과 일치.`
+      : `가중 사례수 기준으로 분기 조건(허용구간 [${round(r.lo, 2)}, ${round(r.hi, 2)}))과 차이(${diff}명).`;
+  }
+
+  return makeFinding({
+    rule_id: "RULE-005",
+    observed: childN.value,
+    expected: parentN.value,
+    difference: diff,
+    unit: "명",
+    classification,
+    impact: Impact.VALUE,
+    requires_manual_review: classification !== Classification.NORMAL,
+    explanation,
+    ...meta,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// RULE-009: 소표본 경고 (법적 기준이 아닌 통계적 주의 기준)
+// ---------------------------------------------------------------------------
+export function checkSmallSample(nCompleted, meta = {}, { threshold = 30 } = {}) {
+  const flagged = nCompleted.value < threshold;
+  return makeFinding({
+    rule_id: "RULE-009",
+    observed: nCompleted.value,
+    expected: `≥ ${threshold}`,
+    difference: nCompleted.value - threshold,
+    unit: "명",
+    classification: flagged ? Classification.NEEDS_REVIEW : Classification.NORMAL,
+    impact: Impact.INFO,
+    requires_manual_review: flagged,
+    explanation: flagged
+      ? `${nCompleted.label ?? nCompleted.id}의 조사완료 사례수(${nCompleted.value}명)가 ` +
+        `통계적 소표본 주의 기준(n<${threshold})에 해당. 법령 위반 기준이 아니라 결과 해석 시 주의가 필요함을 의미.`
+      : `조사완료 사례수(${nCompleted.value}명)는 소표본 주의 기준 이상.`,
+    ...meta,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// RULE-010: 가중치 집중도
+// ---------------------------------------------------------------------------
+// nCompleted/nWeighted: 교차집단의 조사완료/가중적용 사례수
+// declaredWeightRange: _1.pdf 등록현황에 기재된 가중값 허용 범위(선택) {min, max}
+export function checkWeightConcentration(
+  nCompleted,
+  nWeighted,
+  meta = {},
+  { warnRatioHigh = 2.0, warnRatioLow = 0.5, declaredWeightRange = null } = {}
+) {
+  const ratio = nWeighted.value / nCompleted.value;
+  const roundedRatio = round(ratio, 3);
+
+  // 교차 셀이 가중 셀 정의와 정확히 일치하는 경우, ratio는 실제 적용 가중값 그 자체다.
+  // 표시값(정수)의 반올림을 고려해 가능한 가중값 구간을 함께 계산한다.
+  const compR = roundingRange(nCompleted.value, 0);
+  const weightR = roundingRange(nWeighted.value, 0);
+  const ratioLo = compR.hi > 0 ? weightR.lo / compR.hi : ratio;
+  const ratioHi = compR.lo > 0 ? weightR.hi / compR.lo : ratio;
+
+  let classification;
+  let explanation;
+  if (declaredWeightRange) {
+    const withinDeclared = intervalsOverlap(ratioLo, ratioHi, declaredWeightRange.min, declaredWeightRange.max);
+    classification = withinDeclared ? Classification.NORMAL : Classification.ERROR_CONFIRMED;
+    explanation = withinDeclared
+      ? `가중값 추정 구간 [${round(ratioLo, 3)}, ${round(ratioHi, 3)})이 등록현황에 기재된 ` +
+        `허용 범위 [${declaredWeightRange.min}, ${declaredWeightRange.max}] 안에 있음.`
+      : `가중값 추정 구간 [${round(ratioLo, 3)}, ${round(ratioHi, 3)})이 등록현황에 기재된 ` +
+        `허용 범위 [${declaredWeightRange.min}, ${declaredWeightRange.max}]를 벗어남.`;
+  } else {
+    const flagged = ratio > warnRatioHigh || ratio < warnRatioLow;
+    classification = flagged ? Classification.NEEDS_REVIEW : Classification.NORMAL;
+    explanation = flagged
+      ? `표시 사례수 비율(가중/완료 = ${roundedRatio})이 점검 기준(> ${warnRatioHigh} 또는 < ${warnRatioLow})을 초과. ` +
+        `가중치 편중 여부 확인 필요(법적 허용 범위 위반과는 별도 판단 사항).`
+      : `표시 사례수 비율(가중/완료 = ${roundedRatio})은 점검 기준 이내.`;
+  }
+
+  return makeFinding({
+    rule_id: "RULE-010",
+    observed: nWeighted.value,
+    expected: nCompleted.value,
+    difference: round(nWeighted.value - nCompleted.value, 2),
+    unit: "명",
+    classification,
+    impact: declaredWeightRange ? Impact.VALUE : Impact.INFO,
+    requires_manual_review: classification !== Classification.NORMAL,
+    explanation,
+    evidence: { ratio: roundedRatio, estimated_weight_range: [round(ratioLo, 3), round(ratioHi, 3)] },
+    ...meta,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// RULE-011: 외부 조사와의 비교 (이표본 비율 z검정)
+// ---------------------------------------------------------------------------
+// p1, n1: 이번 조사 비율(%)과 사례수 / p2, n2: 외부 조사 비율(%)과 사례수
+// designEffect: 가중의 영향으로 유효표본이 줄어드는 것을 보수적으로 반영(기본 1 = 미반영)
+export function checkExternalComparison(
+  p1,
+  n1,
+  p2,
+  n2,
+  meta = {},
+  { zThresholdReview = 1.96, zThresholdConfirmed = 3.29, designEffect = 1 } = {}
+) {
+  const P1 = p1 / 100;
+  const P2 = p2 / 100;
+  const se = Math.sqrt(((P1 * (1 - P1)) / n1 + (P2 * (1 - P2)) / n2) * designEffect);
+  const diff = round(p1 - p2, 2);
+  const z = se > 0 ? Math.abs((P1 - P2) / se) : Infinity;
+
+  let classification;
+  let explanation;
+  if (!Number.isFinite(z) || z >= zThresholdConfirmed) {
+    classification = Classification.NEEDS_REVIEW; // z값이 커도 "이상 징후"로만 표시(§5.6/§7 교훈5)
+    explanation =
+      `차이 ${diff}%p, z≈${Number.isFinite(z) ? round(z, 2) : "∞"} (표본오차 감안해도 매우 큰 차이). ` +
+      `서로 다른 시점·조사방식일 수 있으므로 오류로 단정하지 않고 "외부 조사와 큰 차이"로 분류. ` +
+      `조사일자·조사기관·조사방법·표본수·질문문구·가중방식을 추가 확인 필요.`;
+  } else if (z >= zThresholdReview) {
+    classification = Classification.NEEDS_REVIEW;
+    explanation = `차이 ${diff}%p, z≈${round(z, 2)} (표본오차를 감안해도 통계적으로 유의한 차이). 추가 확인 필요.`;
+  } else {
+    classification = Classification.NORMAL;
+    explanation = `차이 ${diff}%p, z≈${round(z, 2)}는 두 조사의 표본오차 범위 내에서 설명 가능.`;
+  }
+
+  return makeFinding({
+    rule_id: "RULE-011",
+    observed: p1,
+    expected: p2,
+    difference: diff,
+    unit: "%p",
+    classification,
+    impact: Impact.INFO,
+    requires_manual_review: classification !== Classification.NORMAL,
+    explanation,
+    evidence: { z: Number.isFinite(z) ? round(z, 3) : null, n1, n2, designEffect },
+    ...meta,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// RULE-014: 전체·권역(소그룹)별 가중평균 역산 검증 (README §6.3, §9.4 교훈)
+// ---------------------------------------------------------------------------
+// 소그룹별 가중 사례수(n)와 응답비율(p, %)이 각각 반올림되어 표시된 상태에서,
+// "전체 표시값"이 소그룹 가중평균과 반올림 범위 내에서 양립 가능한지를 검사한다.
+//
+// 주의: n과 p 양쪽 모두 반올림된 값이라 구간×구간 연산은 폭이 넓어질 수밖에 없다.
+// 이 때문에 구간을 벗어나도 "오류 확인"으로 단정하지 않고 항상 "추가 확인 필요"로만
+// 분류한다 — README §6.3 개발 원칙("표시된 정수 비율로 계산한 가중평균과 전체
+// 표시값이 다르다는 이유만으로 오류라고 단정하면 안 된다")을 그대로 반영.
+//
+// subgroups: [{ id, label, n, p }]  (n=가중 사례수 표시값, p=응답비율 표시값 %)
+export function checkWeightedAverageReconciliation(
+  subgroups,
+  overallDisplayed,
+  meta = {},
+  { decimalsN = 0, decimalsP = 0 } = {}
+) {
+  let numLo = 0;
+  let numHi = 0;
+  let denLo = 0;
+  let denHi = 0;
+  for (const g of subgroups) {
+    const nR = roundingRange(g.n, decimalsN);
+    const pR = roundingRange(g.p, decimalsP);
+    numLo += nR.lo * pR.lo;
+    numHi += nR.hi * pR.hi;
+    denLo += nR.lo;
+    denHi += nR.hi;
+  }
+  const estLo = denHi > 0 ? numLo / denHi : 0;
+  const estHi = denLo > 0 ? numHi / denLo : Infinity;
+  const overallR = roundingRange(overallDisplayed, decimalsP);
+  const overlap = intervalsOverlap(overallR.lo, overallR.hi, estLo, estHi);
+  const overlapLo = Math.max(overallR.lo, estLo);
+  const overlapHi = Math.min(overallR.hi, estHi);
+  const overlapWidth = overlap ? overlapHi - overlapLo : 0;
+  const totalWidth = estHi - estLo;
+  const tight = overlap && totalWidth > EPS ? overlapWidth / totalWidth < 0.3 : false;
+
+  const classification = overlap ? Classification.NORMAL : Classification.NEEDS_REVIEW;
+  let explanation;
+  if (!overlap) {
+    explanation =
+      `소그룹별 가중평균 역산 결과 가능구간 [${round(estLo, 2)}, ${round(estHi, 2)})이 ` +
+      `전체 표시값 ${overallDisplayed}%(허용구간 [${round(overallR.lo, 2)}, ${round(overallR.hi, 2)}))과 ` +
+      `겹치지 않음. 다만 n과 비율 모두 반올림된 값이므로 이 자체로 오류를 단정하지 않고 ` +
+      `반올림 전 원자료 확인이 필요함.`;
+  } else if (tight) {
+    explanation =
+      `전체 표시값 ${overallDisplayed}%는 소그룹 가중평균 가능구간 [${round(estLo, 2)}, ${round(estHi, 2)})과 ` +
+      `겹치나 경계값에 가까움(반올림 전 수치가 구간 끝 쪽일 때만 양립). 확인 권고.`;
+  } else {
+    explanation =
+      `전체 표시값 ${overallDisplayed}%는 소그룹별 가중평균 역산 결과(가능구간 [${round(estLo, 2)}, ${round(estHi, 2)}))와 ` +
+      `양립 가능.`;
+  }
+
+  return makeFinding({
+    rule_id: "RULE-014",
+    observed: overallDisplayed,
+    expected: round((estLo + estHi) / 2, 2),
+    difference: round(overallDisplayed - (estLo + estHi) / 2, 2),
+    unit: "%p",
+    classification,
+    impact: Impact.VALUE,
+    requires_manual_review: classification !== Classification.NORMAL || tight,
+    explanation,
+    evidence: {
+      estimate_range: [round(estLo, 3), round(estHi, 3)],
+      subgroups: subgroups.map((g) => ({ id: g.id, n: g.n, p: g.p })),
+    },
+    ...meta,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 표(table) 단위 일괄 검증
+// ---------------------------------------------------------------------------
+// table 스키마는 docs/SCHEMA.md 참고. 핵심 필드:
+//   columns: [{id,label,role:'item'|'subtotal', components?:[id,...]}]
+//   decimals: 0 | 1
+//   rows: [{id,label,n_completed?,n_weighted?,values:{colId:number}}]
+export function runTableRules(table, options = {}) {
+  const findings = [];
+  const meta0 = {
+    survey_id: table.survey_id ?? null,
+    source_file: table.source_file ?? null,
+    pdf_page: table.pdf_page ?? null,
+    printed_page: table.printed_page ?? null,
+    table_number: table.table_number ?? null,
+    table_title: table.table_title ?? null,
+  };
+
+  const itemCols = (table.columns || []).filter((c) => c.role !== "subtotal");
+  const subtotalCols = (table.columns || []).filter((c) => c.role === "subtotal");
+  const decimals = table.decimals ?? 1;
+
+  for (const row of table.rows || []) {
+    const rowMeta = { ...meta0, row: row.label ?? row.id };
+
+    // RULE-003: 행별 백분율 합계
+    if (row.values) {
+      const items = itemCols
+        .filter((c) => row.values[c.id] !== undefined && row.values[c.id] !== null)
+        .map((c) => ({ id: c.id, label: c.label, value: row.values[c.id] }));
+      if (items.length > 0) {
+        findings.push(checkRowSum100(items, decimals, { ...rowMeta, column: "전체 응답항목" }));
+      }
+
+      // RULE-004: 소계 검산
+      for (const sub of subtotalCols) {
+        if (row.values[sub.id] === undefined || row.values[sub.id] === null) continue;
+        const comps = (sub.components || [])
+          .filter((cid) => row.values[cid] !== undefined && row.values[cid] !== null)
+          .map((cid) => {
+            const col = itemCols.find((c) => c.id === cid) || { id: cid };
+            return { id: cid, label: col.label, value: row.values[cid] };
+          });
+        if (comps.length > 0) {
+          findings.push(checkSubtotal({ id: sub.id, value: row.values[sub.id] }, comps, decimals, rowMeta));
+        }
+      }
+    }
+
+    // RULE-009: 소표본 경고
+    if (row.n_completed !== undefined && row.n_completed !== null) {
+      findings.push(
+        checkSmallSample(
+          { id: row.id, label: row.label, value: row.n_completed },
+          { ...rowMeta, column: "조사완료 사례수" },
+          { threshold: options.smallSampleThreshold ?? 30 }
+        )
+      );
+    }
+
+    // RULE-010: 가중치 집중도
+    if (row.n_completed && row.n_weighted !== undefined && row.n_weighted !== null) {
+      findings.push(
+        checkWeightConcentration(
+          { id: row.id, label: row.label, value: row.n_completed },
+          { id: row.id, label: row.label, value: row.n_weighted },
+          { ...rowMeta, column: "가중 적용 사례수" },
+          {
+            warnRatioHigh: options.weightRatioHigh ?? 2.0,
+            warnRatioLow: options.weightRatioLow ?? 0.5,
+            declaredWeightRange: row.declared_weight_range ?? table.declared_weight_range ?? null,
+          }
+        )
+      );
+    }
+  }
+
+  // RULE-001 / RULE-002: 교차분석 집단별 사례수 합계(= 전체)
+  if (table.group_total) {
+    const parts = (table.rows || [])
+      .filter((r) => r.n_completed !== undefined && r.n_completed !== null)
+      .map((r) => ({ id: r.id, label: r.label, value: r.n_completed }));
+    if (parts.length > 0 && table.group_total.n_completed !== undefined) {
+      findings.push(
+        checkExactSum(parts, { value: table.group_total.n_completed }, {
+          ...meta0,
+          column: table.group_label ?? "교차분석 집단",
+          row: "조사완료 사례수 합계",
+        })
+      );
+    }
+
+    const wparts = (table.rows || [])
+      .filter((r) => r.n_weighted !== undefined && r.n_weighted !== null)
+      .map((r) => ({ id: r.id, label: r.label, value: r.n_weighted }));
+    if (wparts.length > 0 && table.group_total.n_weighted !== undefined) {
+      findings.push(
+        checkWeightedSum(wparts, { value: table.group_total.n_weighted }, {
+          ...meta0,
+          column: table.group_label ?? "교차분석 집단",
+          row: "가중 적용 사례수 합계",
+        })
+      );
+    }
+  }
+
+  return findings;
+}
+
+// ---------------------------------------------------------------------------
+// 입력 묶음(bundle) 전체 검증: 여러 표 + 분기 + 외부비교
+// ---------------------------------------------------------------------------
+// bundle: { tables: [...], branches: [...], external_comparisons: [...] }
+export function review(bundle, options = {}) {
+  const findings = [];
+
+  for (const table of bundle.tables || []) {
+    findings.push(...runTableRules(table, options));
+  }
+
+  for (const b of bundle.branches || []) {
+    findings.push(
+      checkBranchN(
+        { id: b.parent_id, label: b.parent_label, value: b.parent_n },
+        { id: b.child_id, label: b.child_label, value: b.child_n },
+        {
+          survey_id: b.survey_id,
+          source_file: b.source_file,
+          pdf_page: b.pdf_page,
+          printed_page: b.printed_page,
+          table_title: b.table_title,
+          row: b.child_label ?? b.child_id,
+          column: "분기 사례수",
+        },
+        { weighted: !!b.weighted }
+      )
+    );
+  }
+
+  for (const ext of bundle.external_comparisons || []) {
+    findings.push(
+      checkExternalComparison(
+        ext.p1,
+        ext.n1,
+        ext.p2,
+        ext.n2,
+        {
+          survey_id: ext.survey_id,
+          source_file: ext.source_file,
+          table_title: ext.label ?? "외부 조사 비교",
+          row: ext.region ?? null,
+          column: ext.item ?? null,
+        },
+        {
+          zThresholdReview: options.zThresholdReview ?? 1.96,
+          zThresholdConfirmed: options.zThresholdConfirmed ?? 3.29,
+          designEffect: ext.designEffect ?? options.designEffect ?? 1,
+        }
+      )
+    );
+  }
+
+  for (const w of bundle.weighted_average_checks || []) {
+    findings.push(
+      checkWeightedAverageReconciliation(
+        w.subgroups,
+        w.overall,
+        {
+          survey_id: w.survey_id,
+          source_file: w.source_file,
+          pdf_page: w.pdf_page,
+          printed_page: w.printed_page,
+          table_number: w.table_number,
+          table_title: w.table_title,
+          row: w.item ?? null,
+          column: "전체·권역 가중평균 역산",
+        },
+        { decimalsN: w.decimalsN ?? 0, decimalsP: w.decimalsP ?? 0 }
+      )
+    );
+  }
+
+  const summary = {
+    total: findings.length,
+    by_classification: countBy(findings, (f) => f.classification),
+    by_rule: countBy(findings, (f) => f.rule_id),
+    needs_manual_review: findings.filter((f) => f.requires_manual_review).length,
+  };
+
+  return { findings, summary };
+}
+
+function countBy(arr, keyFn) {
+  const out = {};
+  for (const item of arr) {
+    const k = keyFn(item);
+    out[k] = (out[k] || 0) + 1;
+  }
+  return out;
+}

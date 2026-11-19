@@ -1,0 +1,64 @@
+{
+  "tables": [
+    {
+      "survey_id": "16847",
+      "source_file": "16847_3.pdf",
+      "pdf_page": 7,
+      "printed_page": 6,
+      "table_number": "표 0",
+      "table_title": "조사완료 응답자 특성",
+      "decimals": 1,
+      "columns": [],
+      "rows": [
+        { "id": "r2_70_f", "label": "2권역 · 70세 이상 · 여성", "n_completed": 14, "n_weighted": 46 },
+        { "id": "r2_70_m", "label": "2권역 · 70세 이상 · 남성", "n_completed": 29, "n_weighted": 30 }
+      ]
+    },
+    {
+      "survey_id": "16847",
+      "source_file": "16847_3.pdf",
+      "pdf_page": 9,
+      "printed_page": 8,
+      "table_number": "표 2",
+      "table_title": "거창군수 당선 가능성 — 후보 지지도(무소속 이홍기)",
+      "decimals": 1,
+      "columns": [
+        { "id": "a", "label": "매우 그렇다" },
+        { "id": "b", "label": "그런 편이다" },
+        { "id": "c", "label": "전혀 그렇지 않다" },
+        { "id": "d", "label": "그렇지 않은 편이다" },
+        { "id": "e", "label": "모름/무응답" }
+      ],
+      "rows": [
+        {
+          "id": "overall",
+          "label": "전체",
+          "values": { "a": 1.4, "b": 95.1, "c": 0.0, "d": 1.5, "e": 2.1 }
+        }
+      ]
+    },
+    {
+      "survey_id": "16847",
+      "source_file": "16847_3.pdf",
+      "pdf_page": 9,
+      "printed_page": 8,
+      "table_number": "표 2",
+      "table_title": "거창군수 당선 가능성 — 정당 지지도(진보당)",
+      "decimals": 1,
+      "columns": [
+        { "id": "a", "label": "매우 그렇다" },
+        { "id": "b", "label": "그런 편이다" },
+        { "id": "c", "label": "전혀 그렇지 않다" },
+        { "id": "d", "label": "그렇지 않은 편이다" },
+        { "id": "e", "label": "모름/무응답" }
+      ],
+      "rows": [
+        {
+          "id": "overall",
+          "label": "전체",
+          "values": { "a": 46.3, "b": 12.0, "c": 0.0, "d": 41.8, "e": 0.0 }
+        }
+      ]
+    }
+  ]
+}
