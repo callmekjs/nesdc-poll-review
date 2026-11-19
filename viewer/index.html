@@ -100,7 +100,17 @@
     background: #eef2ff; border: 1px solid #c7d2fe; color: #3730a3; border-radius: 6px;
     padding: 9px 13px; font-size: 12px; margin-bottom: 12px; line-height: 1.5;
   }
+  .warn-banner {
+    background: #fff3cd; border: 1px solid #f0d58c; color: #7a5b00; border-radius: 6px;
+    padding: 9px 13px; font-size: 12px; margin-bottom: 12px; line-height: 1.6;
+  }
+  .warn-banner strong { color: #7a1a00; }
   .empty { color: var(--muted); padding: 18px 0; font-size: 12.5px; }
+  textarea.article-text { width: 100%; min-height: 140px; font-size: 12.5px; }
+  table.checklist-table { border-collapse: collapse; width: 100%; font-size: 12px; margin-bottom: 10px; }
+  table.checklist-table th, table.checklist-table td { border: 1px solid var(--border); padding: 5px 6px; text-align: left; vertical-align: top; }
+  table.checklist-table th { background: #f0f1f4; }
+  table.checklist-table input[type="text"] { width: 100%; }
 
   .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px; overflow: hidden; }
   .card-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; }
@@ -195,6 +205,13 @@
 </div>
 
 <div id="toast"></div>
+
+<input type="file" id="articlePdfFile" accept="application/pdf" style="display:none;" />
+
+<!-- PDF.js(로컬 번들, vendor/pdfjs/) — 보도기사 PDF에서 텍스트를 추출하는 데만 사용.
+     파일이 없으면(예: index.html만 따로 복사한 경우) window.pdfjsLib이 정의되지 않고,
+     아래 앱 코드가 이를 감지해 "PDF 업로드" 기능만 비활성화하고 텍스트 붙여넣기는 그대로 동작합니다. -->
+<script src="vendor/pdfjs/pdf.min.js"></script>
 
 <script>
 // 이 블록은 engine/rules.mjs에서 viewer/build.mjs로 자동 생성됨. 직접 수정하지 말 것.
@@ -939,14 +956,155 @@ function countBy(arr, keyFn) {
   return out;
 }
 
-return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, checkExactSum, checkWeightedSum, checkBranchN, checkSmallSample, checkWeightConcentration, checkExternalComparison, checkWeightedAverageReconciliation, runTableRules, review };
+// ===========================================================================
+// 보도기사 검토: 법정 기재사항 점검 + 기사 수치 교차검증 (RULE-101, RULE-102)
+// ===========================================================================
+//
+// ⚠️ 매우 중요한 주의사항
+// DEFAULT_CHECKLISTS는 공직선거법·선거여론조사기준의 정확한 조문을 확인하지
+// 못한 상태에서 만든 "초안"이다(검색 자료마다 항목 수와 구체적 문구가 달랐음 —
+// 특히 "인용 보도" 시 기재사항은 자료마다 4~5개로 다르게 나타났다).
+// 실제 업무에 쓰기 전에 반드시 선거여론조사기준 원문(국가법령정보센터 또는
+// 중앙선거여론조사심의위원회)과 대조해 수정해야 한다. UI에서는 이 목록을
+// 그대로 노출하지 않고 "확인 필요" 배너와 함께 보여주고, 사용자가 직접
+// 추가·수정·삭제할 수 있게 한다.
+//
+// 이 점검 방식 자체의 한계도 분명히 알아야 한다: 키워드가 "본문에 있는지
+// 없는지"만 보는 단순 대조이므로, 다른 표현을 썼거나 다른 기사에 링크로
+// 안내한 경우까지는 판단하지 못한다. 그래서 이 모듈의 판정은 ERROR_CONFIRMED를
+// 절대 쓰지 않는다 — 키워드가 없다고 해서 법정 기재사항을 실제로 빠뜨렸다고
+// 단정할 수 없기 때문이다(README §15의 "의심 사항을 법령 위반으로 단정 금지"
+// 원칙을 그대로 적용).
+const DEFAULT_CHECKLISTS = {
+  initial: {
+    label: "최초 공표·보도 (초안 — 확인 필요)",
+    items: [
+      { id: "requester", label: "조사의뢰자", keywords: ["의뢰"] },
+      { id: "agency", label: "조사기관·단체명", keywords: ["조사기관", "여론조사기관"] },
+      { id: "region", label: "조사지역", keywords: ["조사지역", "대상 지역"] },
+      { id: "period", label: "조사일시(기간)", keywords: ["조사일시", "조사기간", "조사 기간"] },
+      { id: "target", label: "조사대상", keywords: ["조사대상", "조사 대상"] },
+      { id: "method", label: "조사방법", keywords: ["조사방법", "전화면접", "ARS", "면접조사", "웹조사", "모바일조사"] },
+      { id: "sample_size", label: "표본의 크기", keywords: ["표본", "사례수", "명을 대상"] },
+      { id: "sampling_method", label: "피조사자 선정방법", keywords: ["피조사자 선정", "표본추출", "추출틀"] },
+      { id: "response_rate", label: "응답률", keywords: ["응답률"] },
+      { id: "weighting", label: "가중값 산출 및 적용방법", keywords: ["가중값", "가중치"] },
+      { id: "margin_of_error", label: "표본오차", keywords: ["표본오차", "오차범위", "신뢰수준"] },
+      { id: "questions", label: "질문내용", keywords: ["질문내용", "질문지", "문항"] },
+    ],
+  },
+  citation: {
+    label: "인용 공표·보도 (초안 — 확인 필요, 항목 수 자체가 불확실함)",
+    items: [
+      { id: "requester", label: "조사의뢰자", keywords: ["의뢰"] },
+      { id: "agency", label: "조사기관", keywords: ["조사기관", "여론조사기관"] },
+      { id: "period", label: "조사기간", keywords: ["조사일시", "조사기간", "조사 기간"] },
+      { id: "original_source", label: "최초 공표·보도 매체명 및 일자", keywords: ["최초 공표", "최초 보도", "앞서"] },
+      { id: "nesdc_reference", label: "중앙선거여론조사심의위원회 홈페이지 참조 안내", keywords: ["선거여론조사심의위원회", "여심위", "참조"] },
+    ],
+  },
+};
+
+// 본문(text)에서 item.keywords 중 하나라도 찾으면 "발견", 없으면 "확인 필요"로
+// 분류한다. 찾은 경우 어떤 키워드로, 어느 위치에서 찾았는지 근거로 남긴다.
+function checkChecklistItem(articleText, item, meta = {}) {
+  const text = String(articleText || "");
+  let matched = null;
+  let index = -1;
+  for (const kw of item.keywords || []) {
+    const idx = text.indexOf(kw);
+    if (idx !== -1) {
+      matched = kw;
+      index = idx;
+      break;
+    }
+  }
+  const found = matched !== null;
+  const snippet = found ? text.slice(Math.max(0, index - 15), index + matched.length + 15) : null;
+
+  return makeFinding({
+    rule_id: "RULE-101",
+    column: item.label,
+    classification: found ? Classification.NORMAL : Classification.NEEDS_REVIEW,
+    impact: Impact.DOCUMENT,
+    observed: found ? `"${matched}" 발견` : "키워드 없음",
+    expected: (item.keywords || []).join(" / "),
+    requires_manual_review: true, // 키워드 매칭일 뿐이므로 항상 사람 확인 권고
+    explanation: found
+      ? `본문에서 "${item.label}"와 관련된 키워드("${matched}")를 찾음: "...${snippet}...". ` +
+        `실제로 내용이 올바르고 충분한지는 사람이 확인해야 함(키워드 매칭일 뿐 의미 검증 아님).`
+      : `본문에서 "${item.label}"와 관련된 키워드(${(item.keywords || []).join(", ")})를 찾지 못함. ` +
+        `누락됐거나 다른 표현을 썼을 수 있음 — 반드시 사람이 원문을 직접 확인할 것. 이 결과만으로 법정 기재사항 누락을 단정하지 않음.`,
+    evidence: { matched_keyword: matched, snippet },
+    ...meta,
+  });
+}
+
+// 기사 하나에 체크리스트 전체를 적용
+function checkArticleChecklist(articleText, checklistItems, meta = {}) {
+  return checklistItems.map((item) => checkChecklistItem(articleText, item, meta));
+}
+
+// ---------------------------------------------------------------------------
+// 기사 본문의 수치(% , 명)를 추출해 결과표 값과 대조
+// ---------------------------------------------------------------------------
+// "45.8%", "45.8 %", "501명", "2,003명" 형태를 인식한다. 날짜·페이지 번호 등
+// 무관한 숫자도 섞여 나올 수 있으므로, 추출 자체는 참고용이고 최종 판단은
+// 사람이 한다.
+function extractNumbersFromText(text) {
+  const t = String(text || "");
+  const out = [];
+  const pctRe = /(\d+(?:\.\d+)?)\s*%/g;
+  let m;
+  while ((m = pctRe.exec(t)) !== null) {
+    out.push({ raw: m[0], value: Number(m[1]), unit: "%", index: m.index });
+  }
+  const nRe = /(\d{1,3}(?:,\d{3})*)\s*명/g;
+  while ((m = nRe.exec(t)) !== null) {
+    out.push({ raw: m[0], value: Number(m[1].replace(/,/g, "")), unit: "명", index: m.index });
+  }
+  return out.sort((a, b) => a.index - b.index);
+}
+
+// allValues: 케이스의 모든 표에서 모은 {value, unit, context} 목록
+// (뷰어 쪽에서 table.rows[].values / n_completed / n_weighted를 모아 전달)
+function crossVerifyArticleNumbers(articleText, allValues, meta = {}, { pctTolerance = 0.5 } = {}) {
+  const extracted = extractNumbersFromText(articleText);
+  return extracted.map((n) => {
+    const candidates = allValues.filter((v) => v.unit === n.unit);
+    const tolerance = n.unit === "%" ? pctTolerance : 0; // 명(사례수)은 정확히 일치해야 함
+    const match = candidates.find((v) => Math.abs(v.value - n.value) <= tolerance);
+    const snippet = String(articleText).slice(Math.max(0, n.index - 20), n.index + n.raw.length + 20);
+
+    return makeFinding({
+      rule_id: "RULE-102",
+      column: "기사 수치",
+      observed: n.raw,
+      expected: match ? `${match.value}${n.unit} (${match.context})` : "결과표에서 일치값 없음",
+      difference: match ? round(n.value - match.value, 2) : null,
+      unit: n.unit,
+      classification: match ? Classification.NORMAL : Classification.NEEDS_REVIEW,
+      impact: Impact.VALUE,
+      requires_manual_review: !match,
+      explanation: match
+        ? `기사의 "${n.raw}"(본문: "...${snippet}...")는 결과표의 ${match.context} 값(${match.value}${n.unit})과 ` +
+          `${n.unit === "%" ? `허용오차 ±${pctTolerance}%p 이내로` : "정확히"} 일치.`
+        : `기사의 "${n.raw}"(본문: "...${snippet}...")와 허용오차 내로 일치하는 값을 현재 입력된 결과표에서 찾지 못함. ` +
+          `기사가 결과표에 없는 다른 수치(표본오차, 과거 조사 등)를 인용했거나, 오기재일 수 있음 — 원문 대조 필요.`,
+      evidence: { extracted: n, snippet },
+      ...meta,
+    });
+  });
+}
+
+return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, checkExactSum, checkWeightedSum, checkBranchN, checkSmallSample, checkWeightConcentration, checkExternalComparison, checkWeightedAverageReconciliation, runTableRules, review, DEFAULT_CHECKLISTS, checkChecklistItem, checkArticleChecklist, extractNumbersFromText, crossVerifyArticleNumbers };
 })();
 
 </script>
 <script>
 (function () {
   "use strict";
-  const { review, Classification } = PollRules;
+  const { review, Classification, DEFAULT_CHECKLISTS, checkArticleChecklist, crossVerifyArticleNumbers } = PollRules;
 
   // ---------------------------------------------------------------------
   // 유틸리티
@@ -1005,6 +1163,23 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
     return v === null || v === undefined ? "" : v;
   }
 
+  // PDF.js(로컬 번들) 초기화 — vendor/pdfjs/pdf.min.js가 없으면 그냥 건너뜀(텍스트 붙여넣기로 대체 가능)
+  if (window.pdfjsLib) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = "vendor/pdfjs/pdf.worker.min.js";
+  }
+  async function extractPdfText(file) {
+    if (!window.pdfjsLib) throw new Error("PDF.js가 로드되지 않았습니다(vendor/pdfjs 폴더가 index.html과 같은 위치에 있는지 확인하세요).");
+    const buf = await file.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+    let text = "";
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const page = await pdf.getPage(p);
+      const content = await page.getTextContent();
+      text += content.items.map((it) => it.str).join(" ") + "\n\n";
+    }
+    return text.trim();
+  }
+
   // ---------------------------------------------------------------------
   // 저장소 (localStorage) — 조사 건(case) 단위로 bundle을 보관
   // ---------------------------------------------------------------------
@@ -1045,17 +1220,36 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
       created_at: now,
       updated_at: now,
       bundle: emptyBundle(),
+      articles: [], // 보도기사 검토 (RULE-101/102)
       last_result: null, // { findings, summary, computed_at }
     };
   }
+  function deepClone(v) {
+    return JSON.parse(JSON.stringify(v));
+  }
+  // 기존(articles 탭 추가 전)에 저장된 조사 건을 열었을 때 깨지지 않도록 보강
+  function normalizeCase(kase) {
+    if (!Array.isArray(kase.articles)) kase.articles = [];
+    kase.articles.forEach((a) => {
+      if (!a.id) a.id = uid("article");
+      if (a.kind !== "citation") a.kind = "initial";
+      if (typeof a.raw_text !== "string") a.raw_text = "";
+    });
+    return kase;
+  }
 
   let state = loadState();
+  if (!state.checklists) state.checklists = deepClone(DEFAULT_CHECKLISTS);
+  Object.values(state.cases).forEach(normalizeCase);
   const uiState = {
     activeCaseId: state.activeCaseId && state.cases[state.activeCaseId] ? state.activeCaseId : null,
     activeTab: "tables",
     openTableIdx: null,
+    openArticleIdx: null,
+    showChecklistSettings: false,
     resultFilter: null, // Set, lazily initialized when results computed
   };
+  let pendingArticleIdx = null; // extract-pdf-trigger -> articlePdfFile change 사이에서 어느 기사인지 기억
 
   function getActiveCase() {
     return uiState.activeCaseId ? state.cases[uiState.activeCaseId] : null;
@@ -1072,6 +1266,7 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
     { key: "branches", label: "조건부 문항" },
     { key: "external", label: "외부 조사 비교" },
     { key: "weighted", label: "가중평균 역산" },
+    { key: "articles", label: "보도기사 검토" },
     { key: "json", label: "JSON" },
     { key: "results", label: "검토 결과" },
   ];
@@ -1144,6 +1339,7 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
       if (t.key === "branches") count = ` (${kase.bundle.branches.length})`;
       if (t.key === "external") count = ` (${kase.bundle.external_comparisons.length})`;
       if (t.key === "weighted") count = ` (${kase.bundle.weighted_average_checks.length})`;
+      if (t.key === "articles") count = ` (${kase.articles.length})`;
       if (t.key === "results" && kase.last_result) count = ` (${kase.last_result.summary.total})`;
       return `<button class="${uiState.activeTab === t.key ? "active" : ""}" data-action="switch-tab" data-tab="${t.key}">${t.label}${count}</button>`;
     }).join("");
@@ -1164,6 +1360,9 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
         break;
       case "weighted":
         el.innerHTML = renderWeightedTab(kase);
+        break;
+      case "articles":
+        el.innerHTML = renderArticlesTab(kase);
         break;
       case "json":
         el.innerHTML = renderJsonTab(kase);
@@ -1362,6 +1561,149 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
         <button class="btn-xs secondary" data-action="add-weighted-sub" data-i="${idx}" style="margin-top:6px;">+ 소그룹 추가</button>
       </div>`;
     });
+    return html;
+  }
+
+  // ---- 보도기사 검토 탭 ----------------------------------------------------
+  function collectCaseValues(kase) {
+    const out = [];
+    kase.bundle.tables.forEach((t) => {
+      (t.rows || []).forEach((r) => {
+        (t.columns || []).forEach((c) => {
+          const v = r.values ? r.values[c.id] : undefined;
+          if (v !== undefined && v !== null) {
+            out.push({ value: v, unit: "%", context: `${t.table_title || "표"} / ${r.label || ""} / ${c.label || c.id}` });
+          }
+        });
+        if (r.n_completed !== undefined && r.n_completed !== null) {
+          out.push({ value: r.n_completed, unit: "명", context: `${t.table_title || "표"} / ${r.label || ""} / 조사완료 사례수` });
+        }
+        if (r.n_weighted !== undefined && r.n_weighted !== null) {
+          out.push({ value: r.n_weighted, unit: "명", context: `${t.table_title || "표"} / ${r.label || ""} / 가중 적용 사례수` });
+        }
+      });
+    });
+    return out;
+  }
+
+  const CHECKLIST_KIND_LABEL = { initial: "최초 공표·보도", citation: "인용 공표·보도" };
+
+  function renderChecklistSettings() {
+    let html = `<div class="warn-banner">
+      <strong>⚠️ 이 목록은 초안입니다.</strong> 공직선거법·선거여론조사기준의 정확한 조문을 확인하지 못한 상태에서
+      작성했습니다(검색 자료마다 항목 수·문구가 달랐고, 특히 "인용 공표·보도" 기재사항은 자료마다 4~5개로 다르게
+      나타났습니다). <strong>실제 업무에 쓰기 전에 반드시 선거여론조사기준 원문과 대조해 아래에서 직접 수정하세요.</strong>
+      키워드는 본문에 그 단어가 있는지 단순 대조하는 용도일 뿐, 의미까지 확인하지는 않습니다.
+    </div>`;
+    for (const kind of ["initial", "citation"]) {
+      const cl = state.checklists[kind];
+      html += `<h3 class="section-title">${esc(CHECKLIST_KIND_LABEL[kind])} 기재사항 (${cl.items.length}개)
+        <button class="btn-xs" data-action="add-checklist-item" data-kind="${kind}">+ 항목 추가</button>
+        <button class="btn-xs secondary" data-action="reset-checklist" data-kind="${kind}">초안으로 되돌리기</button>
+      </h3>
+      <table class="checklist-table">
+        <thead><tr><th style="width:30%;">항목명</th><th>탐지 키워드(콤마로 구분)</th><th></th></tr></thead>
+        <tbody>
+          ${cl.items
+            .map(
+              (item, ciIdx) => `<tr>
+            <td><input type="text" value="${esc(item.label)}" data-field="checklist-item-label" data-kind="${kind}" data-ci="${ciIdx}" /></td>
+            <td><input type="text" value="${esc((item.keywords || []).join(","))}" data-field="checklist-item-keywords" data-kind="${kind}" data-ci="${ciIdx}" /></td>
+            <td><button class="btn-xs danger" data-action="delete-checklist-item" data-kind="${kind}" data-ci="${ciIdx}">삭제</button></td>
+          </tr>`
+            )
+            .join("")}
+        </tbody>
+      </table>`;
+    }
+    return html;
+  }
+
+  function renderArticlesTab(kase) {
+    const pdfReady = !!window.pdfjsLib;
+    let html = `<div class="hint-banner">
+      보도기사 PDF(또는 원문 텍스트)를 입력하면 ① 법정 기재사항(초안) 키워드가 본문에 있는지, ② 기사에 나온 수치가
+      "표 입력" 탭에 넣어둔 결과표 값과 맞는지 대조합니다(RULE-101/102). 본문 추출·키워드 대조 모두 참고용이며,
+      최종 판단은 사람이 합니다 — 이 도구는 "확인해야 할 후보"를 걸러내는 역할입니다.
+    </div>`;
+    if (!pdfReady) {
+      html += `<div class="warn-banner">PDF.js를 찾지 못해 "PDF 업로드" 기능이 비활성화되어 있습니다(viewer/vendor/pdfjs 폴더가
+        index.html과 같은 위치에 있는지 확인하세요). 지금은 원문 텍스트를 직접 붙여넣어 사용할 수 있습니다.</div>`;
+    }
+    html += `<div class="row" style="margin-bottom:10px;">
+      <button data-action="add-article">+ 기사 추가</button>
+      <button class="secondary" data-action="toggle-checklist-settings">법정 기재사항 목록 ${uiState.showChecklistSettings ? "숨기기" : "보기/수정"}</button>
+    </div>`;
+    if (uiState.showChecklistSettings) html += renderChecklistSettings();
+
+    if (kase.articles.length === 0) html += '<div class="empty">아직 추가된 기사가 없습니다. "+ 기사 추가"를 눌러 시작하세요.</div>';
+    kase.articles.forEach((a, idx) => {
+      const isOpen = uiState.openArticleIdx === idx;
+      html += `<div class="card">
+        <div class="card-head">
+          <span style="cursor:pointer; flex:1; display:flex; gap:10px; align-items:center;" data-action="open-article" data-i="${idx}">
+            <strong>${esc(a.title || "(제목 없음)")}</strong>
+            <span class="muted">${esc(a.outlet || "언론사 미입력")} · ${CHECKLIST_KIND_LABEL[a.kind]}${a.last_result ? ` · 검토 완료(${a.last_result.findings.length}건)` : ""}</span>
+          </span>
+          <button class="btn-xs danger" data-action="delete-article" data-i="${idx}">삭제</button>
+        </div>
+        ${isOpen ? renderArticleEditor(a, idx, pdfReady) : ""}
+      </div>`;
+    });
+    return html;
+  }
+
+  function renderArticleEditor(a, idx, pdfReady) {
+    let html = `<div class="card-body">
+      <div class="form-grid">
+        <div class="field"><label>기사 제목</label><input type="text" value="${esc(a.title || "")}" data-field="article" data-key="title" data-i="${idx}" /></div>
+        <div class="field"><label>언론사</label><input type="text" value="${esc(a.outlet || "")}" data-field="article" data-key="outlet" data-i="${idx}" /></div>
+        <div class="field"><label>보도일자</label><input type="text" placeholder="예: 2026-10-22" value="${esc(a.published_at || "")}" data-field="article" data-key="published_at" data-i="${idx}" /></div>
+        <div class="field"><label>구분</label>
+          <select data-field="article-kind" data-i="${idx}">
+            <option value="initial" ${a.kind !== "citation" ? "selected" : ""}>최초 공표·보도</option>
+            <option value="citation" ${a.kind === "citation" ? "selected" : ""}>인용 공표·보도</option>
+          </select>
+        </div>
+        <div class="field"><label>원본 파일명</label><input type="text" value="${esc(a.source_file || "")}" data-field="article" data-key="source_file" data-i="${idx}" /></div>
+      </div>
+      <div class="row" style="margin-bottom:8px;">
+        <button data-action="extract-pdf-trigger" data-i="${idx}" ${pdfReady ? "" : "disabled"} title="${pdfReady ? "" : "PDF.js가 로드되지 않아 사용할 수 없습니다"}">PDF에서 텍스트 추출</button>
+        <span class="muted">또는 아래에 원문을 직접 붙여넣으세요.</span>
+      </div>
+      <textarea class="article-text" placeholder="기사 원문을 붙여넣으세요..." data-field="article-text" data-i="${idx}">${esc(a.raw_text || "")}</textarea>
+      <div class="row" style="margin-top:8px;">
+        <button data-action="run-article-review" data-i="${idx}">이 기사 검토 실행</button>
+      </div>
+      ${a.last_result ? renderArticleResult(a) : ""}
+    </div>`;
+    return html;
+  }
+
+  function renderArticleResult(a) {
+    const { findings, computed_at } = a.last_result;
+    const checklistFindings = findings.filter((f) => f.rule_id === "RULE-101");
+    const numberFindings = findings.filter((f) => f.rule_id === "RULE-102");
+    let html = `<h3 class="section-title">검토 결과 (${esc(new Date(computed_at).toLocaleString("ko-KR"))})</h3>`;
+
+    html += "<table class=\"results-table\"><thead><tr><th>법정 기재사항</th><th>판정</th><th>설명</th></tr></thead><tbody>";
+    for (const f of checklistFindings) {
+      const rowCls = "cls-" + f.classification.replace(/\s+/g, "");
+      html += `<tr class="${rowCls}"><td>${esc(f.column)}</td><td class="cls-badge">${esc(f.classification)}</td><td class="explain">${esc(f.explanation)}</td></tr>`;
+    }
+    html += "</tbody></table>";
+
+    html += "<h3 class=\"section-title\">기사 수치 ↔ 결과표 대조</h3>";
+    if (numberFindings.length === 0) {
+      html += '<div class="empty">기사 본문에서 "N%" 또는 "N명" 형태의 수치를 찾지 못했습니다.</div>';
+    } else {
+      html += '<table class="results-table"><thead><tr><th>기사 수치</th><th>판정</th><th>결과표 대조</th><th>설명</th></tr></thead><tbody>';
+      for (const f of numberFindings) {
+        const rowCls = "cls-" + f.classification.replace(/\s+/g, "");
+        html += `<tr class="${rowCls}"><td>${esc(f.observed)}</td><td class="cls-badge">${esc(f.classification)}</td><td>${esc(f.expected)}</td><td class="explain">${esc(f.explanation)}</td></tr>`;
+      }
+      html += "</tbody></table>";
+    }
     return html;
   }
 
@@ -1633,6 +1975,95 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
         break;
       }
 
+      // 보도기사 검토
+      case "add-article": {
+        kase.articles.push({
+          id: uid("article"),
+          title: "",
+          outlet: "",
+          published_at: "",
+          kind: "initial",
+          source_file: "",
+          raw_text: "",
+          last_result: null,
+        });
+        uiState.openArticleIdx = kase.articles.length - 1;
+        touch(kase);
+        saveState();
+        renderTabBar();
+        renderActiveTab();
+        break;
+      }
+      case "open-article": {
+        uiState.openArticleIdx = uiState.openArticleIdx === i ? null : i;
+        renderActiveTab();
+        break;
+      }
+      case "delete-article": {
+        if (!confirm("이 기사를 삭제할까요?")) return;
+        kase.articles.splice(i, 1);
+        if (uiState.openArticleIdx === i) uiState.openArticleIdx = null;
+        touch(kase);
+        saveState();
+        renderTabBar();
+        renderActiveTab();
+        break;
+      }
+      case "extract-pdf-trigger": {
+        pendingArticleIdx = i;
+        document.getElementById("articlePdfFile").click();
+        break;
+      }
+      case "run-article-review": {
+        const article = kase.articles[i];
+        const checklist = state.checklists[article.kind] || state.checklists.initial;
+        const meta = {
+          survey_id: kase.survey_id,
+          source_file: article.source_file || article.title,
+          table_title: article.title || "(제목 없음)",
+        };
+        const findings = [
+          ...checkArticleChecklist(article.raw_text, checklist.items, meta),
+          ...crossVerifyArticleNumbers(article.raw_text, collectCaseValues(kase), meta),
+        ];
+        article.last_result = { findings, computed_at: new Date().toISOString() };
+        touch(kase);
+        saveState();
+        renderTabBar();
+        renderActiveTab();
+        const needsReview = findings.filter((f) => f.requires_manual_review).length;
+        toast(`기사 검토 완료: ${findings.length}건 중 확인 필요 ${needsReview}건`);
+        break;
+      }
+      case "toggle-checklist-settings": {
+        uiState.showChecklistSettings = !uiState.showChecklistSettings;
+        renderActiveTab();
+        break;
+      }
+      case "reset-checklist": {
+        const kind = target.dataset.kind;
+        if (!confirm(`"${CHECKLIST_KIND_LABEL[kind]}" 체크리스트를 초안 상태로 되돌릴까요? 직접 수정한 내용은 사라집니다.`)) return;
+        state.checklists[kind] = deepClone(DEFAULT_CHECKLISTS[kind]);
+        saveState();
+        renderActiveTab();
+        break;
+      }
+      case "add-checklist-item": {
+        const kind = target.dataset.kind;
+        state.checklists[kind].items.push({ id: uid("item"), label: "새 항목", keywords: [] });
+        saveState();
+        renderActiveTab();
+        break;
+      }
+      case "delete-checklist-item": {
+        const kind = target.dataset.kind;
+        const ci = Number(target.dataset.ci);
+        state.checklists[kind].items.splice(ci, 1);
+        saveState();
+        renderActiveTab();
+        break;
+      }
+
       // JSON
       case "refresh-json": {
         renderActiveTab();
@@ -1869,6 +2300,29 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
         else sub[key] = target.value;
         break;
       }
+      case "article": {
+        const key = target.dataset.key;
+        kase.articles[i][key] = target.value;
+        break;
+      }
+      case "article-text": {
+        kase.articles[i].raw_text = target.value;
+        break;
+      }
+      case "checklist-item-label": {
+        const kind = target.dataset.kind;
+        const ci = Number(target.dataset.ci);
+        state.checklists[kind].items[ci].label = target.value;
+        saveState();
+        return; // state.checklists는 kase가 아니므로 아래 touch(kase) 생략
+      }
+      case "checklist-item-keywords": {
+        const kind = target.dataset.kind;
+        const ci = Number(target.dataset.ci);
+        state.checklists[kind].items[ci].keywords = target.value.split(",").map((x) => x.trim()).filter(Boolean);
+        saveState();
+        return;
+      }
       default:
         return;
     }
@@ -1909,6 +2363,13 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
       saveState();
       return;
     }
+    if (field === "article-kind") {
+      kase.articles[i].kind = target.value;
+      touch(kase);
+      saveState();
+      renderActiveTab();
+      return;
+    }
   }
 
   // ---------------------------------------------------------------------
@@ -1926,6 +2387,28 @@ return { Classification, Impact, roundingRange, checkRowSum100, checkSubtotal, c
   document.getElementById("app").addEventListener("change", (ev) => {
     const tag = ev.target.tagName;
     if (tag === "SELECT" || (tag === "INPUT" && ev.target.type === "checkbox")) handleChange(ev);
+  });
+
+  document.getElementById("articlePdfFile").addEventListener("change", async (ev) => {
+    const file = ev.target.files[0];
+    ev.target.value = "";
+    const idx = pendingArticleIdx;
+    pendingArticleIdx = null;
+    if (!file || idx === null) return;
+    const kase = getActiveCase();
+    if (!kase || !kase.articles[idx]) return;
+    try {
+      toast("PDF에서 텍스트를 추출하는 중입니다...");
+      const text = await extractPdfText(file);
+      kase.articles[idx].raw_text = text;
+      if (!kase.articles[idx].source_file) kase.articles[idx].source_file = file.name;
+      touch(kase);
+      saveState();
+      renderActiveTab();
+      toast(`텍스트 추출 완료(${text.length}자). 원문이 맞는지 확인해 주세요.`);
+    } catch (e) {
+      toast("PDF 텍스트 추출 실패: " + e.message, true);
+    }
   });
 
   document.getElementById("importCaseJsonFile").addEventListener("change", (ev) => {

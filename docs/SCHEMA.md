@@ -113,6 +113,33 @@ PDF에서 이 JSON을 만들어내는 작업(추출)은 **1단계**이며, 지�
 }
 ```
 
+## 보도기사 검토 데이터 (RULE-101/102)
+
+이 데이터는 `bundle`이 아니라 뷰어가 조사 건(case)마다 따로 들고 있는 `articles` 목록이며,
+아직 별도 JSON 파일로 가져오기/내보내기하는 포맷은 없다(뷰어 내부 데이터 모델,
+`viewer/template.html` 참고). 구조는 대략 다음과 같다.
+
+```jsonc
+{
+  "id": "article_...",
+  "title": "강원일보, 도정 여론조사 보도",
+  "outlet": "강원일보",
+  "published_at": "2026-10-22",
+  "kind": "initial",       // "initial"(최초 공표·보도) | "citation"(인용 공표·보도)
+  "source_file": "",        // 업로드한 PDF 파일명(자동 채움)
+  "raw_text": "...",        // PDF에서 추출했거나 직접 붙여넣은 기사 본문
+  "last_result": null       // { findings, computed_at } — "이 기사 검토 실행" 후 채워짐
+}
+```
+
+검토 시 다음 두 입력을 함께 사용한다.
+
+- `state.checklists.initial.items` / `state.checklists.citation.items`: 법정 기재사항
+  목록(**초안**, 브라우저 저장소에 보관, 뷰어의 "법정 기재사항 목록"에서 직접 수정).
+  각 항목은 `{ id, label, keywords: [...] }`.
+- 현재 조사 건의 `bundle.tables`에 입력된 모든 셀 값(응답비율 %, 조사완료/가중 사례수 명) —
+  기사에서 추출한 수치와 대조하는 기준 데이터가 된다.
+
 ## 아직 구현하지 않은 규칙 (1단계 예정)
 
 문구/구조 비교가 필요한 RULE-006(문항 일치), RULE-007(누락 문항 탐지),

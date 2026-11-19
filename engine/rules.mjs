@@ -737,3 +737,144 @@ function countBy(arr, keyFn) {
   }
   return out;
 }
+
+// ===========================================================================
+// 보도기사 검토: 법정 기재사항 점검 + 기사 수치 교차검증 (RULE-101, RULE-102)
+// ===========================================================================
+//
+// ⚠️ 매우 중요한 주의사항
+// DEFAULT_CHECKLISTS는 공직선거법·선거여론조사기준의 정확한 조문을 확인하지
+// 못한 상태에서 만든 "초안"이다(검색 자료마다 항목 수와 구체적 문구가 달랐음 —
+// 특히 "인용 보도" 시 기재사항은 자료마다 4~5개로 다르게 나타났다).
+// 실제 업무에 쓰기 전에 반드시 선거여론조사기준 원문(국가법령정보센터 또는
+// 중앙선거여론조사심의위원회)과 대조해 수정해야 한다. UI에서는 이 목록을
+// 그대로 노출하지 않고 "확인 필요" 배너와 함께 보여주고, 사용자가 직접
+// 추가·수정·삭제할 수 있게 한다.
+//
+// 이 점검 방식 자체의 한계도 분명히 알아야 한다: 키워드가 "본문에 있는지
+// 없는지"만 보는 단순 대조이므로, 다른 표현을 썼거나 다른 기사에 링크로
+// 안내한 경우까지는 판단하지 못한다. 그래서 이 모듈의 판정은 ERROR_CONFIRMED를
+// 절대 쓰지 않는다 — 키워드가 없다고 해서 법정 기재사항을 실제로 빠뜨렸다고
+// 단정할 수 없기 때문이다(README §15의 "의심 사항을 법령 위반으로 단정 금지"
+// 원칙을 그대로 적용).
+export const DEFAULT_CHECKLISTS = {
+  initial: {
+    label: "최초 공표·보도 (초안 — 확인 필요)",
+    items: [
+      { id: "requester", label: "조사의뢰자", keywords: ["의뢰"] },
+      { id: "agency", label: "조사기관·단체명", keywords: ["조사기관", "여론조사기관"] },
+      { id: "region", label: "조사지역", keywords: ["조사지역", "대상 지역"] },
+      { id: "period", label: "조사일시(기간)", keywords: ["조사일시", "조사기간", "조사 기간"] },
+      { id: "target", label: "조사대상", keywords: ["조사대상", "조사 대상"] },
+      { id: "method", label: "조사방법", keywords: ["조사방법", "전화면접", "ARS", "면접조사", "웹조사", "모바일조사"] },
+      { id: "sample_size", label: "표본의 크기", keywords: ["표본", "사례수", "명을 대상"] },
+      { id: "sampling_method", label: "피조사자 선정방법", keywords: ["피조사자 선정", "표본추출", "추출틀"] },
+      { id: "response_rate", label: "응답률", keywords: ["응답률"] },
+      { id: "weighting", label: "가중값 산출 및 적용방법", keywords: ["가중값", "가중치"] },
+      { id: "margin_of_error", label: "표본오차", keywords: ["표본오차", "오차범위", "신뢰수준"] },
+      { id: "questions", label: "질문내용", keywords: ["질문내용", "질문지", "문항"] },
+    ],
+  },
+  citation: {
+    label: "인용 공표·보도 (초안 — 확인 필요, 항목 수 자체가 불확실함)",
+    items: [
+      { id: "requester", label: "조사의뢰자", keywords: ["의뢰"] },
+      { id: "agency", label: "조사기관", keywords: ["조사기관", "여론조사기관"] },
+      { id: "period", label: "조사기간", keywords: ["조사일시", "조사기간", "조사 기간"] },
+      { id: "original_source", label: "최초 공표·보도 매체명 및 일자", keywords: ["최초 공표", "최초 보도", "앞서"] },
+      { id: "nesdc_reference", label: "중앙선거여론조사심의위원회 홈페이지 참조 안내", keywords: ["선거여론조사심의위원회", "여심위", "참조"] },
+    ],
+  },
+};
+
+// 본문(text)에서 item.keywords 중 하나라도 찾으면 "발견", 없으면 "확인 필요"로
+// 분류한다. 찾은 경우 어떤 키워드로, 어느 위치에서 찾았는지 근거로 남긴다.
+export function checkChecklistItem(articleText, item, meta = {}) {
+  const text = String(articleText || "");
+  let matched = null;
+  let index = -1;
+  for (const kw of item.keywords || []) {
+    const idx = text.indexOf(kw);
+    if (idx !== -1) {
+      matched = kw;
+      index = idx;
+      break;
+    }
+  }
+  const found = matched !== null;
+  const snippet = found ? text.slice(Math.max(0, index - 15), index + matched.length + 15) : null;
+
+  return makeFinding({
+    rule_id: "RULE-101",
+    column: item.label,
+    classification: found ? Classification.NORMAL : Classification.NEEDS_REVIEW,
+    impact: Impact.DOCUMENT,
+    observed: found ? `"${matched}" 발견` : "키워드 없음",
+    expected: (item.keywords || []).join(" / "),
+    requires_manual_review: true, // 키워드 매칭일 뿐이므로 항상 사람 확인 권고
+    explanation: found
+      ? `본문에서 "${item.label}"와 관련된 키워드("${matched}")를 찾음: "...${snippet}...". ` +
+        `실제로 내용이 올바르고 충분한지는 사람이 확인해야 함(키워드 매칭일 뿐 의미 검증 아님).`
+      : `본문에서 "${item.label}"와 관련된 키워드(${(item.keywords || []).join(", ")})를 찾지 못함. ` +
+        `누락됐거나 다른 표현을 썼을 수 있음 — 반드시 사람이 원문을 직접 확인할 것. 이 결과만으로 법정 기재사항 누락을 단정하지 않음.`,
+    evidence: { matched_keyword: matched, snippet },
+    ...meta,
+  });
+}
+
+// 기사 하나에 체크리스트 전체를 적용
+export function checkArticleChecklist(articleText, checklistItems, meta = {}) {
+  return checklistItems.map((item) => checkChecklistItem(articleText, item, meta));
+}
+
+// ---------------------------------------------------------------------------
+// 기사 본문의 수치(% , 명)를 추출해 결과표 값과 대조
+// ---------------------------------------------------------------------------
+// "45.8%", "45.8 %", "501명", "2,003명" 형태를 인식한다. 날짜·페이지 번호 등
+// 무관한 숫자도 섞여 나올 수 있으므로, 추출 자체는 참고용이고 최종 판단은
+// 사람이 한다.
+export function extractNumbersFromText(text) {
+  const t = String(text || "");
+  const out = [];
+  const pctRe = /(\d+(?:\.\d+)?)\s*%/g;
+  let m;
+  while ((m = pctRe.exec(t)) !== null) {
+    out.push({ raw: m[0], value: Number(m[1]), unit: "%", index: m.index });
+  }
+  const nRe = /(\d{1,3}(?:,\d{3})*)\s*명/g;
+  while ((m = nRe.exec(t)) !== null) {
+    out.push({ raw: m[0], value: Number(m[1].replace(/,/g, "")), unit: "명", index: m.index });
+  }
+  return out.sort((a, b) => a.index - b.index);
+}
+
+// allValues: 케이스의 모든 표에서 모은 {value, unit, context} 목록
+// (뷰어 쪽에서 table.rows[].values / n_completed / n_weighted를 모아 전달)
+export function crossVerifyArticleNumbers(articleText, allValues, meta = {}, { pctTolerance = 0.5 } = {}) {
+  const extracted = extractNumbersFromText(articleText);
+  return extracted.map((n) => {
+    const candidates = allValues.filter((v) => v.unit === n.unit);
+    const tolerance = n.unit === "%" ? pctTolerance : 0; // 명(사례수)은 정확히 일치해야 함
+    const match = candidates.find((v) => Math.abs(v.value - n.value) <= tolerance);
+    const snippet = String(articleText).slice(Math.max(0, n.index - 20), n.index + n.raw.length + 20);
+
+    return makeFinding({
+      rule_id: "RULE-102",
+      column: "기사 수치",
+      observed: n.raw,
+      expected: match ? `${match.value}${n.unit} (${match.context})` : "결과표에서 일치값 없음",
+      difference: match ? round(n.value - match.value, 2) : null,
+      unit: n.unit,
+      classification: match ? Classification.NORMAL : Classification.NEEDS_REVIEW,
+      impact: Impact.VALUE,
+      requires_manual_review: !match,
+      explanation: match
+        ? `기사의 "${n.raw}"(본문: "...${snippet}...")는 결과표의 ${match.context} 값(${match.value}${n.unit})과 ` +
+          `${n.unit === "%" ? `허용오차 ±${pctTolerance}%p 이내로` : "정확히"} 일치.`
+        : `기사의 "${n.raw}"(본문: "...${snippet}...")와 허용오차 내로 일치하는 값을 현재 입력된 결과표에서 찾지 못함. ` +
+          `기사가 결과표에 없는 다른 수치(표본오차, 과거 조사 등)를 인용했거나, 오기재일 수 있음 — 원문 대조 필요.`,
+      evidence: { extracted: n, snippet },
+      ...meta,
+    });
+  });
+}

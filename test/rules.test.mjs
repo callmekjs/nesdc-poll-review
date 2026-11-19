@@ -15,6 +15,11 @@ import {
   checkWeightedAverageReconciliation,
   runTableRules,
   review,
+  DEFAULT_CHECKLISTS,
+  checkChecklistItem,
+  checkArticleChecklist,
+  extractNumbersFromText,
+  crossVerifyArticleNumbers,
 } from "../engine/rules.mjs";
 
 let pass = 0;
@@ -241,6 +246,61 @@ test("bundle 하나로 여러 규칙을 한 번에 돌릴 수 있다", () => {
   });
   assert.ok(result.summary.total >= 3);
   assert.equal(typeof result.summary.by_classification, "object");
+});
+
+console.log("\n== 보도기사 검토: 법정 기재사항 / 수치 교차검증 (RULE-101/102) ==");
+
+test("법정 기재사항 키워드가 본문에 있으면 정상으로 분류", () => {
+  const item = { id: "agency", label: "조사기관", keywords: ["조사기관"] };
+  const f = checkChecklistItem("이번 조사는 조사기관 OOO리서치가 수행했다.", item);
+  assert.equal(f.classification, Classification.NORMAL);
+  assert.ok(f.evidence.matched_keyword);
+});
+
+test("법정 기재사항 키워드가 없으면 '추가 확인 필요'로만 분류(오류 확인 아님)", () => {
+  const item = { id: "agency", label: "조사기관", keywords: ["조사기관"] };
+  const f = checkChecklistItem("이번 조사 결과는 다음과 같다.", item);
+  assert.equal(f.classification, Classification.NEEDS_REVIEW);
+  assert.notEqual(f.classification, Classification.ERROR_CONFIRMED);
+});
+
+test("기본 체크리스트(초안)는 최초 12개, 인용 5개 항목을 갖는다", () => {
+  assert.equal(DEFAULT_CHECKLISTS.initial.items.length, 12);
+  assert.equal(DEFAULT_CHECKLISTS.citation.items.length, 5);
+});
+
+test("checkArticleChecklist: 체크리스트 전체를 한 번에 적용", () => {
+  const text = "조사기관 OOO리서치, 응답률 12.3%, 표본오차는 ±3.1%p.";
+  const findings = checkArticleChecklist(text, DEFAULT_CHECKLISTS.initial.items);
+  assert.equal(findings.length, 12);
+  const agencyFinding = findings.find((f) => f.column === "조사기관·단체명");
+  assert.equal(agencyFinding.classification, Classification.NORMAL);
+});
+
+test("extractNumbersFromText: 퍼센트와 사례수(명) 패턴을 추출", () => {
+  const nums = extractNumbersFromText("지지율 45.8%, 응답자는 501명이었다.");
+  assert.deepEqual(
+    nums.map((n) => [n.value, n.unit]),
+    [
+      [45.8, "%"],
+      [501, "명"],
+    ]
+  );
+});
+
+test("crossVerifyArticleNumbers: 결과표 값과 일치하면 정상", () => {
+  const allValues = [{ value: 45.8, unit: "%", context: "고성군 더불어민주당" }];
+  const findings = crossVerifyArticleNumbers("고성군 지지율은 45.8%로 나타났다.", allValues);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].classification, Classification.NORMAL);
+});
+
+test("crossVerifyArticleNumbers: 결과표에 없는 수치는 '추가 확인 필요'(오류 확인 아님)", () => {
+  const allValues = [{ value: 45.8, unit: "%", context: "고성군 더불어민주당" }];
+  const findings = crossVerifyArticleNumbers("지지율은 11.5%로 나타났다.", allValues);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].classification, Classification.NEEDS_REVIEW);
+  assert.notEqual(findings[0].classification, Classification.ERROR_CONFIRMED);
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);
