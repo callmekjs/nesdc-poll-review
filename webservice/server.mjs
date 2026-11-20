@@ -80,7 +80,17 @@ async function captureUrl(url) {
     const page = await browser.newPage();
     await page.goto(safeUrl(url), { waitUntil: "domcontentloaded", timeout: 30000 });
     return await page.evaluate(() => {
-      const root = document.querySelector("article") || document.querySelector("main") || document.body;
+      // 한국 언론사 CMS에서 흔히 쓰는 본문 id를 먼저 찾고(천지일보 등 다수 지역지가 쓰는
+      // "article-view-content-div" 포함), 그래도 없으면 <article>이 여러 개 있을 수 있어
+      // (예: 상단 날짜 위젯도 <article>인 경우) 그중 텍스트가 가장 긴 것을 고른다
+      // (2026-11-20: 천지일보 실제 기사에서 첫 번째 <article>이 날짜 위젯뿐이라 본문을
+      // 못 찾던 문제를 고침).
+      const knownSelectors = ["#article-view-content-div", "#articleBody", "#article-body", "#articleBodyContents", ".article_body", ".article-veiw-body"];
+      let root = knownSelectors.map(sel => document.querySelector(sel)).find(Boolean);
+      if (!root) {
+        const candidates = [...document.querySelectorAll("article"), document.querySelector("main")].filter(Boolean);
+        root = candidates.sort((a, b) => (b.innerText?.length || 0) - (a.innerText?.length || 0))[0] || document.body;
+      }
       return {
         text: root.innerText || "", title: document.title || "",
         outlet: document.querySelector('meta[property="og:site_name"]')?.content || "",

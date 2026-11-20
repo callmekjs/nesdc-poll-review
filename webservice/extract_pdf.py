@@ -53,6 +53,8 @@ def ocr_words(page):
 def extract(raw):
     doc = fitz.open(stream=raw, filetype="pdf")
     pages, values = [], []
+    current_title = ""  # 표가 다음 페이지로 이어질 때 제목 줄이 반복 인쇄되지 않는 경우가
+    # 많아, 새 제목을 찾을 때까지 직전 표의 제목을 그대로 이어서 쓴다(2026-11-20).
     for index, page in enumerate(doc):
         text = page.get_text("text", sort=True)
         words = [{"text": w[4], "rect": [round(v, 2) for v in w[:4]]} for w in page.get_text("words", sort=True)]
@@ -88,7 +90,14 @@ def extract(raw):
                     headers.append(" ".join(part for part in parts if part).replace("\n", " "))
                 above = page.get_text("text", clip=fitz.Rect(0, 0, page.rect.width, table.bbox[1]), sort=True)
                 title_match = list(re.finditer(r"\[\s*표\s*\d+\s*\]\s*([^\n]+)", above))
-                table_title = title_match[-1].group(1).strip() if title_match else ""
+                if not title_match:
+                    # 기관별로 표 제목이 "[표1] 제목" 대신 "1. 제목"처럼 번호+점으로만 나오는
+                    # 경우가 있다(17368 결과표). 이 경우도 놓치면 표 제목이 전부 빈 문자열이 되어
+                    # 서로 다른 표의 같은 이름 열("국민의힘" 등)이 구분되지 않는다(2026-11-20).
+                    title_match = list(re.finditer(r"(?:^|\n)\s*\d{1,2}\.\s*([^\n]{2,40}?)\s*(?:\n|$)", above))
+                if title_match:
+                    current_title = title_match[-1].group(1).strip()
+                table_title = current_title
                 label_columns = 2 if table.col_count >= 4 else 1
                 for row_index, row in enumerate(grid[header_rows:], start=header_rows):
                     label = str((row[1] if label_columns == 2 and len(row) > 1 and row[1] else row[0]) or "").strip().replace("\n", " ")
