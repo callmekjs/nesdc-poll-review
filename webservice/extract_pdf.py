@@ -1,0 +1,132 @@
+"""Extract auditable text and table cells from an uploaded PDF (JSON on stdin/stdout)."""
+import base64
+import contextlib
+import io
+import json
+import re
+import subprocess
+import sys
+
+import fitz
+
+
+NUMBER = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:%p|%|명)?$")
+
+
+def clean_number(raw):
+    value = re.sub(r"\s+", "", raw or "")
+    if not NUMBER.fullmatch(value):
+        return None
+    unit = "%p" if value.endswith("%p") else "%" if value.endswith("%") else "명" if value.endswith("명") else None
+    try:
+        return {"value": float(re.sub(r"[%p명,]", "", value)), "unit": unit, "raw": value}
+    except ValueError:
+        return None
+
+
+def ocr_words(page):
+    # OCR is a fallback only. It never makes a page authoritative for comparison.
+    pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+    try:
+        result = subprocess.run(
+            ["tesseract", "stdin", "stdout", "tsv", "-l", "kor+eng"],
+            input=pix.tobytes("png"), capture_output=True, timeout=45, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    words = []
+    for line in result.stdout.decode("utf-8", "replace").splitlines()[1:]:
+        cols = line.split("\t", 11)
+        if len(cols) < 12 or not cols[11].strip():
+            continue
+        try:
+            confidence = float(cols[10])
+            x, y, w, h = map(float, cols[6:10])
+        except ValueError:
+            continue
+        if confidence < 55:
+            continue
+        words.append({"text": cols[11].strip(), "rect": [x / 2, y / 2, (x + w) / 2, (y + h) / 2], "confidence": confidence})
+    return words
+
+
+def extract(raw):
+    doc = fitz.open(stream=raw, filetype="pdf")
+    pages, values = [], []
+    for index, page in enumerate(doc):
+        text = page.get_text("text", sort=True)
+        words = [{"text": w[4], "rect": [round(v, 2) for v in w[:4]]} for w in page.get_text("words", sort=True)]
+        method = "text"
+        if len(text.strip()) < 20:
+            words = ocr_words(page)
+            text = " ".join(w["text"] for w in words)
+            method = "ocr_unverified" if words else "extraction_failed"
+        page_record = {
+            "number": index + 1, "width": round(page.rect.width, 2), "height": round(page.rect.height, 2),
+            "text": text, "words": words, "method": method,
+        }
+        pages.append(page_record)
+        if method != "text":
+            continue
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                tables = page.find_tables()
+        except Exception:
+            tables = []
+        for table_index, table in enumerate(tables):
+            # 표 하나가 특이한 형태(병합 셀 등)라 파싱 중 예외가 나도, 이 표만 건너뛰고
+            # 나머지 표·페이지는 그대로 추출한다(2026-11-20: 표 하나의 오류가 PDF 전체
+            # 추출 실패로 번지지 않도록).
+            try:
+                grid = table.extract()
+                if len(grid) < 2 or not grid[0]:
+                    continue
+                header_rows = 2 if len(grid) > 2 and sum(bool(c) for c in grid[1]) >= 2 and not any(clean_number(str(c or "")) for c in grid[1]) else 1
+                headers = []
+                for col_index in range(table.col_count):
+                    parts = [str(grid[header][col_index] or "").strip() for header in range(header_rows)]
+                    headers.append(" ".join(part for part in parts if part).replace("\n", " "))
+                above = page.get_text("text", clip=fitz.Rect(0, 0, page.rect.width, table.bbox[1]), sort=True)
+                title_match = list(re.finditer(r"\[\s*표\s*\d+\s*\]\s*([^\n]+)", above))
+                table_title = title_match[-1].group(1).strip() if title_match else ""
+                label_columns = 2 if table.col_count >= 4 else 1
+                for row_index, row in enumerate(grid[header_rows:], start=header_rows):
+                    label = str((row[1] if label_columns == 2 and len(row) > 1 and row[1] else row[0]) or "").strip().replace("\n", " ")
+                    if not label:
+                        continue
+                    for col_index, cell in enumerate(row[label_columns:], start=label_columns):
+                        parsed = clean_number(str(cell or "").strip())
+                        if not parsed or col_index >= len(headers):
+                            continue
+                        # A bare number is treated as a percent only when a column heading says so.
+                        if parsed["unit"] is None:
+                            if "%" in headers[col_index] or "비율" in headers[col_index]:
+                                parsed["unit"] = "%"
+                            elif "사례수" in headers[col_index] or "표본" in headers[col_index]:
+                                parsed["unit"] = "명"
+                            elif "." in parsed["raw"] and 0 <= parsed["value"] <= 100:
+                                parsed["unit"] = "%"
+                        if parsed["unit"] not in ("%", "명"):
+                            continue
+                        rect = table.rows[row_index].cells[col_index] if row_index < len(table.rows) else None
+                        column_label = re.sub(r"[①-⑳]", "", headers[col_index]).replace(" ", "")
+                        values.append({
+                            **parsed, "context": f"{table_title} / {label} / {column_label}",
+                            "table_title": table_title, "row_label": label, "column_label": column_label,
+                            "page": index + 1, "rect": [round(v, 2) for v in rect] if rect else None,
+                            "table_index": table_index, "source": "detected_table", "verified": False,
+                        })
+            except Exception as exc:
+                print(f"[extract_pdf] page {index + 1} table {table_index} skipped: {exc}", file=sys.stderr)
+                continue
+    return {"pages": pages, "table_values": values, "page_count": len(pages)}
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    try:
+        payload = json.load(sys.stdin)
+        print(json.dumps(extract(base64.b64decode(payload["base64"], validate=True)), ensure_ascii=False))
+    except Exception as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+        sys.exit(1)

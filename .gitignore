@@ -1,5 +1,9 @@
 node_modules/
 *.log
 out/
+webservice/data/
+webservice/test_data/
+tmp/pdfs/
+webservice/__pycache__/
 examples/*.findings.json
 examples/*.findings.csv

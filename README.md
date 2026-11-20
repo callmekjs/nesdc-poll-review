@@ -3,10 +3,10 @@
 원본 요구사항·실제 검토 경험 인수인계 문서는 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)에 있습니다.
 전체 개발 단계 계획은 [docs/ROADMAP.md](docs/ROADMAP.md)를 참고하세요.
 
-이 저장소에는 **두 개의 서로 다른 실행 트랙**이 있습니다.
+이 저장소에는 **두 개의 실행 트랙**이 있습니다.
 - **`viewer/`** — 인터넷·설치 없이 내부망 PC에서 쓰는 오프라인 도구(아래에서 설명).
-- **`webservice/`** — 기사 **URL만 주면** 자동으로 열어서 법정 기재사항을 빨간 네모로
-  표시해주는 프로토타입(인터넷 + Node 서버 + 실제 브라우저 필요, 내부망용 아님). 자세한
+- **`webservice/`** — 기사 URL 또는 기사 PDF/HTML과 등록자료 PDF 3종을 받아 원문을 대조하고,
+  로컬 Ollama로 근거 후보를 찾는 검토 화면(Node·Python 서버 필요). 자세한
   내용은 [webservice/README.md](webservice/README.md) 참고.
 
 **담당 경계**: PDF를 수정·주석 처리해 출력하는 작업(원본 PDF에 빨간 네모 표시, 주석 사본
@@ -121,7 +121,7 @@ RULE-013(선거결과 교차검증). 상세 이유는 `docs/ROADMAP.md` 참고.
 
 ## 테스트 현황
 
-`node test/rules.test.mjs` 기준 27개 테스트 모두 통과. README(`docs/REQUIREMENTS.md`)의
+`node test/rules.test.mjs` 기준 40개 테스트 모두 통과. 새 웹서비스 검토 테스트는 `node test/webservice.test.mjs`, 17358 원본 PDF 회귀 검증은 `node test/real_17358.test.mjs <PDF 디렉터리>`로 실행합니다. README(`docs/REQUIREMENTS.md`)의
 TEST-001, 002, 003, 005, 006, 008과 실제 사례(17324 §4.4/§4.5, 16847 §5.2/§5.4/§5.5,
 임실군 §6.3/§6.4)를 그대로 회귀 테스트로 옮겼고, RULE-101/102(보도기사 검토)용 테스트 7개를
 추가했습니다. TEST-004/007(문항 누락, 후보 명단 차이)은 문서 구조 비교가 필요해 1단계로

@@ -9,7 +9,7 @@
 // 오프라인 뷰어(viewer/)와 달리 이건 인터넷 연결과 Node 서버가 필요한
 // "웹서비스" 트랙이다 — 공공기관 내부망 PC용이 아니라, 인터넷이 되는
 // 환경(모니터링 요원의 업무 PC 등)에서 돌리는 걸 전제로 한다.
-import { chromium } from "playwright";
+import { launchBrowser } from "./browser.mjs";
 import { pathToFileURL } from "node:url";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -138,7 +138,7 @@ export async function checkArticleUrl(opts) {
   const { url, kind = "initial", wirelessPercentage, tableValues = [], checklistItems } = opts;
   const items = checklistItems || DEFAULT_CHECKLISTS[kind].items;
 
-  const browser = await chromium.launch();
+  const browser = await launchBrowser();
   try {
     const page = await browser.newPage({ viewport: { width: 1000, height: 900 } });
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
