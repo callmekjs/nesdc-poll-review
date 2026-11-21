@@ -10,9 +10,11 @@
 // "웹서비스" 트랙이다 — 공공기관 내부망 PC용이 아니라, 인터넷이 되는
 // 환경(모니터링 요원의 업무 PC 등)에서 돌리는 걸 전제로 한다.
 import { launchBrowser } from "./browser.mjs";
+import { guardedGoto } from "./urlguard.mjs";
 import { pathToFileURL } from "node:url";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { NOISE_SELECTORS, readArticleInPage } from "./articletext.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const engineUrl = pathToFileURL(join(__dirname, "..", "..", "engine", "rules.mjs")).href;
@@ -141,13 +143,11 @@ export async function checkArticleUrl(opts) {
   const browser = await launchBrowser();
   try {
     const page = await browser.newPage({ viewport: { width: 1000, height: 900 } });
-    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
+    await guardedGoto(page, url, { waitUntil: "domcontentloaded", timeout: 30000 });
     await page.waitForTimeout(800); // 광고 등 지연 로드 약간 대기
 
-    const articleText = await page.evaluate(() => {
-      const el = document.querySelector("article") || document.body;
-      return el.innerText || "";
-    });
+    // 관련기사·저작권·광고 등 본문이 아닌 요소는 지우고 읽는다(lib/articletext.mjs)
+    const articleText = await page.evaluate(readArticleInPage, { selectors: ["article"], noise: NOISE_SELECTORS });
 
     const context = typeof wirelessPercentage === "number" ? { wirelessPercentage } : {};
     const checklistFindings = checkArticleChecklist(articleText, items, { source_file: url }, context);

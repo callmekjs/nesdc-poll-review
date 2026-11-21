@@ -1,12 +1,12 @@
-// Optional regression against the original 17358 PDFs. Pass the directory containing 17358_1/2/3.pdf.
+// 17358 원본 PDF 회귀 테스트. 기본은 test/fixtures/17358, 다른 폴더는 인자로 넘긴다.
+// (2026-11-21 외부 검토 지적: 원본 PDF 테스트가 기본 테스트 명령에 빠져 있었다 → npm test에 포함)
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { reviewSources } from "../webservice/lib/review.mjs";
 
-const directory = process.argv[2];
-if (!directory) throw new Error("Usage: node test/real_17358.test.mjs <PDF directory>");
+const directory = process.argv[2] || join(import.meta.dirname, "fixtures", "17358");
 const pdfs = {};
 for (const [role, number] of [["registration", 1], ["questionnaire", 2], ["statistics", 3]]) {
   const raw = readFileSync(join(directory, `17358_${number}.pdf`));
@@ -30,8 +30,9 @@ const findings = reviewSources({ article, pdfs, kind: "initial", wirelessPercent
 for (const id of ["check-date", "check-sample_size", "check-margin_of_error"]) {
   const found = findings.find(item => item.id === id);
   assert.equal(found.status, "충족·일치", `${id}: ${found.detail}`);
-  assert.equal(found.pdf.page, 3);
-  assert.ok(found.pdf.rect);
+  // 2026-11-21: 실제로 비교한 등록현황(_1) 칸을 가리킨다(이전엔 결과통계표 3쪽의 같은 문구).
+  assert.equal(found.pdf.role, "registration", id);
+  assert.ok(found.pdf.rect, id);
 }
 const question = findings.find(item => item.id === "check-questions");
 assert.equal(question.status, "추가 확인 필요");

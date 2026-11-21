@@ -7,3 +7,4 @@ tmp/pdfs/
 webservice/__pycache__/
 examples/*.findings.json
 examples/*.findings.csv
+.env

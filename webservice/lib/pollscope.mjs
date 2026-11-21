@@ -1,0 +1,82 @@
+// 여러 조사를 한 기사에서 함께 다룰 때, 문장마다 "이번 조사" 문장인지 가려낸다 (2026-11-21)
+//
+// 실제 사례: 미디어워치(인싸잇) "11월 셋째 주 발표 … 지지율" 기사는 리얼미터·여론조사공정·
+// 코리아정보리서치·미디어토마토 네 조사를 한 기사에서 다룬다. 다른 조사의 1004명·응답률 3.0%·
+// 50대 47.0% 등이 이번 조사(17368) 등록값·결과표와 비교되어 거짓 빨간색이 27개 나왔다.
+//
+// 규칙(일반 규칙, 특정 기사용 예외 아님):
+// - 기사에 '다른 조사'를 가리키는 이름이 하나도 없으면 단일 조사 기사로 보고 아무것도 바꾸지 않는다.
+// - 있으면 문장을 앞에서부터 읽으며, 이번 조사 이름(조사기관·의뢰자·공표 매체)만 나오면 own,
+//   다른 조사 이름만 나오면 other, 둘 다 나오면 mixed, 아무것도 없으면 앞 문장을 이어받는다
+//   (처음엔 unknown). own이 아닌 문장의 수치는 빨간색으로 단정하지 않는다.
+const CORPORATE = /\(\s*[주사재유]\s*\)|[㈜㈔㈕]|주식회사|사단법인|재단법인|유한회사|(?:^|\s)주\)/g;
+const core = name => String(name || "").replace(CORPORATE, " ").replace(/[\s()·,.'"‘’“”]/g, "");
+const squeeze = s => String(s || "").replace(/\s+/g, "");
+
+// 선거여론조사 결과를 자주 공표하는 조사기관 이름(기사에 나오면 '다른 조사' 단서로 쓴다).
+// 이번 조사기관과 같은 이름은 자동으로 빠진다.
+const KNOWN_AGENCIES = ["리얼미터", "한국갤럽", "갤럽", "엠브레인", "케이스탯", "코리아리서치", "한국리서치", "입소스",
+  "넥스트리서치", "여론조사꽃", "미디어토마토", "여론조사공정", "조원씨앤아이", "에브리리서치", "한길리서치", "알앤써치",
+  "데일리리서치", "한국사회여론연구소", "KSOI", "윈지코리아", "리서치뷰", "리서치앤리서치", "한국여론평판연구소",
+  "피플네트웍스", "시그널앤펄스", "메타보이스", "코리아정보리서치", "에이스리서치", "글로벌리서치", "리서치웰",
+  "세계리서치", "모노커뮤니케이션즈", "PNR", "유앤미리서치", "티브릿지", "코리아데이타네트워크", "서던포스트",
+  "타임리서치", "국민리서치그룹", "전국지표조사", "NBS", "한국정책연구원", "여론조사기관 꽃"].map(squeeze);
+
+/** 등록현황에서 이번 조사를 가리키는 이름들(조사기관·의뢰자·공표 매체)을 읽는다. */
+export function ownPollNames(pdfs) {
+  const text = (pdfs?.registration?.pages || []).map(p => p.text).join(" ").replace(/\s+/g, " ");
+  const between = (a, b, max = 60) => {
+    const at = text.indexOf(a);
+    if (at < 0) return null;
+    const end = text.indexOf(b, at + a.length);
+    return text.slice(at + a.length, end > at ? Math.min(end, at + a.length + max) : at + a.length + max).trim();
+  };
+  let requester = between("조사의뢰자", "조사기관명");
+  if (requester?.includes(":")) requester = requester.slice(requester.lastIndexOf(":") + 1).trim();
+  const names = [between("조사기관명", "공동조사기관명"), requester, between("공표·보도 매체명", "최초 공표")]
+    .flatMap(n => String(n || "").split(/[,、]/)).map(core).filter(n => n.length >= 2);
+  return [...new Set(names)];
+}
+
+function isOwn(name, own) {
+  return own.some(o => o === name || o.includes(name) || name.includes(o));
+}
+
+/**
+ * @param {string} text 기사 본문
+ * @param {Array<{start:number,end:number}>} sentences 문장 구간(numbers.mjs segments)
+ * @param {string[]} own ownPollNames 결과
+ * @returns {{multi:boolean, at:(index:number)=>"own"|"other"|"mixed"|"unknown", others:string[]}}
+ */
+export function pollScope(text, sentences, own) {
+  if (!own?.length) return { multi: false, at: () => "own", others: [] };
+  const otherNamesIn = s => {
+    const found = new Set();
+    const sq = squeeze(s);
+    for (const name of KNOWN_AGENCIES) if (sq.includes(name) && !isOwn(name, own)) found.add(name);
+    // <아시아경제>, 《뉴스토마토》 같은 꺾쇠 매체명과 "○○ 의뢰"의 의뢰자
+    for (const m of s.matchAll(/[<《〈]\s*([^<>《》〈〉\n]{2,15}?)\s*[>》〉]/g)) { const n = core(m[1]); if (n.length >= 2 && !isOwn(n, own)) found.add(n); }
+    for (const m of s.matchAll(/([가-힣A-Za-z]{2,12})\s*(?:[>》〉]\s*)?의뢰/g)) { const n = core(m[1]); if (n.length >= 2 && !isOwn(n, own) && !/조사|여론|기관|업체|회사|언론사|매체|정당|후보/.test(n)) found.add(n); }
+    // 이름 일부만 겹치는 경우(예: 'KSOI'가 '한국사회여론연구소(KSOI)' 안에) 정리
+    return [...found].filter(n => ![...found].some(o => o !== n && o.includes(n)));
+  };
+  const ownIn = s => own.some(o => squeeze(s).includes(o));
+  const labels = [];
+  const allOthers = new Set();
+  let state = "unknown";
+  for (const sentence of sentences) {
+    const s = text.slice(sentence.start, sentence.end);
+    const others = otherNamesIn(s);
+    others.forEach(n => allOthers.add(n));
+    const mine = ownIn(s);
+    if (mine && !others.length) state = "own";
+    else if (!mine && others.length) state = "other";
+    else if (mine && others.length) state = "mixed";
+    labels.push({ ...sentence, state });
+  }
+  if (!allOthers.size) return { multi: false, at: () => "own", others: [] };
+  return {
+    multi: true, others: [...allOthers],
+    at: index => labels.find(l => index >= l.start && index < l.end)?.state || "unknown",
+  };
+}

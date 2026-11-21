@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { reviewSources, applyAiSuggestions } from "../webservice/lib/review.mjs";
-import { suggestEvidence } from "../webservice/lib/ollama.mjs";
+import { suggestEvidence } from "../webservice/lib/ai.mjs";
 
 const article = { text: "조사는 2026년 11월 13일~14일 전국 1,000명을 대상으로 실시했다. 95% 신뢰수준에서 ±3.1%p. 정당 지지도에서 국민의힘 41.5%." };
 const page = { number: 1, text: "2026년 11월 13일~14일 1,000명 95% 신뢰수준에서 ±3.1%p", method: "text", words: [] };
@@ -27,22 +27,28 @@ assert.equal(reviewSources({ article, pdfs: ambiguous, kind: "initial" }).find(f
 
 const originalFetch = globalThis.fetch;
 let generateCount = 0;
-globalThis.fetch = async url => {
-  if (String(url).endsWith("/api/tags")) return { ok: true, json: async () => ({ models: [{ name: "llama3.2:latest" }] }) };
+process.env.OPENAI_API_KEY = "test-key";
+globalThis.fetch = async (url, init) => {
+  assert.ok(String(url).endsWith("/chat/completions"));
+  assert.equal(init.headers.authorization, "Bearer test-key");
   generateCount++;
-  return { ok: true, json: async () => ({ response: JSON.stringify(generateCount === 1
+  return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify(generateCount === 1
     ? { article_quote: "정당 지지도", pdf_quote: "없는 PDF 문구", note: "candidate" }
-    : { article_quote: "없는 날짜", pdf_quote: "없는 PDF 문구", note: "fabricated" }) }) };
+    : { article_quote: "없는 날짜", pdf_quote: "없는 PDF 문구", note: "fabricated" }) } }] }) };
 };
 try {
   const ai = await suggestEvidence(article, pdfs, findings);
   assert.equal(ai.state, "used");
-  assert.equal(ai.model, "llama3.2:latest");
+  assert.equal(ai.model, "gpt-4.1-mini");
   assert.equal(ai.suggestions.length, 1);
   assert.equal(ai.suggestions[0].pdf_quote, null);
   const updated = applyAiSuggestions(findings, ai, article, pdfs);
   assert.equal(updated.find(f => f.id === "check-questions").article.quote, "정당 지지도");
   assert.equal(updated.find(f => f.id === "check-questions").status, "추가 확인 필요");
+  delete process.env.OPENAI_API_KEY;
+  const noKey = await suggestEvidence(article, pdfs, findings);
+  assert.equal(noKey.state, "unavailable");
+  assert.match(noKey.reason, /OPENAI_API_KEY/);
 } finally { globalThis.fetch = originalFetch; }
 
 // AI가 구절을 찾아도 판정(status)은 바꾸지 않는다 — 참고 정보만 덧붙인다(2026-11-20 수정)

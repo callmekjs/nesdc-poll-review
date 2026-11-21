@@ -1,0 +1,90 @@
+// 최초·인용 공표 기사 자동 찾기 테스트 — 네트워크 없이 가짜 검색 결과·기사 페이지로 검증 (2026-11-21)
+import assert from "node:assert/strict";
+import { registrationMeta, parseNewsRss, articleTextFromHtml, scoreArticle, discoverArticles } from "../webservice/lib/discover.mjs";
+
+let r = 0;
+const cell = (title, row, column, value) => ({ value, raw: `${value.toFixed(1)}%`, unit: "%", table_title: title, row_label: row, column_label: column,
+  context: "", page: 5, rect: [r, 0, ++r, 10], source: "detected_table", verified: false });
+const PARTY = ["더불어민주당", "국민의힘", "조국혁신당"];
+const table_values = [];
+[[35.3, 44.7, 6.4], [35.4, 45.7, 7.5]].forEach((vals, i) => vals.forEach((v, k) => table_values.push(cell("정당 지지도", ["합계", "남성"][i], PARTY[k], v))));
+const pdfs = {
+  registration: { pages: [{ number: 1, method: "text", words: [], text:
+    "글번호 17999 조사의뢰자 전국단위 신문 : 가상일보 조사기관명 (주)가상리서치 공동조사기관명 조사지역 전국 2026-11-16 14 시 00 분 ~ 20 시 00 분 " +
+    "조사일시 2026-11-17 10 시 00 분 ~ 12 시 00 분 조사일수 2일 조사대상 전국 만 18세 이상 남녀 표본의 크기 구분 조사완료 사례수(명) 전체 1002 1002 " +
+    "전체 응답률 3.3% 표본오차 95% 신뢰수준에 ±3.1%P 공표·보도 매체명 가상일보 최초 공표·보도 지정일시 2026-11-19 01시 00분 설문지" }] },
+  questionnaire: { pages: [{ number: 1, method: "text", words: [], text: "Q1. [정당 지지도] 선생님께서 지지하는 정당은?" }] },
+  statistics: { pages: [{ number: 5, method: "text", words: [], text: "" }], table_values },
+};
+
+// 등록현황에서 검색 정보 읽기
+const meta = registrationMeta(pdfs);
+assert.equal(meta.number, "17999");
+assert.equal(meta.outletCore, "가상일보");
+assert.equal(meta.agencyCore, "가상리서치");
+assert.equal(new Date(meta.designatedAt).toISOString(), "2026-11-18T16:00:00.000Z"); // 한국시간 11-19 01:00
+assert.equal(meta.sample, "1002");
+
+// Bing 뉴스 RSS: 실제 기사 주소(url=)를 꺼내고 엔티티를 푼다
+const rss = `<rss><channel><item><title>[가상일보 여론조사] 국힘 44.7%&#183;민주 35.3%</title><link>http://www.bing.com/news/apiclick.aspx?ref=FexRss&amp;url=https%3a%2f%2fnews.example.com%2fnews%2farticleView.html%3fidxno%3d500&amp;c=1</link><description>가상리서치</description><pubDate>Wed, 18 Nov 2026 23:27:00 GMT</pubDate><News:Source>가상일보</News:Source></item></channel></rss>`;
+const items = parseNewsRss(rss);
+assert.equal(items[0].url, "https://news.example.com/news/articleView.html?idxno=500");
+assert.equal(items[0].title, "[가상일보 여론조사] 국힘 44.7%·민주 35.3%");
+
+// 기사 본문 추출 + 엔티티(&plusmn;)
+const page = (byline, body) => `<html><head><meta property="og:title" content="${byline} 기사"></head><body><nav>메뉴 99.9%</nav>` +
+  `<article id="article-view-content-div"><p>[${byline}=홍길동 기자] ${body}</p></article></body></html>`;
+const OWN = "가상일보 의뢰로 가상리서치가 지난 16~17일 전국 만 18세 이상 남녀 1,002명을 대상으로 조사한 결과 국민의힘 44.7%, 민주당 35.3%, 조국혁신당 6.4%였다. 남성은 국민의힘 45.7%였다. 응답률은 3.3%, 표본오차는 95% 신뢰수준에서 &plusmn;3.1%p다.";
+const text = articleTextFromHtml(page("가상일보", OWN)).text;
+assert.ok(text.includes("±3.1%p") && !text.includes("메뉴"));
+const score = scoreArticle(text, pdfs, meta);
+assert.deepEqual(score.facts, { agency: true, sample: true, response: true, margin: true, date: true });
+assert.equal(score.byline, true);
+assert.ok(score.greens >= 4 && score.matches);
+// 다른 조사기관 기사, 여러 조사를 뭉친 기사(불일치 많음)는 이 조사 기사로 인정하지 않는다
+assert.equal(scoreArticle("다른리서치가 조사한 결과 국민의힘 44.7%", pdfs, meta).matches, false);
+assert.equal(scoreArticle("가상리서치 등 여러 조사: 국민의힘 44.7%, 민주당 35.3%, 조국혁신당 6.4%. 다른 조사 국민의힘 30.1%, 민주당 50.2%, 조국혁신당 15.0%, 국민의힘 20.0%, 민주당 60.0%", pdfs, meta).matches, false);
+
+// 전체 흐름: 검색 → 이웃 번호 확인 → 대조 → 최초/인용 순위
+const PAGES = {
+  "https://news.example.com/news/articleView.html?idxno=500": page("가상일보", OWN),
+  "https://news.example.com/news/articleView.html?idxno=501": page("가상일보", OWN.replace("조사한 결과", "물은 결과(정당 지지도)")), // 검색엔 안 나오는 이웃 기사
+  "https://news.example.com/news/articleView.html?idxno=502": page("가상일보", "오늘의 날씨는 맑음"),
+  "https://other.example.org/a/1": page("다른신문", "가상일보가 가상리서치에 의뢰해 16~17일 조사한 결과(1002명 대상, 응답률 3.3%) 국민의힘 44.7%, 민주당 35.3%였다."),
+  "https://other.example.org/a/2": page("다른신문", "다른리서치 조사 국민의힘 41.0%"),
+  "https://evil.example.net/r": null, // 내부망으로 리다이렉트
+};
+const fakeFetch = async url => {
+  if (url === "https://evil.example.net/r") return { status: 302, ok: false, headers: new Headers({ location: "http://192.168.0.1/secret" }) };
+  const html = PAGES[url];
+  if (html === undefined) return { status: 404, ok: false, headers: new Headers() };
+  return { status: 200, ok: true, headers: new Headers({ "content-type": "text/html; charset=utf-8" }), arrayBuffer: async () => new TextEncoder().encode(html).buffer };
+};
+const check = async url => { if (/192\.168\./.test(url)) throw new Error("내부망"); };
+const searched = [];
+const newsSearch = async query => {
+  searched.push(query);
+  const pub = Date.parse("2026-11-18T23:27:00Z");
+  return [
+    { url: "https://news.example.com/news/articleView.html?idxno=500", title: "[가상일보 여론조사] 정당 지지도", description: "가상리서치", source: "가상일보", published: pub },
+    { url: "https://other.example.org/a/1", title: "가상리서치 조사 인용", description: "", source: "다른신문", published: pub + 864e5 },
+    { url: "https://other.example.org/a/2", title: "다른 조사", description: "", source: "다른신문", published: pub },
+    { url: "https://evil.example.net/r", title: "가상리서치", description: "", source: "x", published: pub },
+    { url: "https://old.example.com/x", title: "오래된 기사", description: "", source: "x", published: Date.parse("2025-01-01") }, // 조사 전 → 제외
+  ];
+};
+const initial = await discoverArticles({ pdfs, kind: "initial", fetchImpl: fakeFetch, check, newsSearch });
+assert.ok(searched.some(q => q.includes("정당 지지도")), "문항 주제로도 검색해야 함");
+assert.deepEqual(initial.candidates.map(c => c.url).sort(), [
+  "https://news.example.com/news/articleView.html?idxno=500", "https://news.example.com/news/articleView.html?idxno=501", "https://other.example.org/a/1"]);
+assert.equal(initial.best.fromOutlet, true);
+assert.match(initial.best.url, /idxno=50[01]$/);
+assert.equal(initial.candidates.find(c => c.url.includes("other.example.org")).fromOutlet, false);
+const citation = await discoverArticles({ pdfs, kind: "citation", fetchImpl: fakeFetch, check, newsSearch });
+assert.equal(citation.best.url, "https://other.example.org/a/1");
+// 기사를 못 찾으면 안내 문구
+const none = await discoverArticles({ pdfs, kind: "initial", fetchImpl: fakeFetch, check, newsSearch: async () => [] });
+assert.equal(none.best, null);
+assert.match(none.message, /직접 입력/);
+
+console.log("discover tests passed");

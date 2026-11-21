@@ -910,7 +910,8 @@ export function extractNumbersFromText(text) {
     const unit = m[2] ? "%p" : m[3] ? "%대" : "%";
     out.push({ raw: m[0], value: Number(m[1]), unit, index: m.index });
   }
-  const nRe = /(\d{1,3}(?:,\d{3})*)\s*명/g;
+  // 앞에 숫자가 더 붙은 경우("1002명"의 "002명")를 잘못 잘라 읽지 않도록 숫자 경계를 확인한다.
+  const nRe = /(?<![\d,.])(\d{1,3}(?:,\d{3})+|\d+)\s*명/g;
   while ((m = nRe.exec(t)) !== null) {
     out.push({ raw: m[0], value: Number(m[1].replace(/,/g, "")), unit: "명", index: m.index });
   }

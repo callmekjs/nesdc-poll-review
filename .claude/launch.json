@@ -4,8 +4,18 @@
     {
       "name": "viewer",
       "runtimeExecutable": "node",
-      "runtimeArgs": ["scripts/serve.mjs"],
+      "runtimeArgs": [
+        "scripts/serve.mjs"
+      ],
       "port": 5500
+    },
+    {
+      "name": "webservice",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "webservice/server.mjs"
+      ],
+      "port": 4000
     }
   ]
 }

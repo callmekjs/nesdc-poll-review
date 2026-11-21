@@ -6,7 +6,7 @@
 이 저장소에는 **두 개의 실행 트랙**이 있습니다.
 - **`viewer/`** — 인터넷·설치 없이 내부망 PC에서 쓰는 오프라인 도구(아래에서 설명).
 - **`webservice/`** — 기사 URL 또는 기사 PDF/HTML과 등록자료 PDF 3종을 받아 원문을 대조하고,
-  로컬 Ollama로 근거 후보를 찾는 검토 화면(Node·Python 서버 필요). 자세한
+  OpenAI API로 근거 후보를 찾는 검토 화면(Node·Python 서버 필요). 자세한
   내용은 [webservice/README.md](webservice/README.md) 참고.
 
 **담당 경계**: PDF를 수정·주석 처리해 출력하는 작업(원본 PDF에 빨간 네모 표시, 주석 사본

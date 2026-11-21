@@ -1,5 +1,7 @@
+import "./lib/env.mjs";
 import express from "express";
 import { launchBrowser } from "./lib/browser.mjs";
+import { guardedGoto } from "./lib/urlguard.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { spawn } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
@@ -7,8 +9,11 @@ import { mkdir, writeFile, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
+import { NOISE_SELECTORS, readArticleInPage } from "./lib/articletext.mjs";
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
-import { suggestEvidence } from "./lib/ollama.mjs";
+import { computeAccuracy } from "./lib/accuracy.mjs";
+import { discoverArticles } from "./lib/discover.mjs";
+import { suggestEvidence } from "./lib/ai.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const dataDir = process.env.NESDC_DATA_DIR || join(root, "data");
@@ -27,6 +32,10 @@ db.exec(`PRAGMA journal_mode=WAL;
     wrong_location TEXT, corrected_location TEXT,
     FOREIGN KEY(review_id) REFERENCES reviews(id)
   );`);
+// 담당자가 사례의 모든 판정을 확인했다는 표시 — 정확도 계산에 이 사례를 넣는다(2026-11-21).
+if (!db.prepare("PRAGMA table_info(reviews)").all().some(row => row.name === "completed_at")) db.exec("ALTER TABLE reviews ADD COLUMN completed_at TEXT");
+// 도구가 아예 표시하지 못한 수치·항목 수(담당자 입력) — 정확도의 분모·오답에 더한다.
+if (!db.prepare("PRAGMA table_info(reviews)").all().some(row => row.name === "missed_count")) db.exec("ALTER TABLE reviews ADD COLUMN missed_count INTEGER DEFAULT 0");
 for (const column of ["wrong_location", "corrected_location"]) {
   if (!db.prepare("PRAGMA table_info(feedback)").all().some(row => row.name === column)) db.exec(`ALTER TABLE feedback ADD COLUMN ${column} TEXT`);
 }
@@ -44,7 +53,16 @@ function uploaded(input, label) {
   return { name: input.name.slice(0, 150), raw, sha256: createHash("sha256").update(raw).digest("hex") };
 }
 
-function pdfExtract(file) {
+// 같은 PDF(sha256)는 다시 추출하지 않는다 — 기사 자동 찾기 때 추출한 결과를 검토 시작 때 그대로 쓴다(2026-11-21).
+const extractCache = new Map();
+async function pdfExtract(file) {
+  if (extractCache.has(file.sha256)) return structuredClone(extractCache.get(file.sha256));
+  const result = await pdfExtractRaw(file);
+  extractCache.set(file.sha256, result);
+  if (extractCache.size > 30) extractCache.delete(extractCache.keys().next().value);
+  return structuredClone(result);
+}
+function pdfExtractRaw(file) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.env.PYTHON || "python", [join(root, "extract_pdf.py")],
       { windowsHide: true, env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
@@ -74,29 +92,24 @@ function safeUrl(value) {
   return url.href;
 }
 
+const ARTICLE_SELECTORS = ["#article-view-content-div", "#articleBody", "#article-body", "#articleBodyContents", ".article_body", ".article-veiw-body"];
+
 async function captureUrl(url) {
   const browser = await launchBrowser();
   try {
     const page = await browser.newPage();
-    await page.goto(safeUrl(url), { waitUntil: "domcontentloaded", timeout: 30000 });
-    return await page.evaluate(() => {
-      // 한국 언론사 CMS에서 흔히 쓰는 본문 id를 먼저 찾고(천지일보 등 다수 지역지가 쓰는
-      // "article-view-content-div" 포함), 그래도 없으면 <article>이 여러 개 있을 수 있어
-      // (예: 상단 날짜 위젯도 <article>인 경우) 그중 텍스트가 가장 긴 것을 고른다
-      // (2026-11-20: 천지일보 실제 기사에서 첫 번째 <article>이 날짜 위젯뿐이라 본문을
-      // 못 찾던 문제를 고침).
-      const knownSelectors = ["#article-view-content-div", "#articleBody", "#article-body", "#articleBodyContents", ".article_body", ".article-veiw-body"];
-      let root = knownSelectors.map(sel => document.querySelector(sel)).find(Boolean);
-      if (!root) {
-        const candidates = [...document.querySelectorAll("article"), document.querySelector("main")].filter(Boolean);
-        root = candidates.sort((a, b) => (b.innerText?.length || 0) - (a.innerText?.length || 0))[0] || document.body;
-      }
-      return {
-        text: root.innerText || "", title: document.title || "",
+    await guardedGoto(page, safeUrl(url), { waitUntil: "domcontentloaded", timeout: 30000 });
+    // 한국 언론사 CMS에서 흔히 쓰는 본문 id를 먼저 찾고(천지일보 등 다수 지역지가 쓰는
+    // "article-view-content-div" 포함), 그래도 없으면 <article>이 여러 개 있을 수 있어
+    // (예: 상단 날짜 위젯도 <article>인 경우) 그중 텍스트가 가장 긴 것을 고른다
+    // (2026-11-20: 천지일보 실제 기사에서 첫 번째 <article>이 날짜 위젯뿐이라 본문을
+    // 못 찾던 문제를 고침). 본문 안의 관련기사·저작권·광고는 지운다(lib/articletext.mjs).
+    const text = await page.evaluate(readArticleInPage, { selectors: ARTICLE_SELECTORS, noise: NOISE_SELECTORS });
+    return {
+      text, ...(await page.evaluate(() => ({ title: document.title || "",
         outlet: document.querySelector('meta[property="og:site_name"]')?.content || "",
-        published_at: document.querySelector('meta[property="article:published_time"]')?.content || "",
-      };
-    });
+        published_at: document.querySelector('meta[property="article:published_time"]')?.content || "" }))),
+    };
   } finally { await browser.close(); }
 }
 
@@ -171,9 +184,9 @@ app.get("/api/reviews", (_req, res) => {
   res.json(db.prepare("SELECT id, created_at, registration_number, article_url, kind, model FROM reviews ORDER BY created_at DESC LIMIT 100").all());
 });
 app.get("/api/reviews/:id", (req, res) => {
-  const row = db.prepare("SELECT result_json FROM reviews WHERE id=?").get(req.params.id);
+  const row = db.prepare("SELECT result_json, completed_at, missed_count FROM reviews WHERE id=?").get(req.params.id);
   if (!row) return res.status(404).json({ error: "검토 이력이 없습니다." });
-  res.json({ ...JSON.parse(row.result_json), feedback: db.prepare("SELECT * FROM feedback WHERE review_id=? ORDER BY created_at DESC").all(req.params.id) });
+  res.json({ ...JSON.parse(row.result_json), completed_at: row.completed_at || null, missed_count: row.missed_count || 0, feedback: db.prepare("SELECT * FROM feedback WHERE review_id=? ORDER BY created_at DESC").all(req.params.id) });
 });
 app.get("/api/reviews/:id/files/:role", async (req, res) => {
   if (!/^[0-9a-f-]{36}$/.test(req.params.id) || !["registration", "questionnaire", "statistics", "articlePdf"].includes(req.params.role)) return res.sendStatus(404);
@@ -186,7 +199,7 @@ app.post("/api/reviews/:id/feedback", (req, res) => {
   if (!row) return res.sendStatus(404);
   const result = JSON.parse(row.result_json);
   const { finding_id, corrected_status, error_type, corrected_quote, note, verified } = req.body || {};
-  if (!result.findings.some(f => f.id === finding_id) || !["충족·일치", "누락 의심", "수치 불일치", "추가 확인 필요", "비해당", "추출 실패"].includes(corrected_status)) return res.status(400).json({ error: "수정 항목과 판정을 확인하세요." });
+  if (!result.findings.some(f => f.id === finding_id) || !["충족·일치", "누락 의심", "수치 불일치", "내용 불일치", "추가 확인 필요", "비해당", "추출 실패"].includes(corrected_status)) return res.status(400).json({ error: "수정 항목과 판정을 확인하세요." });
   const quote = String(corrected_quote || "").slice(0, 500);
   if (verified && (!quote || ![result.article.text, ...Object.values(result.pdfs).flatMap(pdf => pdf.pages.map(p => p.text))].some(text => text.includes(quote)))) return res.status(400).json({ error: "검증된 사례에는 원문에 실제로 있는 근거 구절이 필요합니다." });
   const original = result.findings.find(f => f.id === finding_id);
@@ -205,6 +218,37 @@ app.post("/api/reviews/:id/feedback", (req, res) => {
     verified: verified ? 1 : 0, wrong_location: wrongLocation, corrected_location: correctedLocation };
   db.prepare("INSERT INTO feedback (id, review_id, finding_id, created_at, corrected_status, error_type, corrected_quote, note, verified, wrong_location, corrected_location) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(...Object.values(item));
   res.json(item);
+});
+
+// 등록현황(필수)·질문지·결과통계표로 최초/인용 공표 기사를 찾아 후보를 돌려준다(2026-11-21).
+app.post("/api/discover", async (req, res) => {
+  try {
+    const { kind = "initial", files = {} } = req.body || {};
+    const registration = uploaded(files.registration, "registration");
+    if (!registration) throw new Error("등록현황 PDF를 먼저 올려주세요.");
+    const pdfs = {};
+    for (const role of ["registration", "questionnaire", "statistics"]) {
+      const file = role === "registration" ? registration : uploaded(files[role], role);
+      if (!file) continue;
+      if (!file.raw.subarray(0, 5).equals(Buffer.from("%PDF-"))) throw new Error(`${role}: PDF 파일이 아닙니다.`);
+      pdfs[role] = await pdfExtract(file);
+    }
+    res.json(await discoverArticles({ pdfs, kind: kind === "citation" ? "citation" : "initial" }));
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+
+app.post("/api/reviews/:id/complete", (req, res) => {
+  if (!db.prepare("SELECT 1 FROM reviews WHERE id=?").get(req.params.id)) return res.sendStatus(404);
+  const completedAt = req.body?.completed === false ? null : new Date().toISOString();
+  const missed = Number(req.body?.missed_count ?? 0);
+  if (!Number.isInteger(missed) || missed < 0 || missed > 1000) return res.status(400).json({ error: "표시 못한 개수는 0 이상의 정수로 적어 주세요." });
+  db.prepare("UPDATE reviews SET completed_at=?, missed_count=? WHERE id=?").run(completedAt, completedAt ? missed : 0, req.params.id);
+  res.json({ id: req.params.id, completed_at: completedAt, missed_count: completedAt ? missed : 0 });
+});
+app.get("/api/accuracy", (_req, res) => {
+  const reviews = db.prepare("SELECT id, created_at, registration_number, article_url, completed_at, missed_count, result_json FROM reviews ORDER BY created_at DESC").all()
+    .map(({ result_json, ...row }) => ({ ...row, result: JSON.parse(result_json) }));
+  res.json(computeAccuracy(reviews, db.prepare("SELECT review_id, finding_id, created_at, corrected_status, error_type, note FROM feedback").all()));
 });
 
 const port = Number(process.env.PORT || 4000);

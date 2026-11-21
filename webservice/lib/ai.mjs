@@ -1,5 +1,7 @@
-const PREFERRED_MODEL = process.env.OLLAMA_MODEL || "qwen3.5:4b";
-const BASE = process.env.OLLAMA_URL || "http://127.0.0.1:11434";
+// OpenAI API로 근거 구절 후보만 제안받는다. 수치 계산·최종 판정에는 쓰지 않는다.
+// API 키는 환경 변수 OPENAI_API_KEY로만 받는다(코드·저장소에 넣지 않는다).
+const PREFERRED_MODEL = process.env.OPENAI_MODEL || "gpt-4.1-mini";
+const BASE = (process.env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
 
 function groundedQuote(text, candidate) {
   if (typeof candidate !== "string" || !candidate.trim()) return null;
@@ -39,18 +41,13 @@ export async function suggestEvidence(article, pdfs, findings, priorCases = []) 
   const relevant = findings.filter(f => f.id.startsWith("check-") && f.status !== "비해당" && (!f.article || f.id === "check-questions"))
     .sort((a, b) => Number(b.id === "check-questions") - Number(a.id === "check-questions")).slice(0, 2);
   if (!relevant.length) return { state: "skipped", model: PREFERRED_MODEL, suggestions: [] };
-  const format = { type: "object", properties: {
+  const schema = { type: "object", additionalProperties: false, properties: {
     article_quote: { type: "string" }, pdf_quote: { type: "string" }, note: { type: "string" },
   }, required: ["article_quote", "pdf_quote", "note"] };
   try {
-    const tagsResponse = await fetch(`${BASE}/api/tags`, { signal: AbortSignal.timeout(4000) });
-    if (!tagsResponse.ok) throw new Error(`Ollama HTTP ${tagsResponse.status}`);
-    const tags = await tagsResponse.json();
-    const installed = (tags.models || []).map(item => item.name);
-    const model = installed.includes(PREFERRED_MODEL) ? PREFERRED_MODEL
-      : process.env.OLLAMA_MODEL ? null
-      : installed.find(name => name.startsWith("qwen3.5:")) || installed.find(name => name.startsWith("llama3.2:"));
-    if (!model) throw new Error(`${PREFERRED_MODEL} 모델이 설치되지 않았습니다.`);
+    const apiKey = process.env.OPENAI_API_KEY;
+    if (!apiKey) throw new Error("OPENAI_API_KEY 환경 변수가 설정되지 않았습니다.");
+    const model = PREFERRED_MODEL;
     const suggestions = [];
     let invalid = false;
     for (const finding of relevant) {
@@ -61,15 +58,20 @@ export async function suggestEvidence(article, pdfs, findings, priorCases = []) 
       const prompt = `보도기사와 기준 PDF에서 '${finding.item}'의 근거가 될 구절을 각각 원문 그대로 짧게 복사하세요. 질문내용이라면 기사에서는 조사 주제를 나타내는 짧은 구절만, 질문지에서는 Q 질문의 물음표까지의 문장만 복사하고 보기 괄호는 제외하세요. 못 찾으면 빈 문자열로 두세요. 법적 충족 여부와 숫자 계산은 하지 마세요.\n` +
         JSON.stringify({ article: article.text.slice(0, 5000), reference, verified_prior_cases: priorCases.slice(0, 2) }) +
         `\nJSON 객체 {"article_quote":"", "pdf_quote":"", "note":""}로 답하세요.`;
-      const response = await fetch(`${BASE}/api/generate`, {
-        method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ model, prompt, stream: false, format, options: { temperature: 0, num_ctx: 8192, num_predict: 500 } }),
+      const response = await fetch(`${BASE}/chat/completions`, {
+        method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({ model, temperature: 0, max_tokens: 500,
+          messages: [{ role: "user", content: prompt }],
+          response_format: { type: "json_schema", json_schema: { name: "evidence", strict: true, schema } } }),
         signal: AbortSignal.timeout(45000),
       });
-      if (!response.ok) throw new Error(`Ollama HTTP ${response.status}`);
+      if (!response.ok) {
+        const detail = (await response.text().catch(() => "")).slice(0, 200);
+        throw new Error(`OpenAI HTTP ${response.status}${response.status === 401 ? " (API 키 확인)" : ""} ${detail}`.trim());
+      }
       const data = await response.json();
       let item;
-      try { item = JSON.parse(data.response || "{}"); }
+      try { item = JSON.parse(data.choices?.[0]?.message?.content || "{}"); }
       catch { invalid = true; continue; }
       const articleQuote = groundedQuote(article.text, item.article_quote);
       let pdfQuote = null;
