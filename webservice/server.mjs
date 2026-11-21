@@ -14,6 +14,7 @@ import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
 import { discoverArticles } from "./lib/discover.mjs";
 import { suggestEvidence } from "./lib/ai.mjs";
+import { requirePassword, passwordProblem } from "./lib/auth.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const dataDir = process.env.NESDC_DATA_DIR || join(root, "data");
@@ -41,6 +42,10 @@ for (const column of ["wrong_location", "corrected_location"]) {
 }
 
 const app = express();
+const authProblem = passwordProblem();
+if (authProblem) { console.error(authProblem); process.exit(1); }
+app.get("/healthz", (_req, res) => res.type("text/plain").send("ok"));
+if (process.env.APP_PASSWORD) app.use(requirePassword(process.env.APP_PASSWORD, process.env.APP_USER || "nesdc"));
 app.use(express.json({ limit: "65mb" }));
 app.use(express.static(join(root, "public")));
 app.use("/pdfjs", express.static(join(root, "..", "viewer", "vendor", "pdfjs")));
@@ -252,4 +257,5 @@ app.get("/api/accuracy", (_req, res) => {
 });
 
 const port = Number(process.env.PORT || 4000);
-app.listen(port, "127.0.0.1", () => console.log(`검토 웹서비스: http://127.0.0.1:${port}`));
+const host = process.env.HOST || "127.0.0.1";
+app.listen(port, host, () => console.log(`검토 웹서비스: http://${host}:${port}`));

@@ -1,0 +1,13 @@
+.git
+**/node_modules
+**/.env
+**/*.log
+**/__pycache__
+webservice/data
+webservice/test_data
+tmp
+out
+test
+examples
+docs
+*.png
