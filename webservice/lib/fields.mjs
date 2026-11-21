@@ -345,7 +345,14 @@ export function checkQuestions(text, questionnaire, publishedTables) {
   const matched = [];
   for (const title of titles) {
     const key = squeeze(title);
-    const q = questions.find(x => x.topic && (squeeze(x.topic) === key || squeeze(x.topic).includes(key) || key.includes(squeeze(x.topic))));
+    let q = questions.find(x => x.topic && (squeeze(x.topic) === key || squeeze(x.topic).includes(key) || key.includes(squeeze(x.topic))));
+    if (!q) {
+      // 결과표 "범여권 대선후보 적합도" ↔ 질문지 "[범여권 성향 대선후보 적합도]"처럼 단어가 하나 더 낀 경우:
+      // 결과표 제목의 단어가 모두 들어 있는 문항 중 가장 짧은 것(2026-11-21, 17368 Q4·Q5)
+      const words = String(title).split(/\s+/).map(squeeze).filter(Boolean);
+      const hits = questions.filter(x => x.topic && words.length >= 2 && words.every(w => squeeze(x.topic).includes(w)));
+      q = hits.sort((a, b) => squeeze(a.topic).length - squeeze(b.topic).length)[0] || null;
+    }
     matched.push({ title, question: q || null });
   }
   if (!matched.length) return { status: null, article: null, question: null,
