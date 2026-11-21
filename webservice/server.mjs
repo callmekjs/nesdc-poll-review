@@ -14,7 +14,7 @@ import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
 import { discoverArticles } from "./lib/discover.mjs";
 import { suggestEvidence } from "./lib/ai.mjs";
-import { requirePassword, passwordProblem } from "./lib/auth.mjs";
+import { createLogin, passwordProblem } from "./lib/auth.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const dataDir = process.env.NESDC_DATA_DIR || join(root, "data");
@@ -45,7 +45,16 @@ const app = express();
 const authProblem = passwordProblem();
 if (authProblem) { console.error(authProblem); process.exit(1); }
 app.get("/healthz", (_req, res) => res.type("text/plain").send("ok"));
-if (process.env.APP_PASSWORD) app.use(requirePassword(process.env.APP_PASSWORD, process.env.APP_USER || "nesdc"));
+// 배포 서비스(Railway 등)의 프록시 뒤에서 실제 접속 주소를 알기 위함(로그인 실패 횟수 제한에 사용).
+if (process.env.NODE_ENV === "production") app.set("trust proxy", 1);
+if (process.env.APP_PASSWORD) {
+  const login = createLogin({ password: process.env.APP_PASSWORD, user: process.env.APP_USER || "nesdc" });
+  app.get("/login", login.showLogin);
+  app.post("/login", express.urlencoded({ extended: false, limit: "4kb" }), login.submitLogin);
+  app.post("/logout", login.logout);
+  app.use(login.guard);
+  app.get("/api/session", (_req, res) => res.json({ login: true }));
+}
 app.use(express.json({ limit: "65mb" }));
 app.use(express.static(join(root, "public")));
 app.use("/pdfjs", express.static(join(root, "..", "viewer", "vendor", "pdfjs")));

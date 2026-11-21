@@ -14,7 +14,7 @@ body:not(.admin) .admin-only{display:none!important}
 #findingDetail{margin:8px 2px 0;padding:8px 10px;background:#f6f8fa;border-radius:6px;color:#33404f;font-size:13px;min-height:20px}
 #inputPanel.collapsed .inputs,#inputPanel.collapsed #runBar{display:none}#inputPanel:not(.collapsed) #reopenBar{display:none}
 #urlFind.error{color:#a12525}#urlFind{display:block;margin-top:3px;overflow-wrap:anywhere}#urlPick:not([hidden]){display:flex;gap:6px;align-items:center;margin-top:4px}#urlPick,#urlPick select{max-width:100%;min-width:0}.field{min-width:0}#urlPick select{width:100%;text-overflow:ellipsis}#reopenBar{display:flex;gap:10px;align-items:center;font-size:13px}
-.adminbar{text-align:right;margin:6px 0 0}.adminbar button{font-size:12px;border:0;background:none;color:#7a8794;text-decoration:underline;padding:2px}
+.adminbar{text-align:right;margin:6px 0 0}#logoutForm{display:inline;margin-right:12px}#logoutForm[hidden]{display:none}.adminbar button{font-size:12px;border:0;background:none;color:#7a8794;text-decoration:underline;padding:2px}
 @media(max-width:850px){.scroll,#originalFrame{height:82vh;min-height:480px}}
 </style>
 </head>
@@ -51,7 +51,22 @@ body:not(.admin) .admin-only{display:none!important}
 </section>
 <section class="panel admin-only" id="accuracyPanel"><h2>정확도 <small class="muted">목표 90% 이상 · 담당자가 "검토 완료"한 사례만 계산</small></h2><div id="accuracyOverall" class="summary"></div><div style="max-height:320px;overflow:auto"><table><thead><tr><th>사례</th><th>판정 수</th><th>오답</th><th>정확도</th><th>거짓 빨강</th><th>틀린 초록</th><th>놓친 회색</th><th>표시 못함</th><th>상태</th></tr></thead><tbody id="accuracyRows"></tbody></table></div><p class="muted" style="font-size:12px;margin:8px 0 0">사용법: 결과를 하나씩 확인하고 틀린 판정만 "담당자 수정"으로 고친 뒤 "이 사례 검토 완료"를 누르세요. 고치지 않은 판정은 맞은 것으로 계산합니다. 기사에 PDF와 대조해야 할 수치·항목이 있는데 도구가 네모조차 치지 못했다면 그 개수를 "표시하지 못한" 칸에 적으세요(오답으로 셉니다). 판정은 같아도 엉뚱한 칸과 비교했다면 오류 유형(예: 위치 오류)을 적어 저장하면 오답으로 셉니다.</p></section>
 <section class="panel admin-only"><h2>검토 History</h2><div id="historyList" class="muted">불러오는 중…</div></section>
-<div class="adminbar"><button id="adminToggle">관리자 보기 (검토 결과·정확도·History)</button></div>
+<div class="adminbar"><form id="logoutForm" method="post" action="/logout" hidden><button type="submit">로그아웃</button></form><button id="adminToggle">관리자 보기 (검토 결과·정확도·History)</button></div>
+<script>
+// 웹 배포 로그인(2026-11-21): 로그인을 쓰는 서버면 로그아웃 버튼을 보이고, 로그인이 만료되면(401) 로그인 화면으로 보낸다.
+(() => {
+  const plainFetch = window.fetch.bind(window);
+  window.fetch = async (...args) => {
+    const response = await plainFetch(...args);
+    if (response.status === 401 && response.headers.get('content-type')?.includes('json')) {
+      const body = await response.clone().json().catch(() => ({}));
+      if (body.login) location.href = body.login + '?next=' + encodeURIComponent(location.pathname + location.search);
+    }
+    return response;
+  };
+  plainFetch('/api/session').then(r => { if (r.ok) document.getElementById('logoutForm').hidden = false; }).catch(() => {});
+})();
+</script>
 <script src="/pdfjs/pdf.min.js"></script>
 <script>
 const pdfjs = window.pdfjsLib; if(pdfjs) pdfjs.GlobalWorkerOptions.workerSrc='/pdfjs/pdf.worker.min.js';
