@@ -40,7 +40,7 @@ globalThis.fetch = async (url, init) => {
 try {
   const ai = await suggestEvidence(article, pdfs, findings);
   assert.equal(ai.state, "used");
-  assert.equal(ai.model, "gpt-4.1-mini");
+  assert.equal(ai.model, "gpt-5-mini");
   assert.equal(ai.suggestions.length, 1);
   assert.equal(ai.suggestions[0].pdf_quote, null);
   const updated = applyAiSuggestions(findings, ai, article, pdfs);

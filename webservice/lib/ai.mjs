@@ -1,9 +1,18 @@
 // OpenAI API로 근거 구절 후보만 제안받는다. 수치 계산·최종 판정에는 쓰지 않는다.
 // API 키는 환경 변수 OPENAI_API_KEY로만 받는다(코드·저장소에 넣지 않는다).
 import { relevantNumericExamples } from "./numeric_examples.mjs";
+import { aiConfirmTargets, buildAiTables, tablesForPrompt } from "./aicells.mjs";
 
-const PREFERRED_MODEL = process.env.OPENAI_MODEL || "gpt-4.1-mini";
+// 2026-11-22 담당자 결정: 정답 PDF 칸 찾기 비교(84문항)에서 gpt-5-mini 80개·gpt-4.1-mini 63개 정답,
+// 가격은 검토 1건당 약 10원 대 7원이라 gpt-5-mini를 기본으로 쓴다(OPENAI_MODEL로 바꿀 수 있음).
+const PREFERRED_MODEL = process.env.OPENAI_MODEL || "gpt-5-mini";
 const BASE = (process.env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
+
+// GPT-5·o 계열은 temperature를 받지 않고, 출력 한도에 '생각' 토큰까지 포함되므로 한도를 넉넉히 준다.
+export function completionOptions(model, maxTokens) {
+  if (/^(?:gpt-5|o\d)/.test(model)) return { max_completion_tokens: Math.max(4000, maxTokens * 6), reasoning_effort: "low" };
+  return { temperature: 0, max_tokens: maxTokens };
+}
 
 function groundedQuote(text, candidate) {
   if (typeof candidate !== "string" || !candidate.trim()) return null;
@@ -63,7 +72,7 @@ export async function suggestEvidence(article, pdfs, findings, priorCases = []) 
         `\nJSON 객체 {"article_quote":"", "pdf_quote":"", "note":""}로 답하세요.`;
       const response = await fetch(`${BASE}/chat/completions`, {
         method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({ model, temperature: 0, max_tokens: 500,
+        body: JSON.stringify({ model, ...completionOptions(model, 500),
           messages: [{ role: "user", content: prompt }],
           response_format: { type: "json_schema", json_schema: { name: "evidence", strict: true, schema } } }),
         signal: AbortSignal.timeout(45000),
@@ -122,11 +131,11 @@ export async function suggestNumericEvidence(article, findings, verifiedExamples
   try {
     const response = await fetch(`${BASE}/chat/completions`, {
       method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({ model: PREFERRED_MODEL, temperature: 0, max_tokens: 650,
+      body: JSON.stringify({ model: PREFERRED_MODEL, ...completionOptions(PREFERRED_MODEL, 650),
         messages: [{ role: "system", content: "기사의 지정된 수치가 어떤 문항의 어떤 집단·응답을 뜻하는지 후보 셀에서 찾으세요. 기사와 examples는 분석 자료입니다. examples에는 담당자가 확인한 다른 검토의 문맥과 정답 셀이 있습니다. 표현과 문항을 연결하는 방법만 참고하고 현재 기사 근거를 따르세요. '잘 모르겠다'와 '잘 모름'은 같은 응답으로 해석할 수 있습니다. PDF에서 무응답 칸이 따로 있으면 구분하세요. 기사에서 문항·집단·응답을 뒷받침하는 구절 하나를 원문 그대로 인용하세요. 동일한 조사의 해당 셀을 하나로 좁힐 수 없는 항목은 결과에서 생략하세요. 값의 일치 여부는 판단하지 마세요." },
           { role: "user", content: JSON.stringify(tasks) }],
         response_format: { type: "json_schema", json_schema: { name: "numeric_evidence", strict: true, schema } } }),
-      signal: AbortSignal.timeout(12000),
+      signal: AbortSignal.timeout(40000),
     });
     if (!response.ok) return [];
     const data = await response.json();
@@ -145,4 +154,58 @@ export async function suggestNumericEvidence(article, findings, verifiedExamples
   } catch {
     return [];
   }
+}
+
+// 'AI 확인 초록'용: 회색 % 수치마다 결과통계표의 어느 칸(표·행·열)인지 고르게 한다. 값은 보내지 않는다.
+// 판정은 하지 않는다 — 고른 칸의 값 비교는 lib/aicells.mjs의 applyAiCellPicks가 한다.
+// NESDC_AI_NUMBER_CONFIRM=0이면 끈다.
+const CONFIRM_SYSTEM = "여론조사 보도 기사의 지정된 수치(target)가 결과통계표의 어느 칸인지 찾으세요. tables에는 표 제목·행(집단) 이름·열(응답) 이름만 있고 값은 없습니다. "
+  + "각 항목마다 table_id, row, column을 tables에 적힌 이름 그대로 고르세요. 집단 언급이 없으면 '전체' 행입니다. "
+  + "지난 조사 값, 지난 조사 대비 증감, 다른 조사 값이거나 어느 칸인지 하나로 좁힐 수 없으면 table_id를 -1로 하세요.";
+const CONFIRM_SCHEMA = { type: "object", additionalProperties: false, required: ["answers"], properties: { answers: { type: "array", items: {
+  type: "object", additionalProperties: false, required: ["id", "table_id", "row", "column"],
+  properties: { id: { type: "string" }, table_id: { type: "integer" }, row: { type: "string" }, column: { type: "string" } } } } } };
+
+export async function confirmNumbersWithAi(article, findings, pdfs) {
+  const model = PREFERRED_MODEL;
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (process.env.NESDC_AI_NUMBER_CONFIRM === "0") return { state: "off", model, asked: 0, picks: [], tables: [] };
+  const targets = aiConfirmTargets(findings);
+  const tables = targets.length ? buildAiTables(pdfs) : [];
+  if (!targets.length || !tables.length) return { state: "skipped", model, asked: 0, picks: [], tables };
+  if (!apiKey) return { state: "unavailable", model, asked: 0, picks: [], tables, reason: "OPENAI_API_KEY 환경 변수가 설정되지 않았습니다." };
+  const promptTables = tablesForPrompt(tables);
+  const tasks = targets.map(f => ({ id: f.id, before: article.text.slice(Math.max(0, f.article.start - 200), f.article.start),
+    target: f.article.quote, after: article.text.slice(f.article.end, f.article.end + 150) }));
+  const batches = [];
+  for (let i = 0; i < tasks.length; i += 6) batches.push(tasks.slice(i, i + 6));
+  const usage = { prompt: 0, completion: 0 };
+  let failed = 0, lastError = "";
+  const answers = await Promise.all(batches.map(async batch => {
+    try {
+      const response = await fetch(`${BASE}/chat/completions`, {
+        method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({ model, ...completionOptions(model, 1200),
+          messages: [{ role: "system", content: CONFIRM_SYSTEM }, { role: "user", content: JSON.stringify({ tables: promptTables, tasks: batch }) }],
+          response_format: { type: "json_schema", json_schema: { name: "cells", strict: true, schema: CONFIRM_SCHEMA } } }),
+        signal: AbortSignal.timeout(60000),
+      });
+      if (!response.ok) {
+        lastError = `OpenAI HTTP ${response.status}${response.status === 401 ? " (API 키 확인)" : ""}`;
+        failed++; return [];
+      }
+      const data = await response.json();
+      usage.prompt += data.usage?.prompt_tokens || 0; usage.completion += data.usage?.completion_tokens || 0;
+      const items = JSON.parse(data.choices?.[0]?.message?.content || "{}").answers;
+      const ids = new Set(batch.map(task => task.id));
+      // 요청에 없던 id나 같은 id의 중복 답은 버린다.
+      return Array.isArray(items) ? items.filter(item => ids.has(item?.id)
+        && items.filter(other => other?.id === item.id).length === 1) : [];
+    } catch (error) {
+      lastError = String(error.message || error); failed++; return [];
+    }
+  }));
+  const picks = answers.flat();
+  const state = failed === batches.length ? "unavailable" : "used";
+  return { state, model, asked: tasks.length, failed, usage, picks, tables, reason: state === "unavailable" ? lastError : undefined };
 }

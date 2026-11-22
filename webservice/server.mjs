@@ -12,7 +12,8 @@ import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
 import { NOISE_SELECTORS, readArticleInPage } from "./lib/articletext.mjs";
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
-import { suggestEvidence, suggestNumericEvidence } from "./lib/ai.mjs";
+import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi } from "./lib/ai.mjs";
+import { applyAiCellPicks } from "./lib/aicells.mjs";
 import { verifiedNumericLocation } from "./lib/numeric_examples.mjs";
 import { createLogin, passwordProblem } from "./lib/auth.mjs";
 
@@ -248,9 +249,14 @@ app.post("/api/reviews", async (req, res) => {
     const priorCases = verifiedPriorCases(article.text);
     const ai = await timed("ai", async () => {
       const numericExamples = process.env.NESDC_AI_NUMBER_EVIDENCE === "1" && process.env.OPENAI_API_KEY ? verifiedNumericExamples() : [];
-      const [suggestion, numeric] = await Promise.all([
+      const [suggestion, numeric, confirm] = await Promise.all([
         suggestEvidence(article, pdfs, findings, priorCases), suggestNumericEvidence(article, findings, numericExamples),
+        confirmNumbersWithAi(article, findings, pdfs),
       ]);
+      // AI가 고른 칸의 값이 기사 숫자와 같을 때만 초록(AI 확인)으로 바꾼다.
+      const checked = applyAiCellPicks(findings, confirm.picks, confirm.tables);
+      suggestion.numberCheck = { state: confirm.state, model: confirm.model, asked: confirm.asked, failed: confirm.failed || 0,
+        usage: confirm.usage, reason: confirm.reason, ...checked };
       if (numeric.length) {
         suggestion.suggestions.push(...numeric);
         suggestion.state = "used";

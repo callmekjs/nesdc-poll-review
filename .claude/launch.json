@@ -16,6 +16,15 @@
         "webservice/server.mjs"
       ],
       "port": 4000
+    },
+    {
+      "name": "webservice-ai",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=webservice/.env",
+        "webservice/server.mjs"
+      ],
+      "port": 4000
     }
   ]
 }
