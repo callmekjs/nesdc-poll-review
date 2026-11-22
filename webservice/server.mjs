@@ -12,7 +12,6 @@ import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
 import { NOISE_SELECTORS, readArticleInPage } from "./lib/articletext.mjs";
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
-import { discoverArticles } from "./lib/discover.mjs";
 import { suggestEvidence } from "./lib/ai.mjs";
 import { createLogin, passwordProblem } from "./lib/auth.mjs";
 
@@ -67,11 +66,21 @@ function uploaded(input, label) {
   return { name: input.name.slice(0, 150), raw, sha256: createHash("sha256").update(raw).digest("hex") };
 }
 
-// 같은 PDF(sha256)는 다시 추출하지 않는다 — 기사 자동 찾기 때 추출한 결과를 검토 시작 때 그대로 쓴다(2026-11-21).
+// 같은 PDF로 다시 검토할 때는 추출 결과를 재사용한다. 메모리에 30개, 디스크(dataDir/extract-cache)에도 남겨
+// 서버를 다시 시작하거나 새로 배포한 뒤에도 쓴다. 추출 코드가 바뀌면 파일 이름의 버전이 달라져 새로 추출한다.
 const extractCache = new Map();
+const extractCacheDir = join(dataDir, "extract-cache");
+await mkdir(extractCacheDir, { recursive: true });
+const extractorVersion = createHash("sha256").update(await readFile(join(root, "extract_pdf.py"))).digest("hex").slice(0, 12);
 async function pdfExtract(file) {
   if (extractCache.has(file.sha256)) return structuredClone(extractCache.get(file.sha256));
-  const result = await pdfExtractRaw(file);
+  const cacheFile = join(extractCacheDir, `${file.sha256}-${extractorVersion}.json`);
+  let result = null;
+  try { result = JSON.parse(await readFile(cacheFile, "utf8")); } catch { result = null; }
+  if (!result) {
+    result = await pdfExtractRaw(file);
+    await writeFile(cacheFile, JSON.stringify(result)).catch(error => console.error("[extract-cache]", error.message));
+  }
   extractCache.set(file.sha256, result);
   if (extractCache.size > 30) extractCache.delete(extractCache.keys().next().value);
   return structuredClone(result);
@@ -98,7 +107,9 @@ function pdfExtractRaw(file) {
 }
 
 function safeUrl(value) {
-  const url = new URL(value);
+  let url;
+  try { url = new URL(value); }
+  catch { throw new Error("http:// 또는 https://로 시작하는 기사 URL을 입력하세요."); }
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("http(s) 기사 URL만 사용할 수 있습니다.");
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
@@ -108,23 +119,58 @@ function safeUrl(value) {
 
 const ARTICLE_SELECTORS = ["#article-view-content-div", "#articleBody", "#article-body", "#articleBodyContents", ".article_body", ".article-veiw-body"];
 
-async function captureUrl(url) {
-  const browser = await launchBrowser();
+// 브라우저는 한 번 켜서 계속 쓴다(검토마다 켜면 1~8초가 더 걸린다). 검토마다 새 창(context)을 열고 닫는다.
+let sharedBrowser = null;
+async function getBrowser() {
+  if (!sharedBrowser) {
+    sharedBrowser = launchBrowser().then(browser => {
+      browser.on("disconnected", () => { sharedBrowser = null; });
+      return browser;
+    }, error => { sharedBrowser = null; throw error; });
+  }
+  return sharedBrowser;
+}
+
+// 저장한 기사 HTML도 URL 수집과 같은 방식으로 본문만 읽는다(관련기사·광고·로딩 안내 제거).
+// 스크립트는 실행하지 않고 외부 요청(이미지 등)도 모두 막는다. 브라우저를 못 쓰면 글자만 뽑는다.
+async function readSavedHtml(html) {
+  let context = null;
   try {
-    const page = await browser.newPage();
-    await guardedGoto(page, safeUrl(url), { waitUntil: "domcontentloaded", timeout: 30000 });
+    context = await (await getBrowser()).newContext({ javaScriptEnabled: false });
+    const page = await context.newPage();
+    await page.route("**/*", route => route.abort());
+    await page.setContent(html, { waitUntil: "domcontentloaded", timeout: 15000 });
+    const text = (await page.evaluate(readArticleInPage, { selectors: ARTICLE_SELECTORS, noise: NOISE_SELECTORS })).trim();
+    if (text) return text;
+  } catch (error) { console.error("[saved-html]", error.message); }
+  finally { await context?.close().catch(() => {}); }
+  return htmlToText(html);
+}
+
+async function captureUrl(url) {
+  const context = await (await getBrowser()).newContext();
+  try {
+    const page = await context.newPage();
+    const response = await guardedGoto(page, url, { waitUntil: "domcontentloaded", timeout: 30000 });
+    if (response && [403, 429].includes(response.status())) {
+      throw new Error(`기사 사이트에서 접근을 제한했습니다 (HTTP ${response.status()}). 브라우저에서 열 수 있다면 저장한 기사 PDF 또는 HTML로 검토하세요.`);
+    }
+    if (!response?.ok()) {
+      throw new Error(`기사 페이지를 불러오지 못했습니다${response ? ` (HTTP ${response.status()})` : ""}. 기사 URL을 확인하세요.`);
+    }
     // 한국 언론사 CMS에서 흔히 쓰는 본문 id를 먼저 찾고(천지일보 등 다수 지역지가 쓰는
     // "article-view-content-div" 포함), 그래도 없으면 <article>이 여러 개 있을 수 있어
     // (예: 상단 날짜 위젯도 <article>인 경우) 그중 텍스트가 가장 긴 것을 고른다
     // (2026-11-20: 천지일보 실제 기사에서 첫 번째 <article>이 날짜 위젯뿐이라 본문을
     // 못 찾던 문제를 고침). 본문 안의 관련기사·저작권·광고는 지운다(lib/articletext.mjs).
-    const text = await page.evaluate(readArticleInPage, { selectors: ARTICLE_SELECTORS, noise: NOISE_SELECTORS });
+    const text = (await page.evaluate(readArticleInPage, { selectors: ARTICLE_SELECTORS, noise: NOISE_SELECTORS })).trim();
+    if (!text) throw new Error("기사 본문을 읽지 못했습니다. 저장한 기사 PDF 또는 HTML로 검토하세요.");
     return {
       text, ...(await page.evaluate(() => ({ title: document.title || "",
         outlet: document.querySelector('meta[property="og:site_name"]')?.content || "",
         published_at: document.querySelector('meta[property="article:published_time"]')?.content || "" }))),
     };
-  } finally { await browser.close(); }
+  } finally { await context.close().catch(() => {}); }
 }
 
 function htmlToText(html) {
@@ -156,37 +202,51 @@ app.post("/api/reviews", async (req, res) => {
     const { kind = "initial", url, files = {}, wirelessPercentage } = req.body || {};
     if (!["initial", "citation"].includes(kind)) throw new Error("검토 모드를 확인하세요.");
     const id = randomUUID();
+    const articleUrl = url ? safeUrl(url) : null;
     const uploads = {};
-    for (const role of ["registration", "questionnaire", "statistics", "articlePdf", "articleHtml"]) uploads[role] = uploaded(files[role], role);
+    const roles = articleUrl ? ["registration", "questionnaire", "statistics"] : ["registration", "questionnaire", "statistics", "articlePdf", "articleHtml"];
+    for (const role of roles) uploads[role] = uploaded(files[role], role);
     if (!uploads.registration || !uploads.questionnaire || !uploads.statistics) throw new Error("등록현황·질문지·결과통계표 PDF 3개를 올려주세요.");
+    if (!articleUrl && !uploads.articlePdf && !uploads.articleHtml) throw new Error("기사 URL을 입력하거나 기사 PDF 또는 HTML을 올려주세요.");
     for (const role of ["registration", "questionnaire", "statistics", "articlePdf"]) {
       if (uploads[role] && !uploads[role].raw.subarray(0, 5).equals(Buffer.from("%PDF-"))) throw new Error(`${role}: PDF 파일이 아닙니다.`);
     }
-    const pdfs = {};
-    for (const role of ["registration", "questionnaire", "statistics"]) {
-      pdfs[role] = { ...(await pdfExtract(uploads[role])), name: uploads[role].name, sha256: uploads[role].sha256 };
-    }
-    let article;
-    if (uploads.articlePdf) {
-      const extracted = await pdfExtract(uploads.articlePdf);
-      article = { text: extracted.pages.map(p => p.text).join("\n"), title: uploads.articlePdf.name, source: "pdf", pages: extracted.pages };
-    } else if (uploads.articleHtml) {
-      article = { text: htmlToText(uploads.articleHtml.raw.toString("utf8")), title: uploads.articleHtml.name, source: "html" };
-    } else if (url) {
-      article = { ...(await captureUrl(url)), url: safeUrl(url), source: "url-copy" };
-    } else throw new Error("기사 URL 또는 기사 PDF/HTML을 입력하세요.");
+    // 단계별 시간(ms): 기사 수집과 PDF 추출은 동시에 진행한다(2026-11-22 속도 개선).
+    const started = performance.now();
+    const timings = {};
+    const timed = async (name, work) => { const t = performance.now(); try { return await work(); } finally { timings[name] = Math.round(performance.now() - t); } };
+    const readArticle = async () => {
+      if (articleUrl) return { ...(await captureUrl(articleUrl)), url: articleUrl, source: "url-copy" };
+      if (uploads.articlePdf) {
+        const extracted = await pdfExtract(uploads.articlePdf);
+        return { text: extracted.pages.map(p => p.text).join("\n"), title: uploads.articlePdf.name, source: "pdf", pages: extracted.pages };
+      }
+      return { text: await readSavedHtml(uploads.articleHtml.raw.toString("utf8")), title: uploads.articleHtml.name, source: "html" };
+    };
+    const roles3 = ["registration", "questionnaire", "statistics"];
+    const [article, extracted] = await Promise.all([
+      timed("article", readArticle),
+      timed("pdf", () => Promise.all(roles3.map(role => pdfExtract(uploads[role])))),
+    ]);
+    const pdfs = Object.fromEntries(roles3.map((role, k) => [role, { ...extracted[k], name: uploads[role].name, sha256: uploads[role].sha256 }]));
     article.captured_at = new Date().toISOString();
-    const findings = reviewSources({ article, pdfs, kind,
-      wirelessPercentage: wirelessPercentage === null || wirelessPercentage === undefined || wirelessPercentage === "" ? undefined : Number(wirelessPercentage) });
+    const findings = await timed("compare", () => reviewSources({ article, pdfs, kind,
+      wirelessPercentage: wirelessPercentage === null || wirelessPercentage === undefined || wirelessPercentage === "" ? undefined : Number(wirelessPercentage) }));
     const priorCases = verifiedPriorCases(article.text);
-    const ai = await suggestEvidence(article, pdfs, findings, priorCases);
-    applyAiSuggestions(findings, ai, article, pdfs);
-    const result = { id, kind, article, pdfs, findings, ai, priorCases, created_at: article.captured_at,
+    const ai = await timed("ai", async () => {
+      const suggestion = await suggestEvidence(article, pdfs, findings, priorCases);
+      applyAiSuggestions(findings, suggestion, article, pdfs);
+      return suggestion;
+    });
+    const result = { id, kind, article, pdfs, findings, ai, priorCases, created_at: article.captured_at, timings,
       registration_number: pdfs.registration.pages.map(p => p.text).join(" ").match(/등록\s*(?:글)?번호\s*[:：]?\s*(\d{4,6})/)?.[1] || null,
       files: Object.fromEntries(Object.entries(uploads).filter(([, file]) => file).map(([role, file]) => [role, { name: file.name, sha256: file.sha256 }])) };
+    const tSave = performance.now();
     const reviewDir = join(dataDir, id);
     await mkdir(reviewDir);
-    for (const [role, file] of Object.entries(uploads)) if (file) await writeFile(join(reviewDir, role), file.raw);
+    await Promise.all(Object.entries(uploads).filter(([, file]) => file).map(([role, file]) => writeFile(join(reviewDir, role), file.raw)));
+    timings.save = Math.round(performance.now() - tSave);
+    timings.total = Math.round(performance.now() - started);
     db.prepare("INSERT INTO reviews (id, created_at, registration_number, article_url, article_sha256, kind, model, rule_version, result_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(id, result.created_at, result.registration_number, article.url || null,
         createHash("sha256").update(article.text).digest("hex"), kind, ai.model, "review-1", JSON.stringify(result));
@@ -234,23 +294,6 @@ app.post("/api/reviews/:id/feedback", (req, res) => {
   res.json(item);
 });
 
-// 등록현황(필수)·질문지·결과통계표로 최초/인용 공표 기사를 찾아 후보를 돌려준다(2026-11-21).
-app.post("/api/discover", async (req, res) => {
-  try {
-    const { kind = "initial", files = {} } = req.body || {};
-    const registration = uploaded(files.registration, "registration");
-    if (!registration) throw new Error("등록현황 PDF를 먼저 올려주세요.");
-    const pdfs = {};
-    for (const role of ["registration", "questionnaire", "statistics"]) {
-      const file = role === "registration" ? registration : uploaded(files[role], role);
-      if (!file) continue;
-      if (!file.raw.subarray(0, 5).equals(Buffer.from("%PDF-"))) throw new Error(`${role}: PDF 파일이 아닙니다.`);
-      pdfs[role] = await pdfExtract(file);
-    }
-    res.json(await discoverArticles({ pdfs, kind: kind === "citation" ? "citation" : "initial" }));
-  } catch (error) { res.status(400).json({ error: error.message }); }
-});
-
 app.post("/api/reviews/:id/complete", (req, res) => {
   if (!db.prepare("SELECT 1 FROM reviews WHERE id=?").get(req.params.id)) return res.sendStatus(404);
   const completedAt = req.body?.completed === false ? null : new Date().toISOString();
@@ -268,3 +311,5 @@ app.get("/api/accuracy", (_req, res) => {
 const port = Number(process.env.PORT || 4000);
 const host = process.env.HOST || "127.0.0.1";
 app.listen(port, host, () => console.log(`검토 웹서비스: http://${host}:${port}`));
+// 첫 검토가 브라우저 켜는 시간(수 초)을 기다리지 않도록 미리 켜 둔다. 실패해도 검토 때 다시 시도한다.
+getBrowser().catch(error => console.error("[browser]", error.message));

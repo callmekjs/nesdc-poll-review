@@ -1,8 +1,10 @@
 """Extract auditable text and table cells from an uploaded PDF (JSON on stdin/stdout)."""
 import base64
+import concurrent.futures
 import contextlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -91,12 +93,18 @@ def extract_percentage_grid(table, grid, words, title, page_number, table_index)
     return values
 
 
-def extract(raw):
+# 앞 페이지에서 이어받을 표 제목 자리표시(여러 프로세스로 나눠 추출할 때 합치면서 채운다).
+INHERIT = "<<앞 쪽 표 제목>>"
+
+
+def extract_range(raw, start, end, current_title=""):
+    """start~end-1 쪽을 추출한다. 반환: (pages, values, 마지막 표 제목)."""
     doc = fitz.open(stream=raw, filetype="pdf")
     pages, values = [], []
-    current_title = ""  # 표가 다음 페이지로 이어질 때 제목 줄이 반복 인쇄되지 않는 경우가
+    # current_title: 표가 다음 페이지로 이어질 때 제목 줄이 반복 인쇄되지 않는 경우가
     # 많아, 새 제목을 찾을 때까지 직전 표의 제목을 그대로 이어서 쓴다(2026-11-20).
-    for index, page in enumerate(doc):
+    for index in range(start, end):
+        page = doc[index]
         text = page.get_text("text", sort=True)
         words = [{"text": w[4], "rect": [round(v, 2) for v in w[:4]]} for w in page.get_text("words", sort=True)]
         method = "text"
@@ -175,6 +183,38 @@ def extract(raw):
             except Exception as exc:
                 print(f"[extract_pdf] page {index + 1} table {table_index} skipped: {exc}", file=sys.stderr)
                 continue
+    return pages, values, current_title
+
+
+def _range_job(args):
+    return extract_range(*args)
+
+
+def extract(raw, workers=None):
+    """쪽이 많은 결과통계표는 표 인식(find_tables)이 쪽마다 오래 걸려, 쪽 묶음을 여러 프로세스로 나눠 추출한다.
+    결과는 한 프로세스로 차례로 추출한 것과 같다(이어받는 표 제목은 합치면서 앞 묶음의 마지막 제목으로 채운다)."""
+    with fitz.open(stream=raw, filetype="pdf") as doc:
+        count = doc.page_count
+    if workers is None:
+        workers = int(os.environ.get("EXTRACT_WORKERS") or min(4, os.cpu_count() or 1))
+    workers = max(1, min(workers, count // 6))  # 6쪽 미만 묶음은 프로세스 시작 비용이 더 크다
+    if workers == 1:
+        pages, values, _ = extract_range(raw, 0, count)
+        return {"pages": pages, "table_values": values, "page_count": len(pages)}
+    bounds = [round(count * k / workers) for k in range(workers + 1)]
+    jobs = [(raw, bounds[k], bounds[k + 1], "" if k == 0 else INHERIT) for k in range(workers)]
+    with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
+        parts = list(pool.map(_range_job, jobs))
+    pages, values, carried = [], [], ""
+    for part_pages, part_values, last_title in parts:
+        pages.extend(part_pages)
+        for value in part_values:
+            if value["table_title"] == INHERIT:
+                value["table_title"] = carried
+                value["context"] = f"{carried} / {value['row_label']} / {value['column_label']}"
+            values.append(value)
+        if last_title != INHERIT:
+            carried = last_title
     return {"pages": pages, "table_values": values, "page_count": len(pages)}
 
 

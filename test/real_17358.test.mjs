@@ -50,4 +50,20 @@ const mutated = reviewSources({ article: { text: "서울에서 국민의힘 41.5
   .find(item => item.article?.quote === "41.5%");
 assert.equal(mutated.status, "수치 불일치");
 assert.match(mutated.detail, /서울/);
+// 2026-11-22 QA: "30대 남성"·"20대 여성"처럼 결과표에 없는 교차 집단은 한쪽 행('남성'·'여성')과 같거나 달라도 판정하지 않는다.
+for (const [text, quote] of [["30대 남성에서는 국민의힘 지지가 44.6%였다.", "44.6%"], ["20대 여성의 국민의힘 지지는 20.0%였다.", "20.0%"], ["남성 30대의 국민의힘 지지율은 44.6%였다.", "44.6%"]]) {
+  const found = reviewSources({ article: { text }, pdfs, kind: "initial" }).find(item => item.article?.quote === quote);
+  assert.equal(found.status, "추가 확인 필요", text);
+  assert.match(found.detail, /교차 집단/);
+}
+for (const [text, quote] of [["30대에서는 국민의힘 40.9%였다.", "40.9%"], ["남성은 국민의힘 44.6%, 여성은 국민의힘 38.5%", "38.5%"]]) {
+  assert.equal(reviewSources({ article: { text }, pdfs, kind: "initial" }).find(item => item.article?.quote === quote).status, "충족·일치", text);
+}
+
+// 결과통계표를 여러 프로세스로 나눠 추출해도(속도 개선) 한 프로세스로 추출한 것과 결과가 같다.
+const single = spawnSync(process.env.PYTHON || "python", [join(import.meta.dirname, "..", "webservice", "extract_pdf.py")], {
+  input: JSON.stringify({ base64: readFileSync(join(directory, "17358_3.pdf")).toString("base64") }), encoding: "utf8", maxBuffer: 50 * 1024 * 1024,
+  env: { ...process.env, EXTRACT_WORKERS: "1" },
+});
+assert.deepEqual(JSON.parse(single.stdout), pdfs.statistics, "병렬 추출 결과가 한 프로세스 추출과 같아야 함");
 console.log("17358 original PDF regression passed");

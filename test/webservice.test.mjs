@@ -31,8 +31,8 @@ process.env.OPENAI_API_KEY = "test-key";
 globalThis.fetch = async (url, init) => {
   assert.ok(String(url).endsWith("/chat/completions"));
   assert.equal(init.headers.authorization, "Bearer test-key");
-  generateCount++;
-  return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify(generateCount === 1
+  const n = ++generateCount; // 요청 순서(동시에 보내도 응답을 읽는 시점과 무관하게)
+  return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify(n === 1
     ? { article_quote: "정당 지지도", pdf_quote: "없는 PDF 문구", note: "candidate" }
     : { article_quote: "없는 날짜", pdf_quote: "없는 PDF 문구", note: "fabricated" }) } }] }) };
 };

@@ -50,7 +50,8 @@ export async function suggestEvidence(article, pdfs, findings, priorCases = []) 
     const model = PREFERRED_MODEL;
     const suggestions = [];
     let invalid = false;
-    for (const finding of relevant) {
+    // 항목별 요청은 서로 독립이라 동시에 보낸다(검토 응답 속도, 2026-11-22). 결과는 항목 순서대로 처리한다.
+    const answers = await Promise.all(relevant.map(async finding => {
       const referenceRole = finding.id === "check-questions" ? "questionnaire" : "registration";
       const reference = finding.id === "check-questions"
         ? questionSection(article.text, pdfs.questionnaire)
@@ -69,7 +70,9 @@ export async function suggestEvidence(article, pdfs, findings, priorCases = []) 
         const detail = (await response.text().catch(() => "")).slice(0, 200);
         throw new Error(`OpenAI HTTP ${response.status}${response.status === 401 ? " (API 키 확인)" : ""} ${detail}`.trim());
       }
-      const data = await response.json();
+      return { finding, referenceRole, reference, data: await response.json() };
+    }));
+    for (const { finding, referenceRole, reference, data } of answers) {
       let item;
       try { item = JSON.parse(data.choices?.[0]?.message?.content || "{}"); }
       catch { invalid = true; continue; }

@@ -13,7 +13,7 @@ body:not(.admin) .admin-only{display:none!important}
 #articleScroll,#pdfScroll{position:relative}
 #findingDetail{margin:8px 2px 0;padding:8px 10px;background:#f6f8fa;border-radius:6px;color:#33404f;font-size:13px;min-height:20px}
 #inputPanel.collapsed .inputs,#inputPanel.collapsed #runBar{display:none}#inputPanel:not(.collapsed) #reopenBar{display:none}
-#urlFind.error{color:#a12525}#urlFind{display:block;margin-top:3px;overflow-wrap:anywhere}#urlPick:not([hidden]){display:flex;gap:6px;align-items:center;margin-top:4px}#urlPick,#urlPick select{max-width:100%;min-width:0}.field{min-width:0}#urlPick select{width:100%;text-overflow:ellipsis}#reopenBar{display:flex;gap:10px;align-items:center;font-size:13px}
+.field{min-width:0}#reopenBar{display:flex;gap:10px;align-items:center;font-size:13px}
 .adminbar{text-align:right;margin:6px 0 0}#logoutForm{display:inline;margin-right:12px}#logoutForm[hidden]{display:none}.adminbar button{font-size:12px;border:0;background:none;color:#7a8794;text-decoration:underline;padding:2px}
 @media(max-width:850px){.scroll,#originalFrame{height:82vh;min-height:480px}}
 </style>
@@ -24,7 +24,7 @@ body:not(.admin) .admin-only{display:none!important}
 <section class="panel" id="inputPanel">
   <div id="reopenBar"><b>등록자료·기사 입력</b><button id="reopenInputs">새 검토 / 입력 다시 열기</button></div>
   <div class="inputs">
-    <div class="field"><label for="url">기사 URL</label><input id="url" type="url" placeholder="등록현황 PDF를 올리면 기사를 자동으로 찾아 넣습니다"><small id="urlFind" class="muted">등록현황 PDF를 올리면 최초(또는 인용) 공표 기사를 찾아 자동으로 넣습니다. 직접 입력해도 됩니다.</small><div id="urlPick" hidden><select id="urlCandidates" style="flex:1;min-width:0;font-size:12px"></select><button id="rediscover" type="button" style="font-size:12px">다시 찾기</button></div></div>
+    <div class="field"><label for="url">기사 URL</label><input id="url" type="url" placeholder="https://…" aria-describedby="urlHelp"><small id="urlHelp">직접 찾은 기사 주소를 붙여넣으세요.</small></div>
     <div class="field"><label for="kind">검토 모드</label><select id="kind"><option value="initial">최초 공표·보도 · 12개</option><option value="citation">인용 공표·보도 · 5개</option></select></div>
     <div class="field"><label for="registration">등록현황 _1.pdf</label><input id="registration" type="file" accept=".pdf,application/pdf"></div>
     <div class="field"><label for="questionnaire">질문지 _2.pdf</label><input id="questionnaire" type="file" accept=".pdf,application/pdf"></div>
@@ -32,7 +32,7 @@ body:not(.admin) .admin-only{display:none!important}
     <div class="field admin-only"><label for="articlePdf">기사 PDF 대체 입력</label><input id="articlePdf" type="file" accept=".pdf,application/pdf"></div>
     <div class="field admin-only"><label for="articleHtml">기사 HTML 대체 입력</label><input id="articleHtml" type="file" accept=".html,.htm,text/html"></div>
   </div>
-  <div class="actions" id="runBar"><button id="run" class="primary">검토 시작</button><span id="status"></span></div>
+  <div class="actions" id="runBar"><button id="run" class="primary">검토 시작</button><span id="status" role="status"></span></div>
 </section>
 <section class="panel admin-only" id="resultPanel" hidden>
   <div id="aiState" class="ai-note"></div>
@@ -75,8 +75,44 @@ const $=id=>document.getElementById(id);
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function statusClass(s){return s==='수치 불일치'||s==='내용 불일치'||s==='누락 의심'?'issue':s==='충족·일치'?'good':s==='비해당'?'na':'review';}
 function fileBase64(file){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=reject;reader.readAsDataURL(file);});}
-async function filesPayload(){const result={};for(const role of ['registration','questionnaire','statistics','articlePdf','articleHtml']){const file=$(role).files[0];if(file){if(file.size>20*1024*1024)throw Error(file.name+'은 20MB를 초과합니다.');result[role]={name:file.name,base64:await fileBase64(file)};}}return result;}
-async function start(){const button=$('run');button.disabled=true;$('status').className='';$('status').textContent='PDF 추출과 AI 검토 중입니다…';try{const files=await filesPayload();const response=await fetch('/api/reviews',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url:$('url').value.trim(),kind:$('kind').value,files})});const data=await response.json();if(!response.ok)throw Error(data.error);await showReview(data);await loadHistory();$('status').textContent='검토 완료 · '+new Date(data.created_at).toLocaleString();}catch(error){$('status').className='error';$('status').textContent='실패: '+error.message;}finally{button.disabled=false;}}
+async function start(){
+  const button=$('run');
+  const status=$('status');
+  const url=$('url').value.trim();
+  const kind=$('kind').value;
+  const required=['registration','questionnaire','statistics'];
+  const roles=url?required:[...required,'articlePdf','articleHtml'];
+  const selectedFiles=roles.map(role=>[role,$(role).files[0]]);
+  button.disabled=true;
+  status.className='';
+  try{
+    if(!url&&!selectedFiles.some(([role,file])=>role.startsWith('article')&&file))throw Error('기사 URL을 입력하세요. 저장한 기사 PDF나 HTML은 관리자 보기에서 올릴 수 있습니다.');
+    if(url&&!/^https?:\/\//i.test(url))throw Error('http:// 또는 https://로 시작하는 기사 URL을 입력하세요.');
+    if(selectedFiles.slice(0,required.length).some(([,file])=>!file))throw Error('등록현황·질문지·결과통계표 PDF 3개를 올려주세요.');
+    status.textContent='기사 본문과 PDF 수치를 대조 중입니다…';
+    const files={};
+    for(const [role,file] of selectedFiles){
+      if(!file)continue;
+      if(file.size>20*1024*1024)throw Error(file.name+'은 20MB를 초과합니다.');
+      files[role]={name:file.name,base64:await fileBase64(file)};
+    }
+    const response=await fetch('/api/reviews',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url,kind,files})});
+    const data=await response.json();
+    if(!response.ok)throw Error(data.error);
+    const renderStart=performance.now();
+    await showReview(data);
+    const render=Math.round(performance.now()-renderStart);
+    await loadHistory();
+    // 단계별 시간(2026-11-22): 기사 수집·PDF 추출은 동시에 진행되어 합이 전체보다 클 수 있다.
+    const t=data.timings||{},sec=ms=>(ms/1000).toFixed(1)+'초';
+    const steps=[['기사 수집',t.article],['PDF 추출',t.pdf],['수치 대조',t.compare],['AI 근거',t.ai],['화면 표시',render]].filter(([,ms])=>ms!=null).map(([name,ms])=>name+' '+sec(ms)).join(' · ');
+    console.info('[검토 시간]',{...t,render});
+    status.textContent='검토 완료 · '+new Date(data.created_at).toLocaleString()+(steps?' · '+steps:'');
+  }catch(error){
+    status.className='error';
+    status.textContent='실패: '+error.message;
+  }finally{button.disabled=false;}
+}
 function placeBox(el,[x0,y0,x1,y1]){const pad=4;el.style.left=(x0*pdfScale-pad)+'px';el.style.top=(y0*pdfScale-pad)+'px';el.style.width=((x1-x0)*pdfScale+pad*2)+'px';el.style.height=((y1-y0)*pdfScale+pad*2)+'px';}
 function drawPdfMarks(){const layer=$('pdfMarks');layer.innerHTML='';if(!current)return;const role=$('pdfRole').value;for(const f of current.findings){const k=markClass(f.status);if(k==='review'||k==='na'||!f.pdf?.rect||f.pdf.role!==role||f.pdf.page!==pdfPage||f===selected)continue;const d=document.createElement('div');d.className='pdfbox mini '+k;placeBox(d,f.pdf.rect);d.title=f.detail;if(k==='issue'){const t=document.createElement('span');t.className='pdftag';t.textContent='기사 '+(f.article?.quote||'');d.appendChild(t);}layer.appendChild(d);}}
 function markClass(s){return s==='충족·일치'?'good':s==='수치 불일치'||s==='내용 불일치'?'issue':s==='비해당'?'na':'review';}
@@ -99,41 +135,6 @@ $('adminToggle').onclick=()=>setAdmin(!document.body.classList.contains('admin')
 $('reopenInputs').onclick=()=>{$('inputPanel').classList.remove('collapsed');$('inputPanel').scrollIntoView();};
 $('pdfFitBtn').onclick=()=>{pdfFit=true;renderPdf()};
 let resizeTimer=null;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(pdfFit&&pdfDoc)renderPdf()},200)});
-// 기사 자동 찾기(2026-11-21): 등록현황 PDF가 있고 URL이 비어 있거나 자동으로 넣은 값이면, PDF·검토 모드가 바뀔 때마다 다시 찾는다.
-let urlAuto=false,discoverSerial=0,discoverTimer=null;
-const fmtTime=t=>t?new Date(t).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
-// 게시 시각과 최초 공표·보도 지정일시의 차이(2026-11-22). 사이트에 표시된 시각 기준이라 참고용이다.
-const fmtGap=m=>{const a=Math.abs(m),t=a>=1440?`${Math.round(a/1440)}일`:a>=60?`${Math.floor(a/60)}시간${a%60?` ${a%60}분`:''}`:`${a}분`;return m===0?'지정일시와 같은 시각':m<0?`지정일시보다 ${t} 일찍`:`지정일시 ${t} 뒤`;};
-function timingNote(c){const basis=c.timeBasis==='modified'?' (수정 시각 기준)':'';if(c.minutesFromDesignated!=null)return (c.early?'⚠ ':'')+fmtGap(c.minutesFromDesignated)+basis;if(c.early)return '⚠ 지정일보다 이른 날짜';return c.published?'':'게시 시각 모름';}
-function candidateLabel(c){const when=[fmtTime(c.published),timingNote(c)].filter(Boolean).join(' · ');return c.unverified?`[본문 확인 실패] ${c.title||c.url} · ${c.source||c.host}${when?' · '+when:''} — 사이트가 접속을 막아 PDF와 대조하지 못했습니다`
-  :`${c.fromOutlet?(c.postedKnown?'[공표 매체]':'[공표 매체 · 최초 게시 시각 미확인]'):'[인용]'} ${c.title||c.url} · ${c.source||c.host} · ${when} · 등록값 ${c.registrationHits}/4 · 결과표 수치 ${c.greens}개 일치`;}
-async function discoverArticle(force){
-  if(!$('registration').files[0])return;
-  if(!force&&$('url').value.trim()&&!urlAuto)return;
-  const serial=++discoverSerial;
-  $('urlFind').className='muted';$('urlFind').textContent='기사 찾는 중… 뉴스 검색 후 후보 기사마다 PDF 수치와 대조합니다(보통 5~30초).';
-  try{
-    const files={};for(const role of ['registration','questionnaire','statistics']){const f=$(role).files[0];if(f)files[role]={name:f.name,base64:await fileBase64(f)};}
-    const response=await fetch('/api/discover',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({kind:$('kind').value,files})});
-    const data=await response.json();if(serial!==discoverSerial)return;if(!response.ok)throw Error(data.error);
-    const list=data.candidates||[];
-    // 최초 공표(공표 매체)와 인용 공표(다른 매체)를 나눠 보여준다(2026-11-22). 지금 검토 모드에 맞는 쪽을 먼저.
-    const groups=[['최초 공표 · 공표 매체 기사',list.filter(c=>c.fromOutlet)],['인용 공표 · 다른 매체 기사',list.filter(c=>!c.fromOutlet)]];
-    if($('kind').value==='citation')groups.reverse();
-    $('urlCandidates').innerHTML=groups.filter(([,items])=>items.length).map(([label,items])=>`<optgroup label="${esc(label)} ${items.length}건">${items.map(c=>`<option value="${esc(c.url)}"${c.url===data.best?.url?' selected':''}>${esc(candidateLabel(c))}</option>`).join('')}</optgroup>`).join('');
-    $('urlPick').hidden=!list.length;$('urlPick').style.display=list.length?'flex':'none';
-    const pick=data.best||null;
-    if(pick?.unverified){$('url').value=pick.url;urlAuto=true;$('urlFind').className='error';$('urlFind').textContent=`공표 매체 기사로 보이는 주소를 넣었지만 사이트가 자동 접속을 막아 PDF와 미리 대조하지 못했습니다(${pick.error||''}). 검토 시작 전 기사가 맞는지 확인하세요.`;}
-    else if(pick){$('url').value=pick.url;urlAuto=true;$('urlFind').className='';const designated=data.meta?.designatedAt?`최초 공표·보도 지정일시 ${esc(fmtTime(data.meta.designatedAt))} · `:'';const early=pick.fromOutlet&&pick.early?` <b style="color:#a12525">⚠ 이 기사는 ${esc(timingNote(pick).replace('⚠ ',''))} 게시된 것으로 보입니다(사이트 표시 시각 기준, 직접 확인 필요).</b>`:'';const unsure=pick.fromOutlet&&!pick.postedKnown&&!pick.unverified?' <b style="color:#8a5a00">공표 매체 후보 · 최초 게시 시각 미확인 — 기사에 게시 시각이 없어(수정 시각·날짜만 있음) 지정일시에 가장 가까운 기사인지 직접 확인하세요.</b>':'';$('urlFind').innerHTML=`<b style="color:#176b35">자동으로 찾았습니다</b> — ${designated}${esc(pick.source||pick.host)} ${esc(fmtTime(pick.published))} (${esc(timingNote(pick)||'게시 시각 모름')}) · 등록값 ${pick.registrationHits}/4 일치 · 결과표 수치 ${pick.greens}개 일치. 후보 ${list.length}개(최초 공표 ${list.filter(c=>c.fromOutlet).length}건 · 인용 ${list.filter(c=>!c.fromOutlet).length}건) 중 다른 기사를 고를 수 있습니다.${early}${unsure}`;}
-    else{$('urlFind').className='error';$('urlFind').textContent=data.message||'기사를 찾지 못했습니다. URL을 직접 입력하세요.';}
-  }catch(error){if(serial!==discoverSerial)return;$('urlFind').className='error';$('urlFind').textContent='기사 자동 찾기 실패: '+error.message+' — URL을 직접 입력하세요.';}
-}
-function scheduleDiscover(){clearTimeout(discoverTimer);discoverTimer=setTimeout(()=>discoverArticle(false),400);}
-for(const id of ['registration','questionnaire','statistics','kind'])$(id).addEventListener('change',scheduleDiscover);
-$('url').addEventListener('input',()=>{urlAuto=false;});
-$('urlCandidates').onchange=()=>{$('url').value=$('urlCandidates').value;urlAuto=true;};
-$('rediscover').onclick=()=>discoverArticle(true);
-$('urlPick').style.display='none';
 </script>
 <script src="/accuracy.js"></script>
 </body>

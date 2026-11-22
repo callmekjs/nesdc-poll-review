@@ -502,6 +502,14 @@ function isChangeValue(text, n) {
   return /^\s*(?:→|->|⇒|➝|➡|[↑↓▲▼])/.test(after) || /[+＋−]\s*$/.test(before);
 }
 
+// 집단 종류: 성별·연령·그 밖(지역·지지층 등). 성별이나 연령이 다른 종류와 붙으면 교차 집단이다.
+const groupKind = key => /^(?:남|여)(?:성|자)?$/.test(key) ? "gender" : /\d+\s*(?:대|세)|이상|이하/.test(key) ? "age" : "other";
+const AGE_BEFORE = /(?:\d{2}대(?:이하|이상)?|\d{2}[~∼\-]\d{2}세|\d{2}세이상)$/, GENDER_BEFORE = /(?:남성|여성|남자|여자)$/;
+function crossGroup(a, b) {
+  const ka = groupKind(a), kb = groupKind(b);
+  return ka !== kb && (ka !== "other" || kb !== "other");
+}
+
 export function compareNumbers(articleText, pdfs, locate = () => null) {
   const statistics = pdfs.statistics;
   const tables = buildTables(statistics);
@@ -767,7 +775,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null) {
       if (!column && !tie) continue;
       // 한자 성 약칭("張 85.2%")은 그 사람 칸일 수도, 그 사람 지지층(행)일 수도 있다 — 맞을 때만 초록.
       if (column && /^[一-鿿]$/.test(column.form)) columnVia = "hanja";
-      let rowKey = null, rowSource = "default";
+      let rowKey = null, rowSource = "default", crossLabel = null;
       if (row) {
         rowKey = row.key; rowSource = "explicit";
         // "▲20대 이하 장동혁 21.7% … ▲30대 오세훈 20.1%"처럼 나열 기호가 행 이름과 숫자 사이에 끼면, 그 사이의
@@ -777,6 +785,17 @@ export function compareNumbers(articleText, pdfs, locate = () => null) {
         // "부동층"은 이념성향 '모름' 행일 수도, 다른 문항('잘 모르겠다' 응답자)의 집단일 수도 있다("'잘 모르겠다'는
         // 부동층(138명)", 2026-11-22 뉴스핌). 값이 맞을 때만 초록으로 쓰고 틀려도 빨강으로 단정하지 않는다.
         if (row.type === "alias" && row.form === "부동층") rowSource = "listed";
+        // "30대 남성", "남성 30대"처럼 종류가 다른 두 집단(연령·성별)이 붙어 있으면 교차 집단이다. 결과표에 그 행이
+        // 따로 없으면(있으면 더 긴 행 이름으로 잡힌다) 한쪽 행 값과 같거나 달라도 판정하지 않는다(2026-11-22 QA:
+        // "30대 남성 44.6%"가 '남성' 행과 같아 초록, "20대 여성"은 '여성' 행과 비교돼 빨강 위험).
+        // 앞 집단은 조사 없이 붙는 경우가 많아("30대 남성") 조사 없는 이름·연령·성별 표현까지 본다(결과표에 없는 "20대"도).
+        const partner = [rowsBefore.at(-2), ...mentions.get(table).looseRows]
+          .find(r => r && r.end === row.start && r.key !== row.key && crossGroup(r.key, row.key));
+        const head = compact.slice(Math.max(0, row.start - 10), row.start);
+        const kind = groupKind(row.key);
+        const loose = partner ? null : (kind !== "age" && head.match(AGE_BEFORE)) || (kind !== "gender" && head.match(GENDER_BEFORE));
+        const partnerStart = partner ? partner.start : loose ? row.start - loose[0].length : null;
+        if (partnerStart !== null) crossLabel = articleText.slice(map[partnerStart], map[row.end - 1] + 1);
       }
       else {
         // 앞 문장(같은 문단)의 행을 이어받는다. 바로 앞 문장에 없으면 같은 문단에서 3문장까지 거슬러
@@ -809,9 +828,10 @@ export function compareNumbers(articleText, pdfs, locate = () => null) {
         const total = cells.filter(c => c.column === column.key && TOTAL_ROW_LABELS.includes(c.row));
         if (total.some(c => Math.abs(c.value - number.value) <= tol)) { matched = total; rowKey = null; rowSource = "default"; }
       }
+      if (crossLabel) rowSource = "cross"; // 다른 행 보정(loose·전체 행)보다 우선
       if (!matched.length) continue;
       candidates.push({
-        table, rowSource, tie, columnVia, rowKey, cells: matched, values: new Set(matched.map(c => c.value)),
+        table, rowSource, crossLabel, tie, columnVia, rowKey, cells: matched, values: new Set(matched.map(c => c.value)),
         columnGap: column ? (column.start >= nPos ? column.start - nEnd : nPos - column.end) : 99,
         inSentence: titles.some(t => t >= sStart && t < sEnd), lastBefore: Math.max(-1, ...titles.filter(t => t < nPos)),
       });
@@ -839,6 +859,9 @@ export function compareNumbers(articleText, pdfs, locate = () => null) {
       }
     }
     const pick = chosen[0];
+    if (pick.rowSource === "cross") {
+      return push({ detail: `기사의 '${pick.crossLabel}' 집단은 결과표(${pick.table.title || "표"})에 따로 없는 교차 집단입니다. 한쪽 집단 행의 값과 비교할 수 없어 직접 확인이 필요합니다.` });
+    }
     if (pick.values.size > 1) {
       if (pick.tie) return push({ detail: `${pick.table.title}의 같은 집단에서 '높다'와 '낮다' 값이 달라 동률을 확인하지 못했습니다.` });
       return push({ detail: `${pick.table.title || "표"}에 같은 행·열 이름의 칸이 여럿(${[...pick.values].join(", ")}) 있어 직접 대조가 필요합니다.` });
