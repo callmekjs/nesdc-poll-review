@@ -1,6 +1,6 @@
 // 최초·인용 공표 기사 자동 찾기 테스트 — 네트워크 없이 가짜 검색 결과·기사 페이지로 검증 (2026-11-21)
 import assert from "node:assert/strict";
-import { registrationMeta, parseNewsRss, parseNaverNews, neighborUrls, articleTextFromHtml, scoreArticle, discoverArticles } from "../webservice/lib/discover.mjs";
+import { registrationMeta, parseNewsRss, parseNaverNews, neighborUrls, articleTextFromHtml, scoreArticle, discoverArticles, parsePublished, seekByTime, articleId } from "../webservice/lib/discover.mjs";
 
 let r = 0;
 const cell = (title, row, column, value) => ({ value, raw: `${value.toFixed(1)}%`, unit: "%", table_title: title, row_label: row, column_label: column,
@@ -130,6 +130,73 @@ assert.match(none.message, /직접 입력/);
     newsSearch: async () => [{ url: "https://news.example.com/news/articleView.html?idxno=600", title: "[가상일보 여론조사] 가상리서치 정당 지지도", source: "가상일보", published: null }] });
   assert.equal(blocked.best?.unverified, true);
   assert.equal(blocked.best.url, "https://news.example.com/news/articleView.html?idxno=600");
+}
+
+// 2026-11-22 사용자 지시: 최초 공표는 '공표·보도 매체명' + '최초 공표·보도 지정일시'(한국시간 11-19 01:00)로 찾는다.
+{
+  // 게시 시각 읽기: 시간대 없는 값은 한국시간, 날짜만 있으면 precise=false, 화면의 "입력 … 오후 3:01"도 읽는다.
+  assert.equal(new Date(parsePublished("2026-11-19T01:05:00").time).toISOString(), "2026-11-18T16:05:00.000Z");
+  assert.equal(parsePublished("2026-11-19").precise, false);
+  const shown = articleTextFromHtml("<html><body><div>기사입력 2026.11.19 오전 1:05 | 수정 2026.11.19 09:00</div><article>본문</article></body></html>");
+  assert.equal(new Date(shown.published).toISOString(), "2026-11-18T16:05:00.000Z");
+  assert.equal(shown.publishedPrecise, true);
+
+  const at = (iso, body) => `<html><head><meta property="article:published_time" content="${iso}"><meta property="og:title" content="가상일보 기사"></head><body><article id="article-view-content-div"><p>[가상일보=홍길동 기자] ${body}</p></article></body></html>`;
+  const NO_AGENCY = OWN.replace("가상리서치가 ", ""); // 조사기관명이 빠진 기사
+  const H = "https://www.gasang.kr/news/articleView.html?idxno=";
+  const SITE = {
+    [H + 900]: at("2026-11-18T22:00:00+09:00", OWN),          // 지정일시 3시간 전 게시
+    [H + 901]: at("2026-11-19T01:05:00+09:00", OWN),          // 지정일시 5분 뒤 → 최초 공표 1순위
+    [H + 902]: at("2026-11-19T09:00:00+09:00", OWN),
+    [H + 903]: at("2026-11-19T01:10:00+09:00", NO_AGENCY),    // 조사기관명 없음, 지정일시 무렵 → 인정
+    [H + 904]: at("2026-11-21T10:00:00+09:00", NO_AGENCY),    // 조사기관명 없음, 지정일시 2일 넘게 뒤 → 제외
+  };
+  const siteFetch = async url => {
+    const html = SITE[url];
+    if (html === undefined) return { status: 404, ok: false, headers: new Headers() };
+    return { status: 200, ok: true, headers: new Headers({ "content-type": "text/html; charset=utf-8" }), arrayBuffer: async () => new TextEncoder().encode(html).buffer };
+  };
+  const asked = [];
+  const got = await discoverArticles({ pdfs, kind: "initial", fetchImpl: siteFetch, check, newsSearch: async (query, engine) => {
+    asked.push([query, engine]);
+    return engine === "naver-day" ? [900, 901, 902, 903, 904].map(n => ({ url: H + n, title: "", source: "가상일보", published: null })) : [];
+  } });
+  assert.ok(asked.some(([q, e]) => q === '"가상일보" 여론조사' && e === "naver-day"), "매체명으로 지정일시 당일 검색");
+  assert.equal(got.best.url, H + 901, "공표 매체 기사 중 지정일시에 가장 가까운 기사");
+  assert.equal(got.best.minutesFromDesignated, 5);
+  assert.equal(got.best.early, false);
+  const early = got.candidates.find(c => c.url === H + 900);
+  assert.equal(early.early, true);
+  assert.equal(early.minutesFromDesignated, -180);
+  assert.ok(got.candidates.some(c => c.url === H + 903), "조사기관명이 없어도 지정일시 무렵 공표 매체 기사는 후보");
+  assert.ok(!got.candidates.some(c => c.url === H + 904), "조사기관명 없고 지정일시와 먼 기사는 제외");
+  // 조사기관명을 못 읽어도 매체명으로 찾는다
+  const noAgency = { ...pdfs, registration: { pages: [{ ...pdfs.registration.pages[0], text: pdfs.registration.pages[0].text.replace("조사기관명 (주)가상리서치", "조사기관명") }] } };
+  const got2 = await discoverArticles({ pdfs: noAgency, kind: "initial", fetchImpl: siteFetch, check, newsSearch: async (query, engine) =>
+    engine === "naver-day" ? [901, 903].map(n => ({ url: H + n, title: "", source: "가상일보", published: null })) : [] });
+  assert.equal(got2.best?.url, H + 901);
+}
+
+// 지정일시 기사 번호 찾아가기: 번호가 시간 순서인 사이트(10번마다 1시간), 예약 기사(1월 1일) 하나 섞임
+{
+  const base = Date.parse("2026-11-10T00:00:00+09:00"), H = 3600e3;
+  const timeOf = id => id === 5040 ? Date.parse("2026-01-01T09:00:00+09:00") : id % 7 === 0 ? NaN : base + (id - 5000) / 10 * H;
+  const opened = [];
+  const open = async id => { opened.push(id); if (id > 6200) throw new Error("404"); return timeOf(id); };
+  const target = base + 50 * H; // 11-12 02:00 → 번호 5500 근처
+  const r = await seekByTime({ points: [{ id: 6100, time: timeOf(6100) }], target, open });
+  assert.ok(r.id >= 5500 && r.id <= 5504, `찾은 번호 ${r.id}`);
+  assert.ok(r.probes <= 40);
+  // 번호와 시각이 뒤죽박죽인 사이트(올리서치)는 12번 안에 그만두고 결과를 내지 않는다
+  let n = 0;
+  const messy = await seekByTime({ points: [{ id: 9000, time: base + 100 * H }], target, open: async id => { n++; return base + ((id * 7919) % 500) * H; } });
+  assert.equal(messy.id, null);
+  assert.ok(n <= 14, `열어 본 횟수 ${n}`);
+  assert.equal(articleId("https://www.dt.co.kr/article/12095645").with(5), "https://www.dt.co.kr/article/5");
+  // 수정 시각만 있는 기사(올리서치): publishedKind = modified
+  const mod = articleTextFromHtml("<html><body><h1>제목</h1><div>2026.11.16 공표 수정 2026/11/16 15:01</div></body></html>");
+  assert.equal(mod.publishedKind, "modified");
+  assert.equal(new Date(mod.published).toISOString(), "2026-11-16T06:01:00.000Z");
 }
 
 console.log("discover tests passed");

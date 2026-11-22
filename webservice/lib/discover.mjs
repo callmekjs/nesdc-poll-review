@@ -134,9 +134,49 @@ export function articleTextFromHtml(html) {
   const text = decodeXml(body.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<!--[\s\S]*?-->/gi, " ")
     .replace(/<br\s*\/?>|<\/p>|<\/div>|<\/h\d>/gi, "\n").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " "))
     .replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n\n").trim();
-  const published = publishedRaw ? Date.parse(/^\d{14}$/.test(publishedRaw)
-    ? publishedRaw.replace(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/, "$1-$2-$3T$4:$5:$6+09:00") : publishedRaw) : NaN;
-  return { title, siteName, text, published: Number.isFinite(published) ? published : null };
+  let { time: published, precise: publishedPrecise } = parsePublished(publishedRaw);
+  // 메타 정보가 없거나 날짜만 있으면 화면에 적힌 "입력 2026.11.16 15:01"·"등록 2026-11-16 오후 3:01"을 읽는다(2026-11-22).
+  const plain = (published === null || !publishedPrecise) ? html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ") : "";
+  if (published === null || !publishedPrecise) {
+    const shown = shownPublished(plain);
+    if (shown) ({ time: published, precise: publishedPrecise } = shown);
+  }
+  // 올리서치처럼 "수정 2026/11/16 23:01"만 적힌 곳: 수정 시각은 실제 게시 시각보다 늦거나 같다(참고용).
+  let publishedKind = published !== null ? "posted" : null;
+  if (published === null) {
+    const modified = shownPublished(plain, MODIFIED_LABEL);
+    if (modified) { ({ time: published, precise: publishedPrecise } = modified); publishedKind = "modified"; }
+  }
+  return { title, siteName, text, published, publishedPrecise, publishedKind };
+}
+
+// 게시 시각: 시·분까지 있으면 precise. 시간대 표시가 없으면 한국시간으로 본다(서버가 외국 시간대여도 같게).
+export function parsePublished(raw) {
+  const value = String(raw || "").trim();
+  if (!value) return { time: null, precise: false };
+  let m;
+  if ((m = value.match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?$/))) return { time: Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6] || "00"}+09:00`), precise: true };
+  if ((m = value.match(/^(\d{4})[-.\/](\d{1,2})[-.\/](\d{1,2})$/))) return { time: Date.parse(`${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}T00:00:00+09:00`), precise: false };
+  if ((m = value.match(/^(\d{4})[-.\/](\d{1,2})[-.\/](\d{1,2})[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(Z|[+-]\d{2}:?\d{2})?$/i))) {
+    const zone = m[7] ? (m[7].toUpperCase() === "Z" ? "Z" : m[7].replace(/^([+-]\d{2})(\d{2})$/, "$1:$2")) : "+09:00";
+    return { time: Date.parse(`${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}T${m[4].padStart(2, "0")}:${m[5]}:${m[6] || "00"}${zone}`), precise: true };
+  }
+  const t = Date.parse(value);
+  return Number.isFinite(t) ? { time: t, precise: /\d{1,2}:\d{2}/.test(value) } : { time: null, precise: false };
+}
+const POSTED_LABEL = String.raw`입력|등록|승인|게재|작성|발행|송고|최초\s*입력`;
+const MODIFIED_LABEL = String.raw`수정|업데이트|최종\s*수정`;
+function shownPublished(text, labels = POSTED_LABEL) {
+  const flat = String(text).replace(/\s+/g, " ");
+  const re = new RegExp(String.raw`(?:기사\s*)?(${labels})\s*(?:일시|일자|시간)?\s*[:：]?\s*(20\d{2})\s*[.\-\/년]\s*(\d{1,2})\s*[.\-\/월]\s*(\d{1,2})\s*일?\.?\s*(?:\([월화수목금토일]\)\s*)?(?:(오전|오후)\s*)?(\d{1,2})\s*:\s*(\d{2})`, "g");
+  for (const m of flat.matchAll(re)) {
+    let hour = +m[6];
+    if (m[5] === "오후" && hour < 12) hour += 12;
+    if (m[5] === "오전" && hour === 12) hour = 0;
+    const time = Date.parse(`${m[2]}-${m[3].padStart(2, "0")}-${m[4].padStart(2, "0")}T${String(hour).padStart(2, "0")}:${m[7]}:00+09:00`);
+    if (Number.isFinite(time)) return { time, precise: true };
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------- 기사가 이 조사를 보도했는지 대조
@@ -205,7 +245,7 @@ function homeHints(pdfs, meta, topics) {
   };
 }
 async function crawlOutlet(homes, hint, { fetchImpl, check }) {
-  const picked = new Map();
+  const picked = new Map(), anchors = new Map();
   const visit = async (url, depth) => {
     let page;
     try { page = await fetchPage(url, { fetchImpl, check, timeout: 10000 }); } catch { return; }
@@ -215,28 +255,93 @@ async function crawlOutlet(homes, hint, { fetchImpl, check }) {
       if (!sameSite(link, host) || link === page.url) continue;
       const h = hint(text);
       if (text.length >= 12 && h >= 2 && (!picked.has(link) || picked.get(link).hint < h)) picked.set(link, { url: link, title: text, source: "", published: null, hint: h, crawled: true });
+      // 번호가 있는 기사 링크는 지정일시 찾아가기의 출발점으로 쓴다(가장 큰 번호 = 최신 기사)
+      if (text.length >= 10 && articleId(link)) anchors.set(link, articleId(link).id);
       if (depth === 0 && /^(?:여론조사|리서치|선거여론|여론|폴|poll)/i.test(text) && text.length <= 12) sections.push(link);
     }
     if (depth === 0) for (const link of sections.slice(0, 2)) await visit(link, 1);
   };
   for (const home of homes.slice(0, 2)) await visit(home, 0);
-  return [...picked.values()].sort((a, b) => b.hint - a.hint).slice(0, 24);
+  const items = [...picked.values()].sort((a, b) => b.hint - a.hint).slice(0, 24);
+  items.anchors = [...anchors].sort((a, b) => b[1] - a[1]).map(([url]) => url);
+  return items;
 }
 
 // 같은 매체의 앞뒤 번호 기사 주소(idxno=48878, n=158935, /article/12095693 …)
 const ID_KEYS = ["idxno", "no", "n", "q", "aid", "idx", "num", "seq", "newsid", "news_id", "articleid", "article_id", "id", "key"];
-export function neighborUrls(url, span = 3) {
-  let u; try { u = new URL(url); } catch { return []; }
-  const make = set => { const out = []; for (let d = -span; d <= span; d++) if (d) { const next = set(d); if (next) out.push(next); } return out; };
+// 기사 주소 속 번호와, 번호만 바꾼 주소를 만드는 함수. pattern이 같으면 같은 종류의 기사 주소다.
+export function articleId(url) {
+  let u; try { u = new URL(url); } catch { return null; }
   for (const [key, value] of u.searchParams) {
     if (!ID_KEYS.includes(key.toLowerCase()) || !/^\d{3,}$/.test(value)) continue;
-    return make(d => { const v = new URL(u.href); v.searchParams.set(key, String(+value + d)); return v.href; });
+    return { id: +value, pattern: `${u.host}${u.pathname}?${key}`, with: n => { const v = new URL(u.href); v.searchParams.set(key, String(n)); return v.href; } };
   }
   const m = u.pathname.match(/^(.*\/)(\d{4,})(\/?[^/\d]*)$/);
   if (m && !/^\/?$/.test(m[1]) && +m[2] < Number.MAX_SAFE_INTEGER) {
-    return make(d => { const v = new URL(u.href); v.pathname = `${m[1]}${+m[2] + d}${m[3].startsWith("/") ? "" : m[3]}`; v.search = ""; return v.href; });
+    return { id: +m[2], pattern: `${u.host}${m[1]}#`, with: n => { const v = new URL(u.href); v.pathname = `${m[1]}${n}${m[3].startsWith("/") ? "" : m[3]}`; v.search = ""; return v.href; } };
   }
-  return [];
+  return null;
+}
+export function neighborUrls(url, span = 3) {
+  const a = articleId(url);
+  if (!a) return [];
+  const out = [];
+  for (let d = -span; d <= span; d++) if (d) out.push(a.with(a.id + d));
+  return out;
+}
+
+// 매체 사이트에서 '최초 공표·보도 지정일시'에 올라온 기사 번호를 직접 찾아간다(2026-11-22 사용자 지시).
+// 기사 번호는 올린 순서대로 커지므로, 게시 시각을 아는 기사(첫 화면·검색 결과) 번호에서 출발해 번호를 반씩 좁혀
+// 지정일시 직전·직후 번호를 찾는다. 사이트에 부담을 주지 않도록 한 건씩, 최대 maxProbes번만 연다.
+export async function seekByTime({ points, target, open, maxProbes = 40 }) {
+  const usable = points.filter(p => p.id && Number.isFinite(p.time));
+  if (!usable.length) return null;
+  let probes = 0, lo = null, hi = null; // lo: 지정일시 전 기사, hi: 지정일시 뒤 기사
+  const first = async (id, tries) => { // 지워진 번호·빈 페이지는 다음 번호로
+    for (let k = 0; k < tries && probes < maxProbes; k++) {
+      probes++;
+      const time = await open(id + k).catch(() => null);
+      if (Number.isFinite(time)) return { id: id + k, time };
+    }
+    return null;
+  };
+  // 미리 등록해 둔 예약 기사("2026.01.01 공표")처럼 번호 순서와 시각이 어긋난 기사에 속지 않도록, 바로 다음 번호 기사의
+  // 시각과 2일 넘게 차이 나면 그 번호는 버린다. 이미 아는 앞뒤 기사의 시각 범위를 벗어나도 버린다(2026-11-22 올리서치 실측).
+  const SLACK = 2 * DAY;
+  let accepted = 0;
+  const probe = async id => {
+    // 12번을 열어도 앞뒤가 맞는 기사가 하나도 없으면 번호가 시간 순서가 아닌 사이트다 — 그만둔다(올리서치).
+    for (let start = id, guard = 0; guard < 4 && probes < maxProbes && !(probes >= 12 && !accepted); guard++) {
+      const a = await first(start, 4);
+      if (!a) return null;
+      const b = await first(a.id + 1, 3);
+      const inside = t => (!lo || t >= lo.time - SLACK) && (!hi || t <= hi.time + SLACK);
+      if (b && Math.abs(a.time - b.time) <= SLACK && inside(a.time)) { accepted++; return a; }
+      start = (b?.id ?? a.id) + 1;
+    }
+    return null;
+  };
+  for (const p of usable) {
+    if (p.time < target) { if (!lo || p.id > lo.id) lo = p; }
+    else if (!hi || p.id < hi.id) hi = p;
+  }
+  for (let step = 32; !lo && hi && probes < maxProbes && step < 1e6; step *= 2) {
+    const r = await probe(Math.max(1, hi.id - step));
+    if (!r) continue;
+    if (r.time < target) lo = r; else if (r.id < hi.id) hi = r;
+  }
+  for (let step = 32; !hi && lo && probes < maxProbes; step *= 2) {
+    const r = await probe(lo.id + step);
+    if (!r) break; // 최신 기사보다 큰 번호
+    if (r.time >= target) hi = r; else if (r.id > lo.id) lo = r;
+  }
+  while (lo && hi && hi.id - lo.id > 3 && probes < maxProbes) {
+    const r = await probe(Math.floor((lo.id + hi.id) / 2));
+    if (!r || r.id >= hi.id) break;
+    if (r.time < target) lo = r; else hi = r;
+  }
+  // 지정일시 전·후 기사를 모두 확인했을 때만 결과로 쓴다(한쪽만 알면 그 근처가 지정일시라는 보장이 없다).
+  return { id: lo && hi ? hi.id : null, probes };
 }
 
 // ---------------------------------------------------------------- 전체 흐름
@@ -265,32 +370,43 @@ function topicsOf(pdfs) {
 export async function discoverArticles({ pdfs, kind = "initial", fetchImpl = fetch, check = assertPublicUrl, newsSearch, budgetMs = 60000 } = {}) {
   const started = Date.now();
   const meta = registrationMeta(pdfs);
-  if (!meta.agencyCore) return { meta, candidates: [], message: "등록현황에서 조사기관명을 읽지 못해 기사를 찾을 수 없습니다." };
+  // 출발점은 등록현황의 '공표·보도 매체명'과 '최초 공표·보도 지정일시'다(2026-11-22 사용자 지시).
+  // 조사기관명은 보조 단서 — 못 읽어도 매체명이 있으면 찾는다.
+  if (!meta.outletCore && !meta.agencyCore) return { meta, candidates: [], message: "등록현황에서 공표·보도 매체명과 조사기관명을 읽지 못해 기사를 찾을 수 없습니다." };
   const from = meta.surveyStart ?? (meta.designatedAt ? meta.designatedAt - 7 * DAY : null);
   // 최초 공표는 지정일시 3일 뒤까지, 인용은 30일 뒤까지 본다(둘 다 함께 찾아 목록에 표시).
   const until = meta.designatedAt ? meta.designatedAt + (kind === "initial" ? 3 : 30) * DAY : null;
   const naverRange = from && until ? `&pd=3&ds=${kstDay(from - DAY)}&de=${kstDay(Math.min(until, Date.now() + DAY))}` : "";
-  const search = newsSearch ? (query => newsSearch(query)) : async (query, engine) => {
-    if (engine === "naver") {
-      const { html } = await fetchPage(`https://search.naver.com/search.naver?where=news&sort=0${naverRange}&query=${encodeURIComponent(query)}`, { fetchImpl, check });
+  // 지정일시 당일~다음 날만 보는 좁은 검색(공표 매체가 지정일시에 올린 기사를 찾기 위해)
+  const designatedRange = meta.designatedAt ? `&pd=3&ds=${kstDay(meta.designatedAt)}&de=${kstDay(meta.designatedAt + DAY)}` : naverRange;
+  const search = newsSearch ? ((query, engine) => newsSearch(query, engine)) : async (query, engine) => {
+    if (engine === "naver" || engine === "naver-day") {
+      const range = engine === "naver-day" ? designatedRange : naverRange;
+      const { html } = await fetchPage(`https://search.naver.com/search.naver?where=news&sort=${engine === "naver-day" ? 2 : 0}${range}&query=${encodeURIComponent(query)}`, { fetchImpl, check });
       return parseNaverNews(html).map(item => ({ ...item, engine }));
     }
     const { html } = await fetchPage(`https://www.bing.com/news/search?format=rss&count=30&q=${encodeURIComponent(query)}`, { fetchImpl, check });
     return parseNewsRss(html).map(item => ({ ...item, engine }));
   };
-  const A = meta.agencyCore, outletName = meta.outletCore || meta.requesterCore;
+  const A = meta.agencyCore || "", outletName = meta.outletCore || meta.requesterCore || "";
   const topics = topicsOf(pdfs).slice(0, 8);
-  const bingQueries = [`${A} ${outletName}`, `${A} 여론조사`, `${outletName} ${A} 의뢰`, `${A} 조사`, ...topics.map(t => `${A} ${t}`)];
-  const naverQueries = [`"${A}"`, `${A} ${outletName}`, `${outletName} 여론조사`, ...(meta.requesterCore && meta.requesterCore !== outletName ? [`${meta.requesterCore} ${A}`] : []),
-    ...topics.slice(0, 6).map(t => `${A} ${t}`), ...topics.slice(0, 3).map(t => `${outletName} ${t}`)];
-  const jobs = [...new Set(bingQueries.filter(q => q.trim()))].map(q => [q, "bing"]);
-  if (!newsSearch) jobs.push(...[...new Set(naverQueries.filter(q => q.trim()))].map(q => [q, "naver"]));
+  const q = (...parts) => parts.every(Boolean) ? parts.join(" ") : null;
+  // ① 매체명 + 지정일시: 지정일시 당일~다음 날 사이에 공표 매체 이름으로 나온 기사(최신순)
+  const dayQueries = [`"${outletName}" 여론조사`, q(outletName, "조사"), ...topics.slice(0, 4).map(t => q(outletName, t)), q(outletName, A)];
+  // ② 넓은 검색(인용 기사 포함): 조사기관명·매체명·문항 주제
+  const bingQueries = [q(outletName, "여론조사"), q(A, outletName), q(A, "여론조사"), q(outletName, A, "의뢰"), q(A, "조사"), ...topics.map(t => q(A, t)), ...topics.slice(0, 3).map(t => q(outletName, t))];
+  const naverQueries = [A && `"${A}"`, q(A, outletName), q(outletName, "여론조사"), ...(meta.requesterCore && meta.requesterCore !== outletName ? [q(meta.requesterCore, A)] : []),
+    ...topics.slice(0, 6).map(t => q(A, t)), ...topics.slice(0, 3).map(t => q(outletName, t))];
+  const uniq = list => [...new Set(list.filter(x => x && x.replace(/["\s]/g, "")))];
+  const jobs = uniq(bingQueries).map(x => [x, "bing"]);
+  jobs.push(...uniq(dayQueries).map(x => [x, "naver-day"]), ...uniq(naverQueries).map(x => [x, "naver"]));
   const found = new Map(); // url → 검색 결과(몇 개 검색어에서 나왔는지 hits)
   const add = item => {
     const key = item.url.replace(/[?&](?:ref|sc|utm_[a-z]+)=[^&]*/g, "").replace(/\?$/, "");
     const prev = found.get(key);
-    if (prev) { prev.hits++; prev.source ||= item.source; prev.title ||= item.title; prev.published ??= item.published; }
-    else found.set(key, { ...item, url: key, hits: 1 });
+    const day = item.engine === "naver-day";
+    if (prev) { prev.hits++; prev.source ||= item.source; prev.title ||= item.title; prev.published ??= item.published; prev.day ||= day; }
+    else found.set(key, { ...item, url: key, hits: 1, day });
   };
   for (const items of await pool(jobs, 4, ([q, engine]) => search(q, engine).catch(() => []))) for (const item of items || []) add(item);
 
@@ -299,73 +415,147 @@ export async function discoverArticles({ pdfs, kind = "initial", fetchImpl = fet
   const homes = new Map(meta.outletDomain ? [[meta.outletDomain, `http://www.${meta.outletDomain}/`]] : []);
   for (const it of found.values()) if (isOutletName(it.source) && !homes.has(hostOf(it.url))) homes.set(hostOf(it.url), new URL(it.url).origin + "/");
   const outletHosts = new Set(homes.keys());
-  if (homes.size) for (const item of await crawlOutlet([...homes.values()], homeHints(pdfs, meta, topics), { fetchImpl, check })) add(item);
+  const crawled = homes.size ? await crawlOutlet([...homes.values()], homeHints(pdfs, meta, topics), { fetchImpl, check }) : [];
+  for (const item of crawled) add(item);
 
   const inWindow = t => !t || ((from === null || t >= from - DAY) && (until === null || t <= until));
   const priority = it => (outletHosts.has(hostOf(it.url)) ? 100 : 0) + (it.crawled ? it.hint * 5 : 0) + it.hits * 3
-    + (squeeze(`${it.title} ${it.description || ""}`).includes(A) ? 5 : 0);
+    + (A && squeeze(`${it.title} ${it.description || ""}`).includes(A) ? 5 : 0) + (it.day && isOutletName(it.source) ? 20 : 0);
   let queue = [...found.values()].filter(it => inWindow(it.published)).sort((a, b) => priority(b) - priority(a)).slice(0, 60);
   const results = new Map();
   // 한 사이트에 요청이 몰리면 막힌다(2026-11-22 천지일보 HTTP 403 실측). 사이트마다 동시 2건, 공표 매체 20건·그 외 4건까지.
   const gates = new Map();
   const gate = async host => {
     const g = gates.get(host) || gates.set(host, { active: 0, used: 0, waiting: [] }).get(host);
-    if (g.used >= (outletHosts.has(host) ? 20 : 4)) return null;
+    if (g.used >= (outletHosts.has(host) ? 60 : 4)) return null;
     g.used++;
     if (g.active >= 2) await new Promise(resolve => g.waiting.push(resolve));
     g.active++;
     return () => { g.active--; g.waiting.shift()?.(); };
   };
+  // 지정일시와 게시 시각 비교. 시각까지 알면 분 단위, 날짜만 알면 날짜로 비교한다.
+  // 지정일시보다 이른 게시는 확인할 거리라 표시만 하고(판정 아님), 사이트 표시 시각 기준임을 밝힌다.
+  // 수정 시각만 아는 기사는 실제 게시가 그보다 이르므로, 수정 시각이 지정일시 전일 때만 '일찍'이라 말할 수 있다.
+  const timing = (published, precise, kind = "posted") => {
+    if (!meta.designatedAt || published === null) return { early: false, minutesFromDesignated: null, timeBasis: kind };
+    if (!precise) return { early: kstDay(published) < kstDay(meta.designatedAt), minutesFromDesignated: null, timeBasis: kind };
+    const minutes = Math.round((published - meta.designatedAt) / 60000);
+    return { early: minutes < 0, minutesFromDesignated: minutes, timeBasis: kind };
+  };
+  const timeline = new Map(); // 공표 매체 기사 주소 → 게시(또는 수정) 시각: 지정일시 찾아가기의 출발점
   const examine = async it => {
-    if (Date.now() - started > budgetMs) return null;
+    if (Date.now() - started > budgetMs + (it.seek ? 45000 : 0)) return null;
     const release = await gate(hostOf(it.url));
     if (!release) return null;
     try {
       const page = await fetchPage(it.url, { fetchImpl, check });
       const article = articleTextFromHtml(page.html);
+      const host = hostOf(page.url);
+      if (outletHosts.has(host) && article.published !== null && article.publishedPrecise) timeline.set(page.url, article.published);
       if (article.published && !inWindow(article.published)) return null;
       const score = scoreArticle(article.text, pdfs, meta);
-      const host = hostOf(page.url);
       const fromOutlet = score.byline || outletHosts.has(host) || (meta.outletDomain && sameSite(page.url, meta.outletDomain))
         || isOutletName(it.source) || meta.outletCores.some(o => o.length >= 3 && squeeze(article.siteName).includes(o));
       const siteName = metaSiteName(article.siteName);
+      const published = article.published ?? it.published ?? null;
+      const precise = article.published !== null ? article.publishedPrecise : it.published != null;
+      const basis = article.published !== null ? article.publishedKind : "posted";
+      // 공표 매체가 지정일시 무렵(전날~이틀 뒤)에 올린 기사이고 등록값·결과표 수치가 맞으면, 조사기관명이 빠져 있어도
+      // 이 조사 기사로 본다(조사기관명 누락은 검토 단계에서 '누락 의심'으로 따로 잡힌다).
+      const nearDesignated = meta.designatedAt && published !== null && published >= meta.designatedAt - DAY && published <= meta.designatedAt + 2 * DAY;
+      const matches = score.matches || (fromOutlet && nearDesignated && (score.registrationHits >= 2 || (score.greens >= 3 && score.reds * 2 <= score.greens)));
       return { url: page.url, title: article.title || it.title, source: it.source || (fromOutlet ? meta.outlet : siteName) || host,
-        published: article.published || it.published, host, ...score, fromOutlet };
+        published, publishedPrecise: precise, host, ...score, matches, fromOutlet, ...timing(published, precise, basis), ...(it.seek ? { sought: true } : {}) };
     } catch (error) {
       // 공표 매체 기사로 보이는데 본문을 못 열었으면(접속 차단 등) '본문 확인 실패' 후보로 남긴다.
       const host = hostOf(it.url);
-      if (!it.neighbor && (outletHosts.has(host) || isOutletName(it.source)) && (it.crawled || squeeze(`${it.title} ${it.description || ""}`).includes(A))) {
-        return { url: it.url, title: it.title, source: it.source || meta.outlet || host, published: it.published, host, fromOutlet: true,
-          unverified: true, error: error.message, matches: false, greens: 0, reds: 0, registrationHits: 0, score: 0, facts: {} };
+      const outletItem = outletHosts.has(host) || isOutletName(it.source);
+      const titled = !!A && squeeze(`${it.title} ${it.description || ""}`).includes(A);
+      // 검색 결과 제목에 조사기관명이 있는 기사는 본문을 못 열어도(사이트 차단) 후보로 남긴다. 검색엔진이 매체 이름을
+      // 영문("everynews")으로 줘서 공표 매체인지 모를 수 있으니 담당자가 고를 수 있게 한다(2026-11-22 에브리뉴스 403).
+      // 접속 차단·시간 초과처럼 '기사는 있는데 못 연' 경우만(없는 주소 404, 내부망 차단 등은 버린다).
+      const blocked = /^HTTP (?:40[0-389]|429|5\d\d)|timeout|aborted|ECONNRESET|socket/i.test(error.message);
+      if (!it.neighbor && blocked && ((outletItem && (it.crawled || it.day || titled)) || (titled && it.published != null))) {
+        return { url: it.url, title: it.title, source: it.source || (outletItem ? meta.outlet : "") || host, published: it.published, host, fromOutlet: outletItem,
+          unverified: true, error: error.message, matches: false, greens: 0, reds: 0, registrationHits: 0, score: 0, facts: {}, ...timing(it.published ?? null, it.published != null) };
       }
       return null;
     } finally { release(); }
   };
   // 공표 매체 기사가 맞으면 앞뒤 번호를 두 번까지 넓혀 확인한다(올리서치처럼 문항별 기사가 8건씩 연속으로 올라옴).
-  for (let round = 0; round < 3 && queue.length; round++) {
-    for (const c of await pool(queue, 8, examine)) if (c && !results.has(c.url)) results.set(c.url, c);
-    const tried = new Set([...found.keys(), ...results.keys()]);
-    const next = [];
-    for (const c of results.values()) {
-      if (!c.matches || !c.fromOutlet || c.expanded) continue;
-      c.expanded = true;
-      for (const url of neighborUrls(c.url)) if (!tried.has(url)) { tried.add(url); found.set(url, { url, title: "", source: c.source, published: c.published, neighbor: true }); next.push(found.get(url)); }
+  const expand = async (queue, seek = false) => {
+    for (let round = 0; round < 3 && queue.length; round++) {
+      for (const c of await pool(queue, seek ? 2 : 8, examine)) if (c && !results.has(c.url)) results.set(c.url, c);
+      const tried = new Set([...found.keys(), ...results.keys()]);
+      const next = [];
+      for (const c of results.values()) {
+        if (!c.matches || !c.fromOutlet || c.expanded) continue;
+        c.expanded = true;
+        for (const url of neighborUrls(c.url)) if (!tried.has(url)) { tried.add(url); found.set(url, { url, title: "", source: c.source, published: c.published, neighbor: true, seek }); next.push(found.get(url)); }
+      }
+      queue = next.slice(0, 30);
     }
-    queue = next.slice(0, 30);
+  };
+  await expand(queue);
+
+  // 검색·첫 화면으로 지정일시 무렵의 공표 매체 기사를 못 찾았으면, 매체 사이트에서 지정일시의 기사 번호를 직접 찾아간다.
+  const nearFound = () => [...results.values()].some(c => c.fromOutlet && c.matches && !c.unverified && c.published != null
+    && Math.abs(c.published - meta.designatedAt) <= 6 * 3600e3);
+  const seekLog = [];
+  if (meta.designatedAt && outletHosts.size && !nearFound()) {
+    const openTime = async url => {
+      await new Promise(resolve => setTimeout(resolve, 150)); // 사이트 부담 줄이기
+      const page = await fetchPage(url, { fetchImpl, check, timeout: 10000 });
+      const a = articleTextFromHtml(page.html);
+      if (a.published === null || !a.publishedPrecise) return null;
+      timeline.set(page.url, a.published);
+      return a.published;
+    };
+    for (const host of outletHosts) {
+      if (Date.now() - started > budgetMs + 30000) break;
+      let points = [...timeline].filter(([u]) => hostOf(u) === host).map(([url, time]) => ({ url, time, ...articleId(url) })).filter(p => p.id);
+      if (!points.length) {
+        for (const url of (crawled.anchors || []).filter(u => hostOf(u) === host).slice(0, 2)) {
+          const time = await openTime(url).catch(() => null);
+          if (time) points.push({ url, time, ...articleId(url) });
+        }
+      }
+      if (!points.length) { seekLog.push({ host, error: "게시 시각을 아는 기사가 없어 번호를 찾아갈 수 없음" }); continue; }
+      // 주소 형식이 가장 많은 것 하나로 찾는다
+      const counts = new Map();
+      for (const p of points) counts.set(p.pattern, (counts.get(p.pattern) || 0) + 1);
+      const pattern = [...counts].sort((a, b) => b[1] - a[1])[0][0];
+      points = points.filter(p => p.pattern === pattern);
+      const template = points[0];
+      const sought = await seekByTime({ points, target: meta.designatedAt - 30 * 60e3, open: id => openTime(template.with(id)), maxProbes: 40 });
+      seekLog.push({ host, id: sought?.id ?? null, probes: sought?.probes ?? 0 });
+      if (!sought?.id) continue;
+      const tried = new Set([...found.keys(), ...results.keys()]);
+      const scan = [];
+      for (let id = sought.id - 3; id <= sought.id + 24; id++) {
+        const url = template.with(id);
+        if (tried.has(url)) continue;
+        found.set(url, { url, title: "", source: meta.outlet || "", published: null, neighbor: true, seek: true });
+        scan.push(found.get(url));
+      }
+      await expand(scan, true);
+    }
   }
 
   const valid = [...results.values()].filter(c => c.matches || c.unverified);
   for (const c of valid) { delete c.expanded; if (!c.fromOutlet && outletHosts.has(c.host)) c.fromOutlet = true; }
   const near = c => meta.designatedAt && c.published ? Math.abs(c.published - meta.designatedAt) : Infinity;
+  // 최초 공표: 공표 매체 기사 중 지정일시에 가장 가까운 기사가 1순위(게시 시각을 모르는 기사는 뒤로).
+  // 인용 공표: 다른 매체 기사 중 점수(대조 결과)가 높은 순.
   valid.sort((a, b) => (kind === "initial" ? (b.fromOutlet - a.fromOutlet) : (a.fromOutlet - b.fromOutlet)) || (!!a.unverified - !!b.unverified)
-    || (b.score - a.score) || (near(a) - near(b)));
+    || (kind === "initial" && a.fromOutlet ? (near(a) - near(b)) || (b.score - a.score) : (b.score - a.score) || (near(a) - near(b))));
   const candidates = valid.slice(0, 30);
   const best = candidates.find(c => (kind === "initial" ? c.fromOutlet : !c.fromOutlet) && !c.unverified)
-    || (kind === "initial" ? candidates.find(c => c.unverified) : null) || null;
+    || (kind === "initial" ? candidates.find(c => c.unverified && c.fromOutlet) : null) || null;
   const message = best ? null : candidates.length
     ? (kind === "initial" ? "공표 매체의 기사를 찾지 못했습니다. 아래는 이 조사를 인용한 다른 매체 기사입니다." : "다른 매체의 인용 기사를 찾지 못했습니다. 아래는 공표 매체 기사입니다.")
     : "이 조사를 보도한 기사를 찾지 못했습니다. 기사 URL을 직접 입력하세요.";
   return { meta: { number: meta.number, outlet: meta.outlet, outletDomain: meta.outletDomain, agency: meta.agency, designatedAt: meta.designatedAt },
     candidates, best, message, searched: results.size,
-    counts: { initial: candidates.filter(c => c.fromOutlet).length, citation: candidates.filter(c => !c.fromOutlet).length, unverified: candidates.filter(c => c.unverified).length } };
+    seek: seekLog, counts: { initial: candidates.filter(c => c.fromOutlet).length, citation: candidates.filter(c => !c.fromOutlet).length, unverified: candidates.filter(c => c.unverified).length } };
 }
