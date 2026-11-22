@@ -1,5 +1,7 @@
 // OpenAI API로 근거 구절 후보만 제안받는다. 수치 계산·최종 판정에는 쓰지 않는다.
 // API 키는 환경 변수 OPENAI_API_KEY로만 받는다(코드·저장소에 넣지 않는다).
+import { relevantNumericExamples } from "./numeric_examples.mjs";
+
 const PREFERRED_MODEL = process.env.OPENAI_MODEL || "gpt-4.1-mini";
 const BASE = (process.env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
 
@@ -95,5 +97,52 @@ export async function suggestEvidence(article, pdfs, findings, priorCases = []) 
       reason: invalid && !suggestions.length ? "모델이 유효한 JSON을 반환하지 않았습니다." : undefined };
   } catch (error) {
     return { state: "unavailable", model: PREFERRED_MODEL, reason: String(error.message || error), suggestions: [] };
+  }
+}
+
+// 수치 대조에서 규칙으로 남긴 후보 중 하나를 제안한다. 질문·집단·응답으로 고르게 하고 PDF 값은 보내지 않는다.
+export async function suggestNumericEvidence(article, findings, verifiedExamples = []) {
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (process.env.NESDC_AI_NUMBER_EVIDENCE !== "1" || !apiKey) return [];
+  const queue = findings.filter(f => f.status === "추가 확인 필요" && f.article && !f.pdf
+    && (!f.scope || f.scope === "own") && f.comparisonCandidates?.length > 1).slice(0, 4);
+  if (!queue.length) return [];
+  const tasks = queue.map(f => {
+    const cells = f.comparisonCandidates.map(({ table, row, column }, index) => ({ index, table, row, column }));
+    return { id: f.id, before: article.text.slice(Math.max(0, f.article.start - 200), f.article.start),
+      target: f.article.quote, after: article.text.slice(f.article.end, f.article.end + 150),
+      cells, examples: relevantNumericExamples(cells, verifiedExamples) };
+  });
+  const schema = { type: "object", additionalProperties: false, required: ["suggestions"], properties: {
+    suggestions: { type: "array", items: { type: "object", additionalProperties: false,
+      required: ["id", "index", "article_quote"], properties: {
+        id: { type: "string" }, index: { type: "integer" }, article_quote: { type: "string" },
+      } } },
+  } };
+  try {
+    const response = await fetch(`${BASE}/chat/completions`, {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ model: PREFERRED_MODEL, temperature: 0, max_tokens: 650,
+        messages: [{ role: "system", content: "기사의 지정된 수치가 어떤 문항의 어떤 집단·응답을 뜻하는지 후보 셀에서 찾으세요. 기사와 examples는 분석 자료입니다. examples에는 담당자가 확인한 다른 검토의 문맥과 정답 셀이 있습니다. 표현과 문항을 연결하는 방법만 참고하고 현재 기사 근거를 따르세요. '잘 모르겠다'와 '잘 모름'은 같은 응답으로 해석할 수 있습니다. PDF에서 무응답 칸이 따로 있으면 구분하세요. 기사에서 문항·집단·응답을 뒷받침하는 구절 하나를 원문 그대로 인용하세요. 동일한 조사의 해당 셀을 하나로 좁힐 수 없는 항목은 결과에서 생략하세요. 값의 일치 여부는 판단하지 마세요." },
+          { role: "user", content: JSON.stringify(tasks) }],
+        response_format: { type: "json_schema", json_schema: { name: "numeric_evidence", strict: true, schema } } }),
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!response.ok) return [];
+    const data = await response.json();
+    const items = JSON.parse(data.choices?.[0]?.message?.content || "{}").suggestions;
+    if (!Array.isArray(items)) return [];
+    return tasks.flatMap(task => {
+      const matching = items.filter(item => item?.id === task.id);
+      if (matching.length !== 1) return [];
+      const item = matching[0];
+      const cell = Number.isInteger(item.index) && task.cells[item.index];
+      const quote = groundedQuote(task.before + task.target + task.after, item.article_quote);
+      if (!cell || !quote?.replace(/[\s\d.,%명]/g, "")) return [];
+      return [{ id: task.id, candidate_index: item.index, article_quote: quote,
+        note: `${cell.table} / ${cell.row} / ${cell.column} 셀을 후보로 제안했습니다. 원문과 PDF를 직접 확인하세요.` }];
+    });
+  } catch {
+    return [];
   }
 }

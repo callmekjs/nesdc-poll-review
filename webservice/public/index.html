@@ -14,6 +14,7 @@ body:not(.admin) .admin-only{display:none!important}
 #findingDetail{margin:8px 2px 0;padding:8px 10px;background:#f6f8fa;border-radius:6px;color:#33404f;font-size:13px;min-height:20px}
 #inputPanel.collapsed .inputs,#inputPanel.collapsed #runBar{display:none}#inputPanel:not(.collapsed) #reopenBar{display:none}
 .field{min-width:0}#reopenBar{display:flex;gap:10px;align-items:center;font-size:13px}
+#pdfScroll.picking-cell #pdfMarks .pdfbox{pointer-events:none}
 .adminbar{text-align:right;margin:6px 0 0}#logoutForm{display:inline;margin-right:12px}#logoutForm[hidden]{display:none}.adminbar button{font-size:12px;border:0;background:none;color:#7a8794;text-decoration:underline;padding:2px}
 @media(max-width:850px){.scroll,#originalFrame{height:82vh;min-height:480px}}
 </style>
@@ -47,7 +48,7 @@ body:not(.admin) .admin-only{display:none!important}
     <div class="pane"><div class="panehead"><b>등록자료</b><select id="pdfRole"><option value="registration">등록현황</option><option value="questionnaire">질문지</option><option value="statistics">결과통계표</option></select><button id="prevPage">◀</button><span id="pageLabel">1 / 1</span><button id="nextPage">▶</button><button id="pdfDown">−</button><button id="pdfUp">＋</button><button id="pdfFitBtn">폭 맞춤</button></div><div id="pdfScroll" class="scroll" style="text-align:center"><div id="pdfPage" class="pdfpage"><canvas id="pdfCanvas"></canvas><div id="pdfMarks"></div><div id="pdfBox" class="pdfbox" hidden></div></div><p id="pdfMessage" class="muted"></p></div></div>
   </div>
   <p class="muted" id="findingDetail"></p>
-  <div id="feedback" class="admin-only"><h2>담당자 수정</h2><div class="actions"><select id="correctedStatus"><option>충족·일치</option><option>누락 의심</option><option>수치 불일치</option><option>내용 불일치</option><option>추가 확인 필요</option><option>비해당</option><option>추출 실패</option></select><input id="errorType" placeholder="오류 유형 (예: 위치 오류)"><label><input id="verified" type="checkbox"> 근거 확인</label></div><div class="actions"><input id="correctedQuote" style="width:100%" placeholder="올바른 원문 구절 (근거 확인 시 필수)"></div><textarea id="feedbackNote" placeholder="수정 이유와 올바른 위치"></textarea><div class="actions"><button id="saveFeedback">수정 저장</button><span id="feedbackStatus"></span></div></div>
+  <div id="feedback" class="admin-only"><h2>담당자 수정</h2><div class="actions"><select id="correctedStatus"><option>충족·일치</option><option>누락 의심</option><option>수치 불일치</option><option>내용 불일치</option><option>추가 확인 필요</option><option>비해당</option><option>추출 실패</option></select><input id="errorType" placeholder="오류 유형 (예: 위치 오류)"><label><input id="verified" type="checkbox"> 근거 확인</label></div><div id="feedbackCell" hidden><button id="pickFeedbackCell" type="button">정답 PDF 셀 선택</button> <span id="feedbackCellStatus" class="muted" role="status"></span></div><div class="actions"><input id="correctedQuote" style="width:100%" placeholder="올바른 원문 구절 (근거 확인 시 필수)"></div><textarea id="feedbackNote" placeholder="수정 이유와 올바른 위치"></textarea><div class="actions"><button id="saveFeedback">수정 저장</button><span id="feedbackStatus"></span></div></div>
 </section>
 <section class="panel admin-only" id="accuracyPanel"><h2>정확도 <small class="muted">목표 90% 이상 · 담당자가 "검토 완료"한 사례만 계산</small></h2><div id="accuracyOverall" class="summary"></div><div style="max-height:320px;overflow:auto"><table><thead><tr><th>사례</th><th>판정 수</th><th>오답</th><th>정확도</th><th>거짓 빨강</th><th>틀린 초록</th><th>놓친 회색</th><th>표시 못함</th><th>상태</th></tr></thead><tbody id="accuracyRows"></tbody></table></div><p class="muted" style="font-size:12px;margin:8px 0 0">사용법: 결과를 하나씩 확인하고 틀린 판정만 "담당자 수정"으로 고친 뒤 "이 사례 검토 완료"를 누르세요. 고치지 않은 판정은 맞은 것으로 계산합니다. 기사에 PDF와 대조해야 할 수치·항목이 있는데 도구가 네모조차 치지 못했다면 그 개수를 "표시하지 못한" 칸에 적으세요(오답으로 셉니다). 판정은 같아도 엉뚱한 칸과 비교했다면 오류 유형(예: 위치 오류)을 적어 저장하면 오답으로 셉니다.</p></section>
 <section class="panel admin-only"><h2>검토 History</h2><div id="historyList" class="muted">불러오는 중…</div></section>
@@ -124,9 +125,78 @@ function showOriginal(){if(!current?.article.url&&current?.article.source!=='pdf
 const pdfDocs=new Map();let pdfDocKey=null,pdfRenderTask=null;
 async function openPdf(){if(!current||!pdfjs)return;const role=$('pdfRole').value;const key=current.id+'/'+role;const serial=++renderSerial;if(!pdfDocs.has(key))pdfDocs.set(key,pdfjs.getDocument(`/api/reviews/${current.id}/files/${role}`).promise);const doc=await pdfDocs.get(key);if(serial!==renderSerial)return;pdfDoc=doc;pdfDocKey=key;pdfPage=Math.min(Math.max(pdfPage,1),pdfDoc.numPages);await renderPdf();}
 async function renderPdf(){if(!pdfDoc)return;if(current&&pdfDocKey!==current.id+'/'+$('pdfRole').value)return openPdf();const serial=++renderSerial;const page=await pdfDoc.getPage(pdfPage);if(serial!==renderSerial)return;if(pdfFit){const base=page.getViewport({scale:1});pdfScale=Math.max(.5,Math.min(3,($('pdfScroll').clientWidth-32)/base.width));}const viewport=page.getViewport({scale:pdfScale});if(pdfRenderTask){pdfRenderTask.cancel();try{await pdfRenderTask.promise}catch{}}if(serial!==renderSerial)return;const canvas=$('pdfCanvas');canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);canvas.style.width=viewport.width+'px';canvas.style.height=viewport.height+'px';const task=page.render({canvasContext:canvas.getContext('2d'),viewport});pdfRenderTask=task;try{await task.promise}catch(e){if(e?.name==='RenderingCancelledException')return;throw e}finally{if(pdfRenderTask===task)pdfRenderTask=null}if(serial!==renderSerial)return;$('pageLabel').textContent=`${pdfPage} / ${pdfDoc.numPages}`;drawPdfMarks();const box=$('pdfBox');const anchor=pdfAnchor&&pdfAnchor.role===$('pdfRole').value&&pdfAnchor.page===pdfPage?pdfAnchor:null;if(anchor?.rect){placeBox(box,anchor.rect);box.className='pdfbox sel '+(selected?markClass(selected.status):'');box.innerHTML=selected&&markClass(selected.status)==='issue'?`<span class="pdftag">기사 ${esc(selected.article?.quote||'')}</span>`:'';box.hidden=false;$('pdfMessage').textContent='';{const ps=$('pdfScroll');const br=box.getBoundingClientRect(),pr=ps.getBoundingClientRect();ps.scrollTop+=br.top-pr.top-ps.clientHeight/3;ps.scrollLeft+=br.left-pr.left-ps.clientWidth/3;}}else{box.hidden=true;$('pdfMessage').textContent=anchor?'이 페이지의 근거 구절 위치를 특정하지 못했습니다.':'PDF 페이지를 직접 확인하세요.';}}
-async function selectFinding(id){selected=current.findings.find(f=>f.id===id);if(!selected)return;document.querySelectorAll('#findings tr').forEach(r=>r.classList.toggle('selected',r.dataset.id===id));document.querySelectorAll('.mark').forEach(m=>m.classList.remove('active'));showCopy();const mark=$('mark-'+id);if(mark){mark.classList.add('active');const sc=$('articleScroll');sc.scrollTop+=mark.getBoundingClientRect().top-sc.getBoundingClientRect().top-sc.clientHeight/2;}pdfAnchor=selected.pdf;if(pdfAnchor){$('pdfRole').value=pdfAnchor.role;pdfPage=pdfAnchor.page;await openPdf();}else await renderPdf();const ai=current.ai.suggestions.find(s=>s.id===id);$('findingDetail').textContent=selected.detail+(ai?` · AI 근거 후보: 기사 "${ai.article_quote||'없음'}", PDF "${ai.pdf_quote?.quote||'없음'}". ${ai.note}`:'');$('correctedStatus').value=selected.status;$('correctedQuote').value=selected.article?.quote||selected.pdf?.quote||'';$('feedbackStatus').textContent='';}
+let correctedCell=null,pickingFeedbackCell=false;
+function resetFeedbackCell(){
+  correctedCell=null;pickingFeedbackCell=false;
+  $('pdfCanvas').style.cursor='';
+  $('pdfScroll').classList.remove('picking-cell');
+  $('feedbackCellStatus').textContent='';
+  $('feedbackCell').hidden=!selected?.id.startsWith('number-')||!/^([\d,]+(?:\.\d+)?)\s*%$/.test(selected.article?.quote||'')||
+    !!selected.registrationField||!!selected.changeKind||selected.comparisonReason==='approximate_expression'||!!(selected.scope&&selected.scope!=='own')||
+    !current.pdfs.statistics?.table_values?.length;
+}
+$('pickFeedbackCell').onclick=async()=>{
+  if($('feedbackCell').hidden)return;
+  pickingFeedbackCell=true;
+  $('pdfCanvas').style.cursor='crosshair';
+  $('pdfScroll').classList.add('picking-cell');
+  $('feedbackCellStatus').textContent='결과통계표에서 정답 셀을 누르세요.';
+  if($('pdfRole').value!=='statistics'){
+    $('pdfRole').value='statistics';
+    pdfPage=1;pdfAnchor=null;
+    await openPdf();
+  }
+  $('pdfScroll').scrollIntoView({block:'nearest'});
+};
+$('pdfCanvas').onclick=async event=>{
+  if(!pickingFeedbackCell||$('pdfRole').value!=='statistics'||pdfDocKey!==current.id+'/statistics')return;
+  const bounds=$('pdfCanvas').getBoundingClientRect();
+  const x=(event.clientX-bounds.left)/pdfScale,y=(event.clientY-bounds.top)/pdfScale;
+  const cells=current.pdfs.statistics.table_values.filter(c=>c.page===pdfPage&&c.unit==='%'&&c.source==='detected_table'&&c.table_title&&c.rect&&
+    x>=c.rect[0]&&y>=c.rect[1]&&x<c.rect[2]&&y<c.rect[3]);
+  if(cells.length!==1){$('feedbackCellStatus').textContent='제목이 있는 표에서 비율이 적힌 셀을 눌러주세요.';return;}
+  const cell=cells[0];
+  correctedCell={page:cell.page,rect:cell.rect};
+  pickingFeedbackCell=false;
+  $('pdfCanvas').style.cursor='';
+  $('pdfScroll').classList.remove('picking-cell');
+  $('verified').checked=false;
+  $('feedbackCellStatus').textContent=`${cell.page}쪽 · ${cell.table_title} / ${cell.row_label} / ${cell.column_label}`;
+  pdfAnchor={role:'statistics',...correctedCell};
+  await renderPdf();
+};
+async function selectFinding(id){
+  const finding=current.findings.find(f=>f.id===id);
+  if(!finding)return;
+  if(selected!==finding){
+    selected=finding;
+    resetFeedbackCell();
+    $('correctedStatus').value=finding.status;
+    $('correctedQuote').value=finding.article?.quote||finding.pdf?.quote||'';
+    $('errorType').value='';$('feedbackNote').value='';$('verified').checked=false;$('feedbackStatus').textContent='';
+  }
+  document.querySelectorAll('#findings tr').forEach(r=>r.classList.toggle('selected',r.dataset.id===id));
+  document.querySelectorAll('.mark').forEach(m=>m.classList.remove('active'));
+  showCopy();
+  const mark=$('mark-'+id);
+  if(mark){mark.classList.add('active');const sc=$('articleScroll');sc.scrollTop+=mark.getBoundingClientRect().top-sc.getBoundingClientRect().top-sc.clientHeight/2;}
+  pdfAnchor=correctedCell?{role:'statistics',...correctedCell}:finding.pdf;
+  if(pdfAnchor){$('pdfRole').value=pdfAnchor.role;pdfPage=pdfAnchor.page;await openPdf();}else await renderPdf();
+  if(selected!==finding)return;
+  const ai=current.ai.suggestions.find(s=>s.id===id);
+  $('findingDetail').textContent=finding.detail+(ai?` · AI 근거 후보: 기사 "${ai.article_quote||'없음'}", PDF "${ai.pdf_quote?.quote||'없음'}". ${ai.note}`:'');
+}
 async function loadHistory(){const response=await fetch('/api/reviews');const rows=await response.json();$('historyList').innerHTML=rows.length?rows.map(r=>`<button class="history-item" data-id="${esc(r.id)}">${esc(new Date(r.created_at).toLocaleString())} · ${esc(r.registration_number||'등록번호 미확인')} · ${esc(r.article_url||'업로드 기사')}</button>`).join(''):'저장된 검토가 없습니다.';$('historyList').querySelectorAll('button').forEach(b=>b.onclick=async()=>{const r=await fetch('/api/reviews/'+b.dataset.id);await showReview(await r.json());});}
-async function saveFeedback(){if(!selected)return;const body={finding_id:selected.id,corrected_status:$('correctedStatus').value,error_type:$('errorType').value,corrected_quote:$('correctedQuote').value,note:$('feedbackNote').value,verified:$('verified').checked};const response=await fetch(`/api/reviews/${current.id}/feedback`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const data=await response.json();$('feedbackStatus').textContent=response.ok?'수정 이력을 저장했습니다.':data.error;if(response.ok)loadAccuracy();}
+async function saveFeedback(){
+  if(!selected)return;
+  const finding=selected;
+  const body={finding_id:finding.id,corrected_status:$('correctedStatus').value,error_type:$('errorType').value,corrected_quote:$('correctedQuote').value,
+    note:$('feedbackNote').value,verified:$('verified').checked,corrected_cell:correctedCell};
+  const response=await fetch(`/api/reviews/${current.id}/feedback`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  const data=await response.json();
+  if(selected===finding)$('feedbackStatus').textContent=response.ok?(correctedCell?'검증한 정답 셀을 저장했습니다.':'수정 이력을 저장했습니다.'):data.error;
+  if(response.ok)loadAccuracy();
+}
 $('run').onclick=start;$('saveFeedback').onclick=saveFeedback;$('copyTab').onclick=showCopy;$('originalTab').onclick=showOriginal;$('pdfRole').onchange=()=>{pdfPage=1;pdfAnchor=null;openPdf()};$('prevPage').onclick=()=>{pdfPage=Math.max(1,pdfPage-1);renderPdf()};$('nextPage').onclick=()=>{pdfPage=Math.min(pdfDoc?.numPages||1,pdfPage+1);renderPdf()};$('pdfDown').onclick=()=>{pdfFit=false;pdfScale=Math.max(.5,pdfScale-.2);renderPdf()};$('pdfUp').onclick=()=>{pdfFit=false;pdfScale=Math.min(3,pdfScale+.2);renderPdf()};$('articleDown').onclick=()=>{articleScale=Math.max(.7,articleScale-.1);renderArticle()};$('articleUp').onclick=()=>{articleScale=Math.min(2,articleScale+.1);renderArticle()};loadHistory();
 // 화면 개편(2026-11-21): 관리자 보기 토글(브라우저에 기억), 입력 다시 열기, 폭 맞춤, 창 크기 변경 시 다시 맞춤
 function setAdmin(on){document.body.classList.toggle('admin',on);$('adminToggle').textContent=on?'관리자 보기 닫기':'관리자 보기 (검토 결과·정확도·History)';try{localStorage.setItem('nesdc-admin',on?'1':'0')}catch{}}

@@ -289,6 +289,14 @@ export function applyAiSuggestions(findings, ai, article, pdfs) {
   for (const suggestion of ai.suggestions || []) {
     const finding = findings.find(item => item.id === suggestion.id);
     if (!finding) continue;
+    if (finding.id.startsWith("number-")) {
+      const cell = Number.isInteger(suggestion.candidate_index) && finding.comparisonCandidates?.[suggestion.candidate_index];
+      if (finding.status === "추가 확인 필요" && !finding.pdf && cell) {
+        finding.pdf = cell;
+        finding.detail += " AI가 확인할 PDF 셀을 제안했습니다.";
+      }
+      continue;
+    }
     if (!finding.article && suggestion.article_quote) {
       // AI가 찾은 구절은 참고 정보로만 덧붙인다 — 판정(status)은 규칙 검사 결과를 그대로
       // 유지한다. 원문에 실제 있는 구절인지는 확인했지만, 그게 "맞는" 근거인지(의미가

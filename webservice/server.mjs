@@ -12,7 +12,8 @@ import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
 import { NOISE_SELECTORS, readArticleInPage } from "./lib/articletext.mjs";
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
-import { suggestEvidence } from "./lib/ai.mjs";
+import { suggestEvidence, suggestNumericEvidence } from "./lib/ai.mjs";
+import { verifiedNumericLocation } from "./lib/numeric_examples.mjs";
 import { createLogin, passwordProblem } from "./lib/auth.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -71,7 +72,7 @@ function uploaded(input, label) {
 const extractCache = new Map();
 const extractCacheDir = join(dataDir, "extract-cache");
 await mkdir(extractCacheDir, { recursive: true });
-const extractorVersion = createHash("sha256").update(await readFile(join(root, "extract_pdf.py"))).digest("hex").slice(0, 12);
+const extractorVersion = createHash("sha256").update("utf8-stream-v1").update(await readFile(join(root, "extract_pdf.py"))).digest("hex").slice(0, 12);
 async function pdfExtract(file) {
   if (extractCache.has(file.sha256)) return structuredClone(extractCache.get(file.sha256));
   const cacheFile = join(extractCacheDir, `${file.sha256}-${extractorVersion}.json`);
@@ -91,6 +92,9 @@ function pdfExtractRaw(file) {
       { windowsHide: true, env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
     let stdout = "", stderr = "";
     const timer = setTimeout(() => child.kill(), 180000);
+    // 한글의 UTF-8 바이트가 여러 조각으로 나뉘어도 이어서 디코딩한다.
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
     child.stdout.on("data", chunk => { stdout += chunk; if (stdout.length > 90_000_000) child.kill(); });
     child.stderr.on("data", chunk => { stderr += chunk; });
     child.on("error", reject);
@@ -188,6 +192,15 @@ function verifiedPriorCases(articleText) {
   return rows.filter(row => words.some(word => `${row.corrected_quote || ""} ${row.note || ""}`.includes(word))).slice(0, 3);
 }
 
+function verifiedNumericExamples() {
+  return db.prepare(`SELECT corrected_location FROM (
+    SELECT corrected_location, verified, created_at, rowid,
+      row_number() OVER (PARTITION BY review_id, finding_id ORDER BY created_at DESC, rowid DESC) AS newest
+    FROM feedback WHERE finding_id GLOB 'number-*'
+  ) WHERE newest = 1 AND verified = 1 AND json_valid(corrected_location) AND json_extract(corrected_location, '$.example') IS NOT NULL
+    ORDER BY created_at DESC, rowid DESC LIMIT 50`).all().map(row => JSON.parse(row.corrected_location).example);
+}
+
 app.get("/api/checklists", (_req, res) => res.json(DEFAULT_CHECKLISTS));
 app.post("/api/check", async (req, res) => {
   try {
@@ -234,7 +247,14 @@ app.post("/api/reviews", async (req, res) => {
       wirelessPercentage: wirelessPercentage === null || wirelessPercentage === undefined || wirelessPercentage === "" ? undefined : Number(wirelessPercentage) }));
     const priorCases = verifiedPriorCases(article.text);
     const ai = await timed("ai", async () => {
-      const suggestion = await suggestEvidence(article, pdfs, findings, priorCases);
+      const numericExamples = process.env.NESDC_AI_NUMBER_EVIDENCE === "1" && process.env.OPENAI_API_KEY ? verifiedNumericExamples() : [];
+      const [suggestion, numeric] = await Promise.all([
+        suggestEvidence(article, pdfs, findings, priorCases), suggestNumericEvidence(article, findings, numericExamples),
+      ]);
+      if (numeric.length) {
+        suggestion.suggestions.push(...numeric);
+        suggestion.state = "used";
+      }
       applyAiSuggestions(findings, suggestion, article, pdfs);
       return suggestion;
     });
@@ -272,14 +292,18 @@ app.post("/api/reviews/:id/feedback", (req, res) => {
   const row = db.prepare("SELECT result_json FROM reviews WHERE id=?").get(req.params.id);
   if (!row) return res.sendStatus(404);
   const result = JSON.parse(row.result_json);
-  const { finding_id, corrected_status, error_type, corrected_quote, note, verified } = req.body || {};
-  if (!result.findings.some(f => f.id === finding_id) || !["충족·일치", "누락 의심", "수치 불일치", "내용 불일치", "추가 확인 필요", "비해당", "추출 실패"].includes(corrected_status)) return res.status(400).json({ error: "수정 항목과 판정을 확인하세요." });
+  const { finding_id, corrected_status, error_type, corrected_quote, note, verified, corrected_cell } = req.body || {};
+  const original = result.findings.find(f => f.id === finding_id);
+  if (!original || !["충족·일치", "누락 의심", "수치 불일치", "내용 불일치", "추가 확인 필요", "비해당", "추출 실패"].includes(corrected_status)) return res.status(400).json({ error: "수정 항목과 판정을 확인하세요." });
   const quote = String(corrected_quote || "").slice(0, 500);
   if (verified && (!quote || ![result.article.text, ...Object.values(result.pdfs).flatMap(pdf => pdf.pages.map(p => p.text))].some(text => text.includes(quote)))) return res.status(400).json({ error: "검증된 사례에는 원문에 실제로 있는 근거 구절이 필요합니다." });
-  const original = result.findings.find(f => f.id === finding_id);
   const wrongLocation = JSON.stringify({ article: original.article, pdf: original.pdf });
   let correctedLocation = null;
-  if (quote) {
+  if (corrected_cell) {
+    const location = verified === true && verifiedNumericLocation(result, original, corrected_cell, corrected_status);
+    if (!location) return res.status(400).json({ error: "근거 확인을 체크하고, 판정과 맞는 문항의 비율 셀을 선택하세요." });
+    correctedLocation = JSON.stringify(location);
+  } else if (quote) {
     const articleIndex = result.article.text.indexOf(quote);
     if (articleIndex >= 0) correctedLocation = JSON.stringify({ source: "article", start: articleIndex, end: articleIndex + quote.length });
     else for (const [role, pdf] of Object.entries(result.pdfs)) {

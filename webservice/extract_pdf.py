@@ -3,6 +3,7 @@ import base64
 import concurrent.futures
 import contextlib
 import io
+from itertools import groupby
 import json
 import os
 import re
@@ -93,16 +94,10 @@ def extract_percentage_grid(table, grid, words, title, page_number, table_index)
     return values
 
 
-# 앞 페이지에서 이어받을 표 제목 자리표시(여러 프로세스로 나눠 추출할 때 합치면서 채운다).
-INHERIT = "<<앞 쪽 표 제목>>"
-
-
-def extract_range(raw, start, end, current_title=""):
-    """start~end-1 쪽을 추출한다. 반환: (pages, values, 마지막 표 제목)."""
+def extract_range(raw, start, end):
+    """start~end-1 쪽의 개별 표를 추출한다."""
     doc = fitz.open(stream=raw, filetype="pdf")
     pages, values = [], []
-    # current_title: 표가 다음 페이지로 이어질 때 제목 줄이 반복 인쇄되지 않는 경우가
-    # 많아, 새 제목을 찾을 때까지 직전 표의 제목을 그대로 이어서 쓴다(2026-11-20).
     for index in range(start, end):
         page = doc[index]
         text = page.get_text("text", sort=True)
@@ -124,7 +119,10 @@ def extract_range(raw, start, end, current_title=""):
                 tables = page.find_tables()
         except Exception:
             tables = []
+        previous_bottom = 0
         for table_index, table in enumerate(tables):
+            above = page.get_text("text", clip=fitz.Rect(0, previous_bottom, page.rect.width, table.bbox[1]), sort=True)
+            previous_bottom = table.bbox[3]
             # 표 하나가 특이한 형태(병합 셀 등)라 파싱 중 예외가 나도, 이 표만 건너뛰고
             # 나머지 표·페이지는 그대로 추출한다(2026-11-20: 표 하나의 오류가 PDF 전체
             # 추출 실패로 번지지 않도록).
@@ -137,22 +135,24 @@ def extract_range(raw, start, end, current_title=""):
                 for col_index in range(table.col_count):
                     parts = [str(grid[header][col_index] or "").strip() for header in range(header_rows)]
                     headers.append(" ".join(part for part in parts if part).replace("\n", " "))
-                above = page.get_text("text", clip=fitz.Rect(0, 0, page.rect.width, table.bbox[1]), sort=True)
                 grid_title = re.search(r"^\s*\d{1,2}\.\s*([^\n]+?)\s+\(\d+\)\s*$", above, re.M)
                 if (grid_title and table.col_count >= 6 and re.search(r"Base\s*=\s*전체.*단위:\s*%", grid[0][0] or "", re.S)
                         and all("사례수" in re.sub(r"\s+", "", h or "") for h in grid[0][2:4])):
-                    current_title = grid_title.group(1).strip()
-                    values.extend(extract_percentage_grid(table, grid, words, current_title, index + 1, table_index))
+                    title = grid_title.group(1).strip()
+                    values.extend(extract_percentage_grid(table, grid, words, title, index + 1, table_index))
                     continue
                 title_match = list(re.finditer(r"\[\s*표\s*\d+\s*\]\s*([^\n]+)", above))
+                if not title_match:
+                    # "교차표1_정당 지지도"처럼 '교차표/표+번호+밑줄' 형식(미디어토마토 17322). 같은 줄 앞에
+                    # "단위: %"가 함께 인쇄되므로 그 뒤의 제목만 잡는다. 이걸 놓치면 9쪽의 표가 전부
+                    # 제목 없는 한 표로 합쳐져 '잘 모름' 같은 열이 여러 표에서 겹쳐 회색이 된다(2026-11-22).
+                    title_match = list(re.finditer(r"(?<![가-힣])(?:교차표|결과표|표)\s*\d{1,2}\s*[_:]\s*([^\n]+?)\s*$", above, re.M))
                 if not title_match:
                     # 기관별로 표 제목이 "[표1] 제목" 대신 "1. 제목"처럼 번호+점으로만 나오는
                     # 경우가 있다(17368 결과표). 이 경우도 놓치면 표 제목이 전부 빈 문자열이 되어
                     # 서로 다른 표의 같은 이름 열("국민의힘" 등)이 구분되지 않는다(2026-11-20).
                     title_match = list(re.finditer(r"(?:^|\n)\s*\d{1,2}\.\s*([^\n]{2,40}?)\s*(?:\n|$)", above))
-                if title_match:
-                    current_title = title_match[-1].group(1).strip()
-                table_title = current_title
+                table_title = title_match[-1].group(1).strip() if title_match else ""
                 label_columns = 2 if table.col_count >= 4 else 1
                 for row_index, row in enumerate(grid[header_rows:], start=header_rows):
                     label = str((row[1] if label_columns == 2 and len(row) > 1 and row[1] else row[0]) or "").strip().replace("\n", " ")
@@ -183,38 +183,56 @@ def extract_range(raw, start, end, current_title=""):
             except Exception as exc:
                 print(f"[extract_pdf] page {index + 1} table {table_index} skipped: {exc}", file=sys.stderr)
                 continue
-    return pages, values, current_title
+    return pages, values
 
 
 def _range_job(args):
     return extract_range(*args)
 
 
+def identify_tables(values):
+    """제목과 별개로 표의 물리적 위치를 식별한다. 이어지는 표는 열과 페이지 경계를 확인한다."""
+    total_labels = {"전체", "합계", "총계", "계", "total"}
+    previous = None
+    for (page, index), entries in groupby(values, key=lambda cell: (cell["page"], cell["table_index"])):
+        cells = list(entries)
+        title = cells[0]["table_title"]
+        columns = tuple(dict.fromkeys((cell["column_label"], cell["unit"]) for cell in cells))
+        totals = tuple((cell["column_label"], cell["unit"], cell["value"]) for cell in cells
+                       if re.sub(r"\s+", "", cell["row_label"]).lower() in total_labels)
+        identifier = f"{page}:{index}"
+        if previous:
+            prior_page, prior_id, prior_title, prior_columns, prior_totals = previous
+            # 일부 보고서는 이어지는 페이지마다 동일한 제목과 전체 행을 다시 인쇄한다.
+            repeated_totals = title == prior_title and totals == prior_totals
+            if (prior_title and index == 0 and page == prior_page + 1 and columns == prior_columns
+                    and (not title or title == prior_title) and (not totals or repeated_totals)):
+                identifier, title = prior_id, prior_title
+                totals = totals or prior_totals
+        for cell in cells:
+            cell["table_id"] = identifier
+            cell["table_title"] = title
+            cell["context"] = f"{title} / {cell['row_label']} / {cell['column_label']}"
+        previous = (page, identifier, title, columns, totals)
+
+
 def extract(raw, workers=None):
-    """쪽이 많은 결과통계표는 표 인식(find_tables)이 쪽마다 오래 걸려, 쪽 묶음을 여러 프로세스로 나눠 추출한다.
-    결과는 한 프로세스로 차례로 추출한 것과 같다(이어받는 표 제목은 합치면서 앞 묶음의 마지막 제목으로 채운다)."""
+    """쪽 묶음을 병렬로 추출한 뒤, 페이지 순서대로 이어지는 표의 위치를 정한다."""
     with fitz.open(stream=raw, filetype="pdf") as doc:
         count = doc.page_count
     if workers is None:
         workers = int(os.environ.get("EXTRACT_WORKERS") or min(4, os.cpu_count() or 1))
     workers = max(1, min(workers, count // 6))  # 6쪽 미만 묶음은 프로세스 시작 비용이 더 크다
     if workers == 1:
-        pages, values, _ = extract_range(raw, 0, count)
-        return {"pages": pages, "table_values": values, "page_count": len(pages)}
-    bounds = [round(count * k / workers) for k in range(workers + 1)]
-    jobs = [(raw, bounds[k], bounds[k + 1], "" if k == 0 else INHERIT) for k in range(workers)]
-    with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
-        parts = list(pool.map(_range_job, jobs))
-    pages, values, carried = [], [], ""
-    for part_pages, part_values, last_title in parts:
-        pages.extend(part_pages)
-        for value in part_values:
-            if value["table_title"] == INHERIT:
-                value["table_title"] = carried
-                value["context"] = f"{carried} / {value['row_label']} / {value['column_label']}"
-            values.append(value)
-        if last_title != INHERIT:
-            carried = last_title
+        pages, values = extract_range(raw, 0, count)
+    else:
+        bounds = [round(count * k / workers) for k in range(workers + 1)]
+        jobs = [(raw, bounds[k], bounds[k + 1]) for k in range(workers)]
+        with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
+            parts = list(pool.map(_range_job, jobs))
+        pages = [page for part_pages, _ in parts for page in part_pages]
+        values = [cell for _, part_values in parts for cell in part_values]
+    identify_tables(values)
     return {"pages": pages, "table_values": values, "page_count": len(pages)}
 
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { reviewSources, applyAiSuggestions } from "../webservice/lib/review.mjs";
-import { suggestEvidence } from "../webservice/lib/ai.mjs";
+import { suggestEvidence, suggestNumericEvidence } from "../webservice/lib/ai.mjs";
+import { verifiedNumericLocation } from "../webservice/lib/numeric_examples.mjs";
 
 const article = { text: "조사는 2026년 11월 13일~14일 전국 1,000명을 대상으로 실시했다. 95% 신뢰수준에서 ±3.1%p. 정당 지지도에서 국민의힘 41.5%." };
 const page = { number: 1, text: "2026년 11월 13일~14일 1,000명 95% 신뢰수준에서 ±3.1%p", method: "text", words: [] };
@@ -63,5 +64,67 @@ assert.match(stillMissing[0].detail, /참고/);
 const repeatedPage = { number: 1, text: "표본오차는 ±3.1%p다. ... (표 2) 표본오차는 ±3.1%p다.", method: "text", words: [] };
 const repeated = reviewSources({ article: { text: "표본오차는 ±3.1%p다." }, pdfs: { registration: { pages: [repeatedPage] }, questionnaire: { pages: [repeatedPage] }, statistics: { pages: [repeatedPage], table_values: [] } }, kind: "initial" });
 assert.match(repeated.find(f => f.id === "check-margin_of_error").detail, /여러 번 나와/);
+
+const shared = structuredClone(pdfs);
+shared.statistics.table_values.push({ ...shared.statistics.table_values[0], context: "투표 의향 / 국민의힘", rect: [50, 20, 70, 40] });
+const unclear = { text: "국민의힘 응답은 41.5%였다." };
+const unresolved = reviewSources({ article: unclear, pdfs: shared, kind: "initial" }).find(f => f.id.startsWith("number-"));
+assert.equal(unresolved.status, "추가 확인 필요", "같은 값이 다른 문항에도 있어도 일치 처리하지 않음");
+assert.equal(unresolved.comparisonReason, "ambiguous_question");
+assert.equal(unresolved.comparisonCandidates.length, 2);
+assert.equal(unresolved.pdf, null);
+
+const sameSurname = structuredClone(pdfs);
+sameSurname.statistics.table_values = ["김민석", "김문수"].map((name, i) => ({
+  ...pdfs.statistics.table_values[0], context: `개혁 방향 / ${name} 대표 방향에 동의`, rect: [10 + i * 40, 20, 30 + i * 40, 40],
+}));
+const abbreviated = reviewSources({ article: { text: "개혁 방향에서 김 대표 41.5%로 나타났다." }, pdfs: sameSurname, kind: "initial" })
+  .find(f => f.id.startsWith("number-"));
+assert.equal(abbreviated.status, "추가 확인 필요", "같은 성과 직함을 가진 두 응답은 약칭만으로 확정하지 않음");
+
+const previousOptIn = process.env.NESDC_AI_NUMBER_EVIDENCE;
+const previousKey = process.env.OPENAI_API_KEY;
+process.env.OPENAI_API_KEY = "test-key";
+let calls = 0;
+let choice = { id: unresolved.id, index: 1, article_quote: "국민의힘 응답은" };
+const evidenceCell = { page: 1, rect: [10, 20, 30, 40] };
+const evidenceReview = { article: unclear, pdfs: { statistics: { table_values: [
+  { ...evidenceCell, table_title: "정당 지지도", row_label: "전체", column_label: "국민의힘", source: "detected_table", unit: "%", value: 41.5 },
+] } } };
+const location = verifiedNumericLocation(evidenceReview, unresolved, evidenceCell, "충족·일치");
+assert.deepEqual(location?.example, { excerpt: "국민의힘 응답은 [대상 수치]였다.", table: "정당 지지도", row: "전체", column: "국민의힘" });
+assert.equal(verifiedNumericLocation(evidenceReview, unresolved, evidenceCell, "수치 불일치"), null);
+assert.equal(verifiedNumericLocation(evidenceReview, unresolved, { ...evidenceCell, page: 12 }, "충족·일치"), null);
+const examples = [{ ...location.example, table: "무관한 문항" }, location.example];
+globalThis.fetch = async (_url, init) => {
+  calls++;
+  const request = JSON.parse(init.body);
+  const [task] = JSON.parse(request.messages[1].content);
+  assert.equal(task.cells.length, 2);
+  assert.deepEqual(Object.keys(task.cells[0]), ["index", "table", "row", "column"]);
+  assert.deepEqual(task.examples, [location.example]);
+  return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ suggestions: [choice] }) } }] }) };
+};
+try {
+  delete process.env.NESDC_AI_NUMBER_EVIDENCE;
+  assert.deepEqual(await suggestNumericEvidence(unclear, [unresolved]), []);
+  assert.equal(calls, 0);
+  process.env.NESDC_AI_NUMBER_EVIDENCE = "1";
+  const suggestions = await suggestNumericEvidence(unclear, [unresolved], examples);
+  assert.equal(suggestions.length, 1);
+  choice = { ...choice, index: 33 };
+  assert.deepEqual(await suggestNumericEvidence(unclear, [unresolved], examples), []);
+  choice = { ...choice, index: 0, article_quote: "실제 원문에 없는 근거" };
+  assert.deepEqual(await suggestNumericEvidence(unclear, [unresolved], examples), []);
+  applyAiSuggestions([unresolved], { suggestions }, unclear, shared);
+  assert.deepEqual(unresolved.pdf.rect, [50, 20, 70, 40]);
+  assert.equal(unresolved.status, "추가 확인 필요");
+} finally {
+  globalThis.fetch = originalFetch;
+  if (previousOptIn === undefined) delete process.env.NESDC_AI_NUMBER_EVIDENCE;
+  else process.env.NESDC_AI_NUMBER_EVIDENCE = previousOptIn;
+  if (previousKey === undefined) delete process.env.OPENAI_API_KEY;
+  else process.env.OPENAI_API_KEY = previousKey;
+}
 
 console.log("webservice review tests passed");

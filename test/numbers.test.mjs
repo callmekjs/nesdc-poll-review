@@ -3,6 +3,7 @@
 // 재현하도록 직접 만든 문장과 표를 쓴다.
 import assert from "node:assert/strict";
 import { reviewSources } from "../webservice/lib/review.mjs";
+import { compareNumbers } from "../webservice/lib/numbers.mjs";
 
 let rect = 0;
 const cell = (title, row, column, value, page = 5) => ({
@@ -55,6 +56,24 @@ function run(text) {
   return { findings, numbers, byQuote: q => numbers.filter(f => f.article.quote === q) };
 }
 const mutate = (pairs) => pairs.reduce((t, [a, b]) => { assert.ok(t.includes(a), a); return t.replace(a, b); }, ARTICLE);
+
+{
+  const title = "정책 찬반";
+  const statistics = { table_values: [cell(title, "전체", "잘 모름 (3)", 9.1), cell(title, "전체", "무응답", 4.4)] };
+  const findings = compareNumbers("정책 찬반에서 잘 모르겠다는 응답은 9.1%, 무응답은 4.4%였다.", { statistics });
+  assert.deepEqual(findings.map(f => [f.status, f.pdf?.column]), [["충족·일치", "잘 모름 (3)"], ["충족·일치", "무응답"]]);
+  const unsupported = compareNumbers("정책 찬반에서 무응답은 9.1%였다.", { statistics: { table_values: statistics.table_values.slice(0, 1) } });
+  assert.equal(unsupported[0].status, "추가 확인 필요");
+  const combined = compareNumbers("정책 찬반에서 무응답은 9.1%였다.", { statistics: { table_values: [cell(title, "전체", "모름/무응답", 9.1)] } });
+  assert.equal(combined[0].status, "충족·일치");
+
+  const untitled = { statistics: { table_values: [0, 1].map(i => ({ ...cell("", "전체", "잘 모름", 9.1), table_index: i })) } };
+  const ambiguous = compareNumbers("잘 모르겠다는 응답은 9.1%였다.", untitled)[0];
+  assert.equal(ambiguous.comparisonReason, "ambiguous_question");
+  assert.match(ambiguous.detail, /5쪽 표 1.*5쪽 표 2/);
+  const duplicateTitle = { statistics: { table_values: ["a", "b"].map(table_id => ({ ...cell(title, "전체", "잘 모름", 9.1), table_id })) } };
+  assert.equal(compareNumbers("정책 찬반에서 잘 모름은 9.1%였다.", duplicateTitle)[0].status, "추가 확인 필요");
+}
 
 // 1) 원문 그대로: 모든 수치가 올바른 칸과 연결되어 초록이어야 한다(빨강·회색 0).
 {
