@@ -199,4 +199,73 @@ assert.match(none.message, /직접 입력/);
   assert.equal(new Date(mod.published).toISOString(), "2026-11-16T06:01:00.000Z");
 }
 
+
+// 2026-11-22 Codex 지적 4가지 재현
+{
+  const html = ({ title = "", site = "", time = "", shown = "", body }) => `<html><head>${title ? `<title>${title}</title>` : ""}${site ? `<meta property="og:site_name" content="${site}">` : ""}` +
+    `${time ? `<meta property="article:published_time" content="${time}">` : ""}</head><body>${shown ? `<div>${shown}</div>` : ""}<article id="article-view-content-div"><p>${body}</p></article></body></html>`;
+  const fetchFrom = SITE => async url => {
+    const h = SITE[url];
+    if (h === undefined) return { status: 404, ok: false, headers: new Headers() };
+    return { status: 200, ok: true, headers: new Headers({ "content-type": "text/html; charset=utf-8" }), arrayBuffer: async () => new TextEncoder().encode(h).buffer };
+  };
+  const NO_AGENCY = OWN.replace("가상리서치가 ", "");
+  const P1 = { registration: pdfs.registration }; // PDF 1만 있을 때(결과표·질문지 없음)
+
+  // ① PDF 1만: 공표 매체 '여론조사' 코너의 기사는 제목에 조사기관명이 없어도 본문을 열어 대조한다
+  {
+    const G = "https://www.gasang.kr";
+    const SITE = {
+      [G + "/news/articleView.html?idxno=1"]: html({ time: "2026-11-18T09:00:00+09:00", body: "[가상일보=홍길동 기자] 오늘의 날씨" }),
+      [G + "/"]: `<a href="/news/articleList.html?sc=poll">여론조사</a><a href="/news/articleView.html?idxno=2">오늘의 날씨 맑고 포근</a>`,
+      [G + "/news/articleList.html?sc=poll"]: `<a href="/news/articleView.html?idxno=950">장동혁 체제 차기 총선 전망은</a>`,
+      [G + "/news/articleView.html?idxno=950"]: html({ time: "2026-11-19T01:00:00+09:00", body: `[가상일보=홍길동 기자] ${NO_AGENCY}` }),
+    };
+    const got = await discoverArticles({ pdfs: P1, kind: "initial", fetchImpl: fetchFrom(SITE), check,
+      newsSearch: async (q, e) => e === "naver-day" ? [{ url: G + "/news/articleView.html?idxno=1", title: "날씨", source: "가상일보", published: null }] : [] });
+    assert.equal(got.best?.url, G + "/news/articleView.html?idxno=950", "① 여론조사 코너 기사");
+  }
+
+  // ② 게시 시각만 최초 공표 순위에 쓴다. 수정 시각만 있는 기사·시각 모르는 이웃 기사는 뒤로, 시각을 물려받지 않는다.
+  {
+    const G = "https://www.gasang.kr/news/articleView.html?idxno=";
+    const SITE = {
+      [G + 970]: html({ shown: "2026.11.19 공표 수정 2026/11/19 01:00", body: `[가상일보=홍길동 기자] ${OWN}` }),
+      [G + 971]: html({ body: `[가상일보=홍길동 기자] ${OWN}` }), // 시각 없음(이웃)
+      [G + 980]: html({ time: "2026-11-19T01:01:00+09:00", body: `[가상일보=홍길동 기자] ${OWN}` }),
+    };
+    const got = await discoverArticles({ pdfs, kind: "initial", fetchImpl: fetchFrom(SITE), check,
+      newsSearch: async (q, e) => e === "naver-day" ? [970, 980].map(n => ({ url: G + n, title: "", source: "가상일보", published: null })) : [] });
+    assert.equal(got.best?.url, G + 980, "② 게시 시각 01:01 기사가 수정 시각 01:00 기사보다 앞");
+    const nb = got.candidates.find(c => c.url === G + 971);
+    assert.ok(nb, "이웃 기사도 후보");
+    assert.equal(nb.published, null, "② 이웃 기사는 앞 기사 시각을 물려받지 않음");
+    assert.equal(nb.minutesFromDesignated, null);
+  }
+
+  // ③ 제목에 공표 매체 이름이 들어간 다른 신문 기사는 인용 기사다
+  {
+    const O = "https://other.example.org/a/9";
+    const SITE = { [O]: html({ title: "가상일보 여론조사 인용 보도 - 다른신문", body: `[다른신문=김기자 기자] 가상일보가 가상리서치에 의뢰해 16~17일 조사한 결과(1002명 대상, 응답률 3.3%) 국민의힘 44.7%, 민주당 35.3%였다.` }) };
+    const search = async () => [{ url: O, title: "가상일보 여론조사 인용 보도", source: "다른신문", published: Date.parse("2026-11-19T03:00:00+09:00") }];
+    const ini = await discoverArticles({ pdfs, kind: "initial", fetchImpl: fetchFrom(SITE), check, newsSearch: search });
+    assert.equal(ini.candidates.find(c => c.url === O)?.fromOutlet, false, "③ 다른 신문 기사");
+    const cit = await discoverArticles({ pdfs, kind: "citation", fetchImpl: fetchFrom(SITE), check, newsSearch: search });
+    assert.equal(cit.best?.url, O, "③ 인용 공표로 찾음");
+  }
+
+  // ④ 같은 매체·지정일시라도 다른 조사기관 기사가 표본 1,002명·±3.1%p 두 값만 같으면 이 조사가 아니다
+  {
+    const G = "https://www.gasang.kr/news/articleView.html?idxno=";
+    const SITE = {
+      [G + 990]: html({ time: "2026-11-19T01:00:00+09:00", body: "[가상일보=홍길동 기자] 다른리서치가 지난 1~2일 전국 1,002명을 대상으로 조사한 결과 다른당 51.0%였다. 표본오차는 ±3.1%p다." }),
+      [G + 991]: html({ time: "2026-11-19T01:30:00+09:00", body: `[가상일보=홍길동 기자] ${OWN}` }),
+    };
+    const got = await discoverArticles({ pdfs, kind: "initial", fetchImpl: fetchFrom(SITE), check,
+      newsSearch: async (q, e) => e === "naver-day" ? [990, 991].map(n => ({ url: G + n, title: "", source: "가상일보", published: null })) : [] });
+    assert.ok(!got.candidates.some(c => c.url === G + 990), "④ 다른 조사 기사는 후보 아님");
+    assert.equal(got.best?.url, G + 991);
+  }
+}
+
 console.log("discover tests passed");

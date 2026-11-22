@@ -126,7 +126,11 @@ const metaContent = (html, names) => {
 };
 export function articleTextFromHtml(html) {
   const title = metaContent(html, ["og:title"]) || decodeXml(html.match(/<title>([^<]+)/i)?.[1] || "").trim();
-  const siteName = [metaContent(html, ["og:site_name", "twitter:site", "author"]), decodeXml(html.match(/<title>([^<]+)/i)?.[1] || "")].join(" ");
+  const titleTag = decodeXml(html.match(/<title>([^<]+)/i)?.[1] || "").trim();
+  const siteName = [metaContent(html, ["og:site_name", "twitter:site", "author"]), titleTag].join(" ");
+  // 발행 매체 이름: og:site_name 등, 없으면 <title>에서 기사 제목(첫 토막)을 뺀 나머지("제목 - 가상일보").
+  // 제목 속 매체 이름("가상일보 여론조사 인용 보도 - 다른신문")은 발행 매체가 아니다(2026-11-22 Codex 지적).
+  const publisher = metaContent(html, ["og:site_name", "twitter:site"]) || titleTag.split(/\s[|:\-–]\s/).slice(1).join(" ");
   const publishedRaw = metaContent(html, ["article:published_time", "og:regDate", "og:article:published_time", "pubdate", "datePublished", "dable:published_time"])
     || html.match(/"datePublished"\s*:\s*"([^"]+)"/)?.[1] || null;
   const body = html.match(/id=["']article-view-content-div["'][^>]*>([\s\S]*?)<\/article>/i)?.[1]
@@ -147,7 +151,7 @@ export function articleTextFromHtml(html) {
     const modified = shownPublished(plain, MODIFIED_LABEL);
     if (modified) { ({ time: published, precise: publishedPrecise } = modified); publishedKind = "modified"; }
   }
-  return { title, siteName, text, published, publishedPrecise, publishedKind };
+  return { title, siteName, publisher, text, published, publishedPrecise, publishedKind };
 }
 
 // 게시 시각: 시·분까지 있으면 precise. 시간대 표시가 없으면 한국시간으로 본다(서버가 외국 시간대여도 같게).
@@ -201,7 +205,9 @@ export function scoreArticle(text, pdfs, meta) {
   }
   const outlets = (meta.outletCores || [meta.outletCore]).filter(Boolean);
   const flat = text.replace(/\s+/g, "");
-  const byline = outlets.some(name => new RegExp(`[\\[(【]\\s*${name}\\s*=|${name}\\s*=\\s*[가-힣]{2,4}\\s*기자`).test(flat));
+  // 기자 서명은 기사 첫머리·끝에만 있다(본문 속 인용 문구는 서명이 아니다)
+  const edges = `${flat.slice(0, 200)} ${flat.slice(-120)}`;
+  const byline = outlets.some(name => new RegExp(`[\\[(【]\\s*${name}\\s*=|${name}\\s*=\\s*[가-힣]{2,4}\\s*기자`).test(edges));
   let greens = 0, reds = 0;
   if (pdfs.statistics?.table_values?.length) {
     for (const f of compareNumbers(text, pdfs)) { if (f.status === "충족·일치") greens++; else if (f.status === "수치 불일치") reds++; }
@@ -253,8 +259,11 @@ async function crawlOutlet(homes, hint, { fetchImpl, check }) {
     const sections = [];
     for (const [link, text] of linksIn(page.html, page.url)) {
       if (!sameSite(link, host) || link === page.url) continue;
-      const h = hint(text);
-      if (text.length >= 12 && h >= 2 && (!picked.has(link) || picked.get(link).hint < h)) picked.set(link, { url: link, title: text, source: "", published: null, hint: h, crawled: true });
+      // PDF 1만 있으면 단서가 조사기관명뿐이라, 여론조사 코너(depth 1)의 기사와 제목에 '여론조사'가 있는 기사는
+      // 제목 단서가 약해도 본문을 열어 대조한다(2026-11-22 Codex 지적: 제목에 조사기관명 없는 기사).
+      let h = hint(text);
+      if (h < 2 && text.length >= 10 && articleId(link) && (depth === 1 || /여론\s*조사|지지율|지지도|오차\s*범위/.test(text))) h = 2;
+      if (text.length >= 10 && h >= 2 && (!picked.has(link) || picked.get(link).hint < h)) picked.set(link, { url: link, title: text, source: "", published: null, hint: h, crawled: true });
       // 번호가 있는 기사 링크는 지정일시 찾아가기의 출발점으로 쓴다(가장 큰 번호 = 최신 기사)
       if (text.length >= 10 && articleId(link)) anchors.set(link, articleId(link).id);
       if (depth === 0 && /^(?:여론조사|리서치|선거여론|여론|폴|poll)/i.test(text) && text.length <= 12) sections.push(link);
@@ -454,16 +463,21 @@ export async function discoverArticles({ pdfs, kind = "initial", fetchImpl = fet
       if (outletHosts.has(host) && article.published !== null && article.publishedPrecise) timeline.set(page.url, article.published);
       if (article.published && !inWindow(article.published)) return null;
       const score = scoreArticle(article.text, pdfs, meta);
-      const fromOutlet = score.byline || outletHosts.has(host) || (meta.outletDomain && sameSite(page.url, meta.outletDomain))
-        || isOutletName(it.source) || meta.outletCores.some(o => o.length >= 3 && squeeze(article.siteName).includes(o));
+      // 공표 매체 기사: 공표 매체 사이트이거나, 검색 결과 언론사 이름이 공표 매체이거나, (검색 결과가 다른 한글 언론사
+      // 이름을 대지 않았을 때) 기자 서명·사이트 이름이 공표 매체인 기사. 제목에만 매체 이름이 있는 기사는 인용 기사다.
+      const otherSource = /[가-힣]/.test(it.source || "") && !isOutletName(it.source);
+      const fromOutlet = outletHosts.has(host) || !!(meta.outletDomain && sameSite(page.url, meta.outletDomain)) || isOutletName(it.source)
+        || (!otherSource && (score.byline || meta.outletCores.some(o => o.length >= 3 && squeeze(article.publisher).includes(o))));
       const siteName = metaSiteName(article.siteName);
       const published = article.published ?? it.published ?? null;
       const precise = article.published !== null ? article.publishedPrecise : it.published != null;
       const basis = article.published !== null ? article.publishedKind : "posted";
       // 공표 매체가 지정일시 무렵(전날~이틀 뒤)에 올린 기사이고 등록값·결과표 수치가 맞으면, 조사기관명이 빠져 있어도
       // 이 조사 기사로 본다(조사기관명 누락은 검토 단계에서 '누락 의심'으로 따로 잡힌다).
+      // 등록값은 조사일 또는 응답률이 맞아야 한다 — 표본 1,000명·±3.1%p는 다른 조사와도 흔히 겹친다(2026-11-22 Codex 지적).
       const nearDesignated = meta.designatedAt && published !== null && published >= meta.designatedAt - DAY && published <= meta.designatedAt + 2 * DAY;
-      const matches = score.matches || (fromOutlet && nearDesignated && (score.registrationHits >= 2 || (score.greens >= 3 && score.reds * 2 <= score.greens)));
+      const specific = score.registrationHits >= 2 && (score.facts.date || score.facts.response);
+      const matches = score.matches || (fromOutlet && nearDesignated && (specific || (score.greens >= 3 && score.reds * 2 <= score.greens)));
       return { url: page.url, title: article.title || it.title, source: it.source || (fromOutlet ? meta.outlet : siteName) || host,
         published, publishedPrecise: precise, host, ...score, matches, fromOutlet, ...timing(published, precise, basis), ...(it.seek ? { sought: true } : {}) };
     } catch (error) {
@@ -491,7 +505,7 @@ export async function discoverArticles({ pdfs, kind = "initial", fetchImpl = fet
       for (const c of results.values()) {
         if (!c.matches || !c.fromOutlet || c.expanded) continue;
         c.expanded = true;
-        for (const url of neighborUrls(c.url)) if (!tried.has(url)) { tried.add(url); found.set(url, { url, title: "", source: c.source, published: c.published, neighbor: true, seek }); next.push(found.get(url)); }
+        for (const url of neighborUrls(c.url)) if (!tried.has(url)) { tried.add(url); found.set(url, { url, title: "", source: c.source, published: null, neighbor: true, seek }); next.push(found.get(url)); } // 시각은 이웃 기사에서 직접 읽는다
       }
       queue = next.slice(0, 30);
     }
@@ -545,10 +559,14 @@ export async function discoverArticles({ pdfs, kind = "initial", fetchImpl = fet
   const valid = [...results.values()].filter(c => c.matches || c.unverified);
   for (const c of valid) { delete c.expanded; if (!c.fromOutlet && outletHosts.has(c.host)) c.fromOutlet = true; }
   const near = c => meta.designatedAt && c.published ? Math.abs(c.published - meta.designatedAt) : Infinity;
-  // 최초 공표: 공표 매체 기사 중 지정일시에 가장 가까운 기사가 1순위(게시 시각을 모르는 기사는 뒤로).
-  // 인용 공표: 다른 매체 기사 중 점수(대조 결과)가 높은 순.
+  // 게시 시각(분 단위)을 직접 확인한 기사만 '최초 시각 확인'. 수정 시각·날짜만 아는 기사는 실제 게시가 언제인지 모른다.
+  for (const c of valid) c.postedKnown = c.published != null && !!c.publishedPrecise && c.timeBasis === "posted";
+  const postedGap = c => c.postedKnown ? near(c) : Infinity;
+  // 최초 공표: 공표 매체 기사 중 게시 시각이 지정일시에 가장 가까운 기사가 1순위. 수정 시각만·날짜만·시각 모름은 그 뒤
+  // (그 안에서는 아는 시각이 가까운 순). 인용 공표: 다른 매체 기사 중 점수(대조 결과)가 높은 순.
   valid.sort((a, b) => (kind === "initial" ? (b.fromOutlet - a.fromOutlet) : (a.fromOutlet - b.fromOutlet)) || (!!a.unverified - !!b.unverified)
-    || (kind === "initial" && a.fromOutlet ? (near(a) - near(b)) || (b.score - a.score) : (b.score - a.score) || (near(a) - near(b))));
+    || (kind === "initial" && a.fromOutlet ? (b.postedKnown - a.postedKnown) || (postedGap(a) - postedGap(b)) || (near(a) - near(b)) || (b.score - a.score)
+      : (b.score - a.score) || (near(a) - near(b))));
   const candidates = valid.slice(0, 30);
   const best = candidates.find(c => (kind === "initial" ? c.fromOutlet : !c.fromOutlet) && !c.unverified)
     || (kind === "initial" ? candidates.find(c => c.unverified && c.fromOutlet) : null) || null;

@@ -106,7 +106,7 @@ const fmtTime=t=>t?new Date(t).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',mon
 const fmtGap=m=>{const a=Math.abs(m),t=a>=1440?`${Math.round(a/1440)}일`:a>=60?`${Math.floor(a/60)}시간${a%60?` ${a%60}분`:''}`:`${a}분`;return m===0?'지정일시와 같은 시각':m<0?`지정일시보다 ${t} 일찍`:`지정일시 ${t} 뒤`;};
 function timingNote(c){const basis=c.timeBasis==='modified'?' (수정 시각 기준)':'';if(c.minutesFromDesignated!=null)return (c.early?'⚠ ':'')+fmtGap(c.minutesFromDesignated)+basis;if(c.early)return '⚠ 지정일보다 이른 날짜';return c.published?'':'게시 시각 모름';}
 function candidateLabel(c){const when=[fmtTime(c.published),timingNote(c)].filter(Boolean).join(' · ');return c.unverified?`[본문 확인 실패] ${c.title||c.url} · ${c.source||c.host}${when?' · '+when:''} — 사이트가 접속을 막아 PDF와 대조하지 못했습니다`
-  :`${c.fromOutlet?'[공표 매체]':'[인용]'} ${c.title||c.url} · ${c.source||c.host} · ${when} · 등록값 ${c.registrationHits}/4 · 결과표 수치 ${c.greens}개 일치`;}
+  :`${c.fromOutlet?(c.postedKnown?'[공표 매체]':'[공표 매체 · 최초 게시 시각 미확인]'):'[인용]'} ${c.title||c.url} · ${c.source||c.host} · ${when} · 등록값 ${c.registrationHits}/4 · 결과표 수치 ${c.greens}개 일치`;}
 async function discoverArticle(force){
   if(!$('registration').files[0])return;
   if(!force&&$('url').value.trim()&&!urlAuto)return;
@@ -124,7 +124,7 @@ async function discoverArticle(force){
     $('urlPick').hidden=!list.length;$('urlPick').style.display=list.length?'flex':'none';
     const pick=data.best||null;
     if(pick?.unverified){$('url').value=pick.url;urlAuto=true;$('urlFind').className='error';$('urlFind').textContent=`공표 매체 기사로 보이는 주소를 넣었지만 사이트가 자동 접속을 막아 PDF와 미리 대조하지 못했습니다(${pick.error||''}). 검토 시작 전 기사가 맞는지 확인하세요.`;}
-    else if(pick){$('url').value=pick.url;urlAuto=true;$('urlFind').className='';const designated=data.meta?.designatedAt?`최초 공표·보도 지정일시 ${esc(fmtTime(data.meta.designatedAt))} · `:'';const early=pick.fromOutlet&&pick.early?` <b style="color:#a12525">⚠ 이 기사는 ${esc(timingNote(pick).replace('⚠ ',''))} 게시된 것으로 보입니다(사이트 표시 시각 기준, 직접 확인 필요).</b>`:'';$('urlFind').innerHTML=`<b style="color:#176b35">자동으로 찾았습니다</b> — ${designated}${esc(pick.source||pick.host)} ${esc(fmtTime(pick.published))} (${esc(timingNote(pick)||'게시 시각 모름')}) · 등록값 ${pick.registrationHits}/4 일치 · 결과표 수치 ${pick.greens}개 일치. 후보 ${list.length}개(최초 공표 ${list.filter(c=>c.fromOutlet).length}건 · 인용 ${list.filter(c=>!c.fromOutlet).length}건) 중 다른 기사를 고를 수 있습니다.${early}`;}
+    else if(pick){$('url').value=pick.url;urlAuto=true;$('urlFind').className='';const designated=data.meta?.designatedAt?`최초 공표·보도 지정일시 ${esc(fmtTime(data.meta.designatedAt))} · `:'';const early=pick.fromOutlet&&pick.early?` <b style="color:#a12525">⚠ 이 기사는 ${esc(timingNote(pick).replace('⚠ ',''))} 게시된 것으로 보입니다(사이트 표시 시각 기준, 직접 확인 필요).</b>`:'';const unsure=pick.fromOutlet&&!pick.postedKnown&&!pick.unverified?' <b style="color:#8a5a00">공표 매체 후보 · 최초 게시 시각 미확인 — 기사에 게시 시각이 없어(수정 시각·날짜만 있음) 지정일시에 가장 가까운 기사인지 직접 확인하세요.</b>':'';$('urlFind').innerHTML=`<b style="color:#176b35">자동으로 찾았습니다</b> — ${designated}${esc(pick.source||pick.host)} ${esc(fmtTime(pick.published))} (${esc(timingNote(pick)||'게시 시각 모름')}) · 등록값 ${pick.registrationHits}/4 일치 · 결과표 수치 ${pick.greens}개 일치. 후보 ${list.length}개(최초 공표 ${list.filter(c=>c.fromOutlet).length}건 · 인용 ${list.filter(c=>!c.fromOutlet).length}건) 중 다른 기사를 고를 수 있습니다.${early}${unsure}`;}
     else{$('urlFind').className='error';$('urlFind').textContent=data.message||'기사를 찾지 못했습니다. URL을 직접 입력하세요.';}
   }catch(error){if(serial!==discoverSerial)return;$('urlFind').className='error';$('urlFind').textContent='기사 자동 찾기 실패: '+error.message+' — URL을 직접 입력하세요.';}
 }
