@@ -29,6 +29,14 @@ if (!browser) {
     const text = await page.evaluate(readArticleInPage, { selectors: ["#article-view-content-div"], noise: NOISE_SELECTORS });
     assert.match(text, /국민의힘 47\.4%, 민주당 31\.5%/, "본문(position-relative 클래스 포함)은 남아야 함");
     for (const gone of ["관련기사", "43.4%", "영문 기사", "저작권자", "99.9%"]) assert.ok(!text.includes(gone), `${gone} 은(는) 지워져야 함`);
+
+    await page.setContent(`<main>
+      <div class="newsBonmun"><div id="contents">조사 결과 54.6%가 승리 가능성이 낮다고 답했다.</div></div>
+      <div class="scroll-lazy-box"><p>콘텐츠 로딩 중...</p></div>
+      <div class="scroll-lazy-box"><p>이전 조사 41.5%</p></div>
+    </main>`);
+    const allResearch = await page.evaluate(readArticleInPage, { selectors: [], noise: NOISE_SELECTORS });
+    assert.equal(allResearch.trim(), "조사 결과 54.6%가 승리 가능성이 낮다고 답했다.");
     console.log("articletext tests passed");
   } finally { await browser.close(); }
 }

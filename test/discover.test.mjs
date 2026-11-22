@@ -1,6 +1,6 @@
 // 최초·인용 공표 기사 자동 찾기 테스트 — 네트워크 없이 가짜 검색 결과·기사 페이지로 검증 (2026-11-21)
 import assert from "node:assert/strict";
-import { registrationMeta, parseNewsRss, articleTextFromHtml, scoreArticle, discoverArticles } from "../webservice/lib/discover.mjs";
+import { registrationMeta, parseNewsRss, parseNaverNews, neighborUrls, articleTextFromHtml, scoreArticle, discoverArticles } from "../webservice/lib/discover.mjs";
 
 let r = 0;
 const cell = (title, row, column, value) => ({ value, raw: `${value.toFixed(1)}%`, unit: "%", table_title: title, row_label: row, column_label: column,
@@ -86,5 +86,50 @@ assert.equal(citation.best.url, "https://other.example.org/a/1");
 const none = await discoverArticles({ pdfs, kind: "initial", fetchImpl: fakeFetch, check, newsSearch: async () => [] });
 assert.equal(none.best, null);
 assert.match(none.message, /직접 입력/);
+
+// 2026-11-22 보강: 매체명 속 주소, 응답률 4% = 4.0%, "14일부터 15일까지", 네이버 결과, 매체 첫 화면, 여러 주소 형식의 이웃 번호
+{
+  const reg = pdfs.registration.pages[0].text.replace("공표·보도 매체명 가상일보", "공표·보도 매체명 올가상 (www.AllGasang.kr)")
+    .replace("전체 응답률 3.3%", "응답률 (I/(I+R)) 4.0% 전체 응답률 4%");
+  const pdfs2 = { ...pdfs, registration: { pages: [{ ...pdfs.registration.pages[0], text: reg }] } };
+  const meta2 = registrationMeta(pdfs2);
+  assert.equal(meta2.outlet, "올가상");
+  assert.equal(meta2.outletCore, "올가상");
+  assert.equal(meta2.outletDomain, "allgasang.kr");
+  assert.equal(meta2.response, "4");
+  const s = scoreArticle("가상리서치가 지난 16일부터 17일까지 전국 1002명을 대상으로 조사했다. 응답률은 4.0%다. 국민의힘 44.7%", pdfs2, meta2);
+  assert.equal(s.facts.response, true, "4%와 4.0%는 같은 값");
+  assert.equal(s.facts.date, true, "'16일부터 17일까지'도 조사일로 인식");
+
+  const naver = `<a data-heatmap-target=".prof" href="http://www.a.kr"><span class="x">가나일보</span></a><button data-url="https://www.a.kr/news/articleView.html?idxno=10"></button>
+    <a data-heatmap-target=".prof" href="https://b.com"><span>다라뉴스</span></a><button data-url="https://b.com/article/123?ref=naver"></button><button data-url="https://n.news.naver.com/x"></button>`;
+  assert.deepEqual(parseNaverNews(naver).map(i => [i.source, i.url]), [["가나일보", "https://www.a.kr/news/articleView.html?idxno=10"], ["다라뉴스", "https://b.com/article/123?ref=naver"]]);
+
+  assert.deepEqual(neighborUrls("http://x.kr/news/read.asp?n=158935&cid=3", 1), ["http://x.kr/news/read.asp?n=158934&cid=3", "http://x.kr/news/read.asp?n=158936&cid=3"]);
+  assert.deepEqual(neighborUrls("https://b.com/article/12095693?ref=naver", 1), ["https://b.com/article/12095692", "https://b.com/article/12095694"]);
+  assert.deepEqual(neighborUrls("https://b.com/", 1), []);
+
+  // 검색에는 안 나오고 매체 첫 화면에만 있는 기사(17361 올리서치)
+  const article = n => page("올가상", OWN.replace("가상일보 의뢰로", "올가상 의뢰로") + ` (문항 ${n})`);
+  const SITE = {
+    "http://www.allgasang.kr/": `<a href="/view.asp?n=900">오늘의 날씨</a><a href="/view.asp?n=777">[가상리서치] 국민의힘 44.7%·민주당 35.3%… 정당 지지도</a><a href="/poll/">여론조사</a>`,
+    "http://www.allgasang.kr/view.asp?n=777": article(1), "http://www.allgasang.kr/view.asp?n=778": article(2), "http://www.allgasang.kr/view.asp?n=779": article(3),
+    "http://www.allgasang.kr/poll/": `<a href="/view.asp?n=700">다른 조사 소식 모음입니다</a>`,
+  };
+  const siteFetch = async url => {
+    const html = SITE[url];
+    if (html === undefined) return { status: 404, ok: false, headers: new Headers() };
+    return { status: 200, ok: true, headers: new Headers({ "content-type": "text/html; charset=utf-8" }), arrayBuffer: async () => new TextEncoder().encode(html).buffer };
+  };
+  const got = await discoverArticles({ pdfs: pdfs2, kind: "initial", fetchImpl: siteFetch, check, newsSearch: async () => [] });
+  assert.deepEqual(got.candidates.map(c => c.url).sort(), ["http://www.allgasang.kr/view.asp?n=777", "http://www.allgasang.kr/view.asp?n=778", "http://www.allgasang.kr/view.asp?n=779"]);
+  assert.ok(got.candidates.every(c => c.fromOutlet && c.source === "올가상"));
+  assert.deepEqual(got.counts, { initial: 3, citation: 0, unverified: 0 });
+  // 공표 매체 기사가 검색에 나왔지만 사이트가 막아 본문을 못 열면 '본문 확인 실패' 후보로 남긴다.
+  const blocked = await discoverArticles({ pdfs, kind: "initial", fetchImpl: async () => ({ status: 403, ok: false, headers: new Headers() }), check,
+    newsSearch: async () => [{ url: "https://news.example.com/news/articleView.html?idxno=600", title: "[가상일보 여론조사] 가상리서치 정당 지지도", source: "가상일보", published: null }] });
+  assert.equal(blocked.best?.unverified, true);
+  assert.equal(blocked.best.url, "https://news.example.com/news/articleView.html?idxno=600");
+}
 
 console.log("discover tests passed");

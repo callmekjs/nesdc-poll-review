@@ -50,6 +50,47 @@ def ocr_words(page):
     return words
 
 
+def extract_percentage_grid(table, grid, words, title, page_number, table_index):
+    """Use header column bounds when body cell edges split decimals or omit a column."""
+    columns = table.rows[0].cells
+    header = grid[0]
+    values = []
+    for row, raw in zip(table.rows[1:], grid[1:]):
+        _, top, _, bottom = row.bbox
+        row_words = [w for w in words if top <= (w["rect"][1] + w["rect"][3]) / 2 < bottom]
+        label = str(raw[1] or raw[0] or "").strip()
+        if not label:
+            continue
+        if re.fullmatch(r"[■\s]*전\s*체[■\s]*", label):
+            label = "전체"
+        elif raw[1] and "." in label and row.cells[1]:
+            # Region names use dots that can be extracted on a separate text line.
+            left, _, right, _ = row.cells[1]
+            label_words = [w for w in row_words if left <= w["rect"][0] < right]
+            label = " ".join(w["text"] for w in sorted(label_words, key=lambda w: w["rect"][0])) or label
+            label = re.sub(r"\s*\.\s*", "·", label)
+        label = " ".join(label.split())
+        for index, bounds in enumerate(columns[4:], start=4):
+            if not bounds or not header[index]:
+                continue
+            left, _, right, _ = bounds
+            in_column = [w for w in row_words if left <= (w["rect"][0] + w["rect"][2]) / 2 < right]
+            if len(in_column) != 1:
+                continue
+            word = in_column[0]
+            parsed = clean_number(word["text"])
+            if not parsed or parsed["unit"] not in (None, "%") or not 0 <= parsed["value"] <= 100:
+                continue
+            column = re.sub(r"[\s*]", "", header[index])
+            values.append({
+                **parsed, "unit": "%", "context": f"{title} / {label} / {column}",
+                "table_title": title, "row_label": label, "column_label": column,
+                "page": page_number, "rect": word["rect"], "table_index": table_index,
+                "source": "detected_table", "verified": False,
+            })
+    return values
+
+
 def extract(raw):
     doc = fitz.open(stream=raw, filetype="pdf")
     pages, values = [], []
@@ -89,6 +130,12 @@ def extract(raw):
                     parts = [str(grid[header][col_index] or "").strip() for header in range(header_rows)]
                     headers.append(" ".join(part for part in parts if part).replace("\n", " "))
                 above = page.get_text("text", clip=fitz.Rect(0, 0, page.rect.width, table.bbox[1]), sort=True)
+                grid_title = re.search(r"^\s*\d{1,2}\.\s*([^\n]+?)\s+\(\d+\)\s*$", above, re.M)
+                if (grid_title and table.col_count >= 6 and re.search(r"Base\s*=\s*전체.*단위:\s*%", grid[0][0] or "", re.S)
+                        and all("사례수" in re.sub(r"\s+", "", h or "") for h in grid[0][2:4])):
+                    current_title = grid_title.group(1).strip()
+                    values.extend(extract_percentage_grid(table, grid, words, current_title, index + 1, table_index))
+                    continue
                 title_match = list(re.finditer(r"\[\s*표\s*\d+\s*\]\s*([^\n]+)", above))
                 if not title_match:
                     # 기관별로 표 제목이 "[표1] 제목" 대신 "1. 제목"처럼 번호+점으로만 나오는

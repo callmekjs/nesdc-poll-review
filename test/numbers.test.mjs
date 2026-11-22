@@ -122,9 +122,9 @@ const mutate = (pairs) => pairs.reduce((t, [a, b]) => { assert.ok(t.includes(a),
   // 다른 선거 결과를 인용한 문장은 빨강 금지.
   const other = run(ARTICLE + "\n\n지난 총선에서 국민의힘은 30.0%를 얻었다.");
   assert.equal(other.byQuote("30.0%")[0].status, "추가 확인 필요");
-  // 이전 조사 대비 증감폭(%p)은 결과표로 확인 불가 → 회색.
+  // 이전 조사 대비 증감폭(%p)은 이번 결과표에 없는 값 → "비해당"(대조 대상 아님, 빨강 금지).
   const change = run(ARTICLE + "\n\n지난 조사 대비 국민의힘은 2.1%p 상승했다.");
-  assert.equal(change.byQuote("2.1%p")[0].status, "추가 확인 필요");
+  assert.equal(change.byQuote("2.1%p")[0].status, "비해당");
 }
 
 // 4) 조사의뢰자·조사기관: (주) 등 법인 표기는 빼고 실제 이름을 대조한다.
@@ -258,6 +258,30 @@ const mutate = (pairs) => pairs.reduce((t, [a, b]) => { assert.ok(t.includes(a),
   green("국정운영 평가에서 긍정평가 35.0%, 부정평가 61.9%였다. 부정평가가 긍정평가 대비 오차범위 밖 26.9%p 앞섰다.", "26.9%p");
   // 겹친 행('모름'이 여러 구분에)·멀리 이어받은 행은 값이 달라도 빨강으로 단정하지 않는다
   assert.notEqual(status("정당 지지도에서 만 18세~20대는 국민의힘 47.6%였다. 지지세가 가장 강했다. 개혁신당은 20.0%였다.", "20.0%"), "수치 불일치");
+}
+
+// 17361: 비슷한 두 표에서 제목으로 문항을 고르고 전체·지지층·교차집단을 구분한다.
+{
+  const title = "장동혁 체제의 차기 총선 전망";
+  const other = "김민석 체제의 차기 총선 전망";
+  const values = [
+    cell(title, "전체", "낮다", 54.6, 33), cell(title, "전체", "높다", 31.8, 33),
+    cell(title, "전체", "다소 높다", 12.2, 33),
+    cell(title, "국민의힘", "낮다", 40.6, 34), cell(title, "30대남성", "낮다", 48.1, 33),
+    cell(title, "30대남성", "높다", 48.1, 33), cell(other, "전체", "낮다", 60.6, 31),
+  ];
+  const sources = { ...pdfs, statistics: { ...pdfs.statistics, table_values: values } };
+  const review = text => reviewSources({ article: { text }, pdfs: sources, kind: "initial" });
+  const number = (findings, quote) => findings.find(f => f.id.startsWith("number-") && f.article?.quote === quote);
+  const findings = review("장동혁 체제 국민의힘 총선 승리 가능성 낮다 54.6%.\n다소 높다 12.2%, 긍정적 전망 31.8%에 그쳐 낮다는 응답이 높다는 응답보다 22.8%포인트(p) 앞섰다.\n국민의힘 지지층은 낮다(40.6%)도 40% 상회했다.\n30대 남성선 48.1% 동률이었다. 지난 16일부터 17일까지 조사했다.");
+  for (const [quote, page] of [["54.6%", 33], ["31.8%", 33], ["22.8%포인트(p)", 33], ["40%", 34], ["48.1%", 33]]) {
+    const finding = number(findings, quote);
+    assert.equal(finding.status, "충족·일치", finding.detail);
+    assert.equal(finding.pdf.page, page, quote);
+  }
+  assert.equal(findings.find(f => f.id === "check-date").status, "충족·일치");
+  assert.equal(number(review("장동혁 체제 국민의힘 총선 승리 가능성 낮다 60.6%."), "60.6%").status, "수치 불일치");
+  assert.equal(number(review("장동혁 체제에서 낮다 54.6%, 높다 31.8%였다. 전주 대비 22.8%p 상승했다."), "22.8%p").status, "비해당");
 }
 
 console.log("numbers tests passed");

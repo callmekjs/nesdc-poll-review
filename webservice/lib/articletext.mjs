@@ -7,6 +7,7 @@ export const NOISE_SELECTORS = [
   "script", "style", "noscript", "iframe",
   // 관련기사 ('relat'만 쓰면 흔한 'position-relative' 같은 본문 클래스까지 지워지므로 단어 전체로)
   "#article-relation", "[id*='relation' i]", "[class*='relation' i]", "[id*='related' i]", "[class*='related' i]",
+  ".scroll-lazy-box", // 올리서치 본문 아래의 추천 콘텐츠와 로딩 안내
   "#btn-en-article", ".eng-language-switcher",                    // 영문 기사 보기
   ".article-copy", "[class*='copyright' i]",                      // 저작권자 ©… 무단전재
   ".ad-template", "[class*='ad-view' i]", "[id^='AD' i][id*='manager' i]",

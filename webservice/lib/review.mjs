@@ -4,9 +4,9 @@ import { ownPollNames, pollScope } from "./pollscope.mjs";
 import { parseRegistration, checkRegion, checkTarget, checkMethod, checkSampling, checkQuestions } from "./fields.mjs";
 
 // "11월 13일~14일"뿐 아니라 "11월 16~17일"(첫 날짜 뒤 '일' 생략)도 잡는다(2026-11-21).
-const DATE = /(?:20\d{2}\s*년\s*)?\d{1,2}\s*월\s*(?:\d{1,2}\s*일?\s*[~～\-–]\s*(?:20\d{2}\s*년\s*)?(?:\d{1,2}\s*월\s*)?\d{1,2}\s*일|\d{1,2}\s*일)/g;
+const DATE = /(?:20\d{2}\s*년\s*)?\d{1,2}\s*월\s*(?:\d{1,2}\s*(?:일?\s*[~～\-–]|일\s*(?:부터|에서))\s*(?:20\d{2}\s*년\s*)?(?:\d{1,2}\s*월\s*)?\d{1,2}\s*일(?:\s*까지)?|\d{1,2}\s*일)/g;
 // 월 없이 일만 쓴 조사일자("지난 16~17일", "이달 13일") — 2026-11-21, 17368 기사에서 누락 의심 오판정
-const DAY_ONLY = /(?:지난|이달|오는|이번\s*달)\s*\d{1,2}\s*일?\s*(?:[~～\-–]\s*\d{1,2}\s*일)?/g;
+const DAY_ONLY = /(?:지난|이달|오는|이번\s*달)\s*\d{1,2}\s*(?:(?:일?\s*[~～\-–]|일\s*(?:부터|에서))\s*\d{1,2}\s*일(?:\s*까지)?|일)?/g;
 const SAMPLE = /(?<!\d)(?:\d{1,3}(?:,\d{3})+|\d{3,6})\s*명(?!\w)/g;
 const MARGIN = /(?:95\s*%\s*신뢰수준.{0,20})?±\s*\d+(?:\.\d+)?\s*%p/g;
 
@@ -139,17 +139,28 @@ function ownFirst(matches, scope) {
   return scope?.multi ? [...list.filter(m => scope.at(m.index) === "own"), ...list.filter(m => scope.at(m.index) !== "own")] : list;
 }
 
-function matchingArticleQuote(text, item, engineFinding, scope) {
+function matchingArticleQuote(text, item, engineFinding, scope, pdfs) {
   const id = item.id;
   if (id === "date") {
+    // "직전 조사(10월 31일~11월 1일) 대비", "지난 22차(10월 16~17일·1055명) 당시"처럼 지난 조사의 날짜는
+    // 이번 조사일이 아니다(2026-11-22 올리서치 — 이 날짜를 조사일로 읽어 거짓 빨강).
+    const prior = match => {
+      const before = text.slice(Math.max(0, match.index - 16), match.index), after = text.slice(match.index + match[0].length, match.index + match[0].length + 30);
+      return /(?:지난|직전|이전|앞선)\s*(?:\d+\s*차|조사|주|달)[^()]{0,6}\(\s*$/.test(before) || /^[^()]{0,16}\)\s*(?:대비|보다|에\s*비해|와\s*비교|과\s*비교|당시)/.test(after);
+    };
+    // "방송일 : 2026년 11월 17일"처럼 조사일이 아닌 날짜 항목
+    const labeled = match => /(?:방송|발표|공표|보도|게재|입력|수정|등록|송고|기사)\s*(?:일|일시|날짜)?\s*[:：]?\s*$/.test(text.slice(Math.max(0, match.index - 10), match.index));
+    const found = [];
     for (const match of ownFirst(text.matchAll(DATE), scope)) {
       const context = text.slice(Math.max(0, match.index - 40), match.index + match[0].length + 40);
-      if (/조사|실시|진행|여론/.test(context)) return match[0];
+      if (/조사|실시|진행|여론/.test(context) && !prior(match) && !labeled(match)) found.push(match[0]);
     }
     for (const match of ownFirst(text.matchAll(DAY_ONLY), scope)) {
       const context = text.slice(Math.max(0, match.index - 40), match.index + match[0].length + 60);
-      if (/조사|실시|진행|여론|대상/.test(context)) return match[0].trim();
+      if (/조사|실시|진행|여론|대상/.test(context) && !prior(match) && !labeled(match)) found.push(match[0].trim());
     }
+    // 기사에 날짜가 여럿이면(지난 조사·다른 조사 날짜 등) 등록현황 조사일시와 맞는 것을 먼저 쓴다(2026-11-22).
+    return found.find(q => compareSurveyDate(q.replace(/일\s*에서/, "일부터"), pdfs)?.ok) || found[0] || null;
   }
   if (id === "sample_size") {
     for (const match of ownFirst(text.matchAll(SAMPLE), scope)) {
@@ -200,7 +211,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage }) {
   const published = numbers.filter(n => n.pdf?.role === "statistics" && (n.status === "충족·일치" || n.status === "수치 불일치")).map(n => n.pdf.table);
   const checklist = items.map((item, index) => {
     const question = item.id === "questions" ? questionEvidence(text, pdfs.questionnaire) : null;
-    const quote = question?.topic || matchingArticleQuote(text, item, engine[index], scope);
+    const quote = question?.topic || matchingArticleQuote(text, item, engine[index], scope, pdfs);
     const articleEvidence = articleAnchor(text, quote);
     const pdfEvidence = question?.pdf || findPdfQuote(pdfs, quote, item.id === "questions" ? "questionnaire" : "registration")
       || (!articleEvidence ? findPdfField(pdfs, item.id) : null);
@@ -209,7 +220,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage }) {
     let dateCheck = null;
     if (item.id === "date" && articleEvidence) {
       // 등록현황 조사일시와 실제 날짜(일)를 비교한다. 비교가 되면 그 결과로 판정한다.
-      dateCheck = compareSurveyDate(articleEvidence.quote, pdfs);
+      dateCheck = compareSurveyDate(articleEvidence.quote.replace(/일\s*에서/, "일부터"), pdfs);
       if (dateCheck) status = dateCheck.ok ? "충족·일치" : "수치 불일치";
     }
     let nameDetail = null, namePdf = null, nameAnchor = null;
@@ -252,12 +263,21 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage }) {
       : `기사 조사일(${dateCheck.articleLabel})이 등록현황 조사일시(${dateCheck.registeredLabel})와 다릅니다(다른 부분: ${dateCheck.reasons.join("·")}).`) : null;
     if (status !== "비해당" && !pdfs.registration?.pages?.some(page => page.method === "text")) status = "추출 실패";
     if (!text.trim()) status = "추출 실패";
+    // 여러 조사를 함께 다룬 기사에서 근거 구절이 이번 조사 문장이 아니면 빨강으로 단정하지 않는다(2026-11-22,
+    // "조사방법 : 무선전화면접 100%"가 다른 조사 설명이었던 사례).
+    const usedAnchor = field ? field.article || articleEvidence : nameAnchor || articleEvidence;
+    let scopeNote = "";
+    if (["수치 불일치", "내용 불일치"].includes(status) && scope.multi && usedAnchor && scope.at(usedAnchor.start) !== "own") {
+      status = "추가 확인 필요";
+      scopeNote = ` — 여러 조사(${scope.others.slice(0, 4).join("·")} 등)를 함께 다룬 기사이고 이번 조사 문장인지 분명하지 않아 단정하지 않습니다.`;
+    }
     let detail = field?.detail ?? nameDetail ?? dateDetail ?? (item.alwaysManual
       ? "질문 주제와 실제 질문내용을 구분해 질문지 원문과 대조하세요."
       : status === "비해당" ? engine[index].explanation
       : articleEvidence ? "관련 표현을 찾았습니다. 기재 내용과 등록자료를 직접 확인하세요."
       : "기사에서 관련 표현을 찾지 못했습니다. 다른 표현이나 추출 누락을 확인하세요.");
     if (!nameDetail && (field ? fieldPdf?.ambiguous : pdfEvidence?.ambiguous)) detail += " (같은 문구가 이 PDF에 여러 번 나와 표시된 위치가 그 중 하나일 수 있습니다.)";
+    detail += scopeNote;
     return { id: `check-${item.id}`, item: item.label, status, detail,
       article: field ? (field.article || (field.status ? null : articleEvidence)) : nameAnchor || articleEvidence,
       pdf: fieldPdf || namePdf || (dateCheck && findPdfField(pdfs, "date")) || pdfEvidence };

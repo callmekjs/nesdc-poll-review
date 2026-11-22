@@ -34,7 +34,8 @@ export function ownPollNames(pdfs) {
   let requester = between("조사의뢰자", "조사기관명");
   if (requester?.includes(":")) requester = requester.slice(requester.lastIndexOf(":") + 1).trim();
   const names = [between("조사기관명", "공동조사기관명"), requester, between("공표·보도 매체명", "최초 공표")]
-    .flatMap(n => String(n || "").split(/[,、]/)).map(core).filter(n => n.length >= 2);
+    // "올리서치 (www.allResearch.kr)"처럼 매체명에 붙은 주소는 뺀다(2026-11-22, 17361)
+    .flatMap(n => String(n || "").replace(/\(?\s*(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}[^\s)]*\s*\)?/gi, " ").split(/[,、]/)).map(core).filter(n => n.length >= 2);
   return [...new Set(names)];
 }
 
