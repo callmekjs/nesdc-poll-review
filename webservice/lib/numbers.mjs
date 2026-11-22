@@ -382,7 +382,9 @@ function longerOther(compact, start, form, key, { keysOf, byFirst }) {
       if (theirs.some(k => mine.has(k) || k === key)) continue; // 같은 대상(더불어민주당 ↔ 민주당)
       // "찬성"·"찬성한다"처럼 한 말이 다른 말을 품으면 같은 응답의 다른 표기로 본다. 단 후보 이름이 정당 이름 안에
       // 들어간 경우("조국" ⊂ "조국혁신당")는 다른 대상이다.
-      const related = theirs.some(k => [...mine, key].some(m => k.includes(m) || m.includes(k)));
+      // 평가 보기의 어미만 다른 표기("매우잘함" ↔ 다른 표 행 "매우 잘하고 있다")도 같은 응답이다(2026-11-22 에브리뉴스 48877).
+      const stemOf = k => squeeze(k).replace(/(?:하고있(?:다|음)?|함|한다|하다|이다)$/, "");
+      const related = theirs.some(k => [...mine, key].some(m => k.includes(m) || m.includes(k) || (stemOf(k).length >= 2 && stemOf(k) === stemOf(m))));
       const personInParty = /^[가-힣]{2,4}$/.test(key) && !NOT_PERSON.test(key) && /당$/.test(longer);
       if (!related || personInParty) return true;
     }
@@ -744,6 +746,16 @@ export function compareNumbers(articleText, pdfs, locate = () => null) {
         // 다음 숫자의 것이다(2026-11-21, 천지일보 3449949).
         const ownsNext = after && numberPositions.some(p => p >= after.end && p - after.end <= 6);
         if (after && !ownsNext && !numberPositions.some(p => p > nPos && p < after.start)) column = after;
+      }
+      // "국민의힘 지지층 93.0%, 개혁신당 지지층 71.7%, 조국혁신당 지지층에서 59.4%로 각 정당의 '부정평가'가"처럼
+      // 집단(값) 나열 뒤에 응답 이름이 한 번 나오면 나열된 값은 모두 그 응답이다. 사이의 숫자가 모두 집단 이름을 바로
+      // 앞에 달고 있을 때만 인정하고, 맞을 때만 초록으로 쓴다(2026-11-22 에브리뉴스 48877).
+      if (!column && row && nPos - row.end <= 2) {
+        const later = columns.find(c => c.start >= nEnd && c.start < sEnd && c.start - nEnd <= 80);
+        const laterOwnsNext = later && numberPositions.some(p => p >= later.end && p - later.end <= 6);
+        const between = later ? realBetween.filter(p => p > nPos && p < later.start) : [];
+        const led = p => rows.some(r => r.end <= p && p - r.end <= 2);
+        if (later && !laterOwnsNext && between.length && between.every(led)) { column = later; columnVia = "list"; }
       }
       // "무당층은 8.0%"처럼 별칭 행 뒤에 다른 열 이름이 없으면 그 표현은 열('없음')이다.
       if (!column && row?.type === "alias" && nPos - row.end <= 40 && !numberPositions.some(p => p >= row.end && p < nPos)) {

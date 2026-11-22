@@ -60,6 +60,17 @@ for (const [text, quote] of [["30대에서는 국민의힘 40.9%였다.", "40.9%
   assert.equal(reviewSources({ article: { text }, pdfs, kind: "initial" }).find(item => item.article?.quote === quote).status, "충족·일치", text);
 }
 
+// 2026-11-22 운영 확인(에브리뉴스 48877)에서 회색이던 표현:
+// ① 평가 보기의 어미 차이('매우 잘하고 있다' ↔ 표 칸 '매우잘함'), 다른 표 행 이름 "매우 잘하고 있다"가 있어도 같은 응답
+// ② 집단(값) 나열 뒤에 응답 이름이 한 번 나오는 문장 — 맞을 때만 초록, 틀리면 회색(빨강 단정 안 함)
+const rated = reviewSources({ article: { text: "긍정평가는 35.0%('매우 잘하고 있다' 25.5% + '잘하는 편이다' 9.5%)였다. 부정평가는 61.9%('매우 잘못하고 있다' 51.3%)였다." }, pdfs, kind: "initial" });
+for (const quote of ["25.5%", "51.3%"]) assert.equal(rated.find(item => item.article?.quote === quote).status, "충족·일치", quote);
+assert.equal(reviewSources({ article: { text: "긍정평가는 35.0%('매우 잘하고 있다' 29.5%)였다." }, pdfs, kind: "initial" }).find(item => item.article?.quote === "29.5%").status, "수치 불일치");
+const listed = "국민의힘 지지층 93.0%, 개혁신당 지지층 71.7%, 조국혁신당 지지층에서 59.4%로 각 정당의 '부정평가'가 앞섰다.";
+const listedFindings = reviewSources({ article: { text: listed }, pdfs, kind: "initial" });
+for (const quote of ["93.0%", "71.7%", "59.4%"]) assert.equal(listedFindings.find(item => item.article?.quote === quote).status, "충족·일치", quote);
+assert.equal(reviewSources({ article: { text: listed.replace("93.0%", "99.0%") }, pdfs, kind: "initial" }).find(item => item.article?.quote === "99.0%").status, "추가 확인 필요");
+
 // 결과통계표를 여러 프로세스로 나눠 추출해도(속도 개선) 한 프로세스로 추출한 것과 결과가 같다.
 const single = spawnSync(process.env.PYTHON || "python", [join(import.meta.dirname, "..", "webservice", "extract_pdf.py")], {
   input: JSON.stringify({ base64: readFileSync(join(directory, "17358_3.pdf")).toString("base64") }), encoding: "utf8", maxBuffer: 50 * 1024 * 1024,
