@@ -119,6 +119,26 @@ cellsFor(directions, [
   ["30.1%", 8, "국민의힘", "두방향에큰차이없음"],
 ]);
 
+// ④ 기사 문구를 본뜬 문장: '유시민 등 강경파'는 대척점 인물 표의 '유시민'이 아니라 검찰개혁 방향의 긴 응답 이름이다.
+// 빨강 금지, 맞으면 검찰개혁 방향 표(8쪽) 칸으로 초록(2026-11-22 운영에서 거짓 빨강 12건).
+{
+  const text = [
+    "40대, 이 대통령 35.1% 대 유시민 등 강경파 28.8%…50대는 '팽팽'",
+    "검찰개혁 방향을 연령별로 보면 50대에선 '이 대통령' 34.6% 대 '유시민 등 강경파' 31.8%로, 두 응답이 팽팽했습니다.",
+    "이 밖에 서울 '유시민 등 강경파' 30.1% 대 '이 대통령' 27.6%로 조사됐습니다.",
+  ].join("\n");
+  const found = compareNumbers(text, pdfs).filter(f => f.article && /%$/.test(f.article.quote));
+  assert.ok(found.length >= 5);
+  for (const f of found) {
+    assert.notEqual(f.status, "수치 불일치", `${f.article.quote}: ${f.detail}`);
+    if (f.status === "충족·일치") assert.equal(f.pdf.page, 8, `${f.article.quote}: ${f.detail}`);
+  }
+  for (const quote of ["31.8%", "30.1%", "27.6%"]) assert.equal(found.find(f => f.article.quote === quote)?.status, "충족·일치", quote);
+  // 같은 문장에서 값을 틀리게 바꾸면 초록이 되면 안 된다(약한 연결이라 회색).
+  const wrong = compareNumbers(text.replace("31.8%", "41.8%"), pdfs).find(f => f.article?.quote === "41.8%");
+  assert.notEqual(wrong.status, "충족·일치", wrong.detail);
+}
+
 const sample = compareNumbers("전국 1,033명 / 오차범위 ±3.0%포인트 / 응답률 2.2%", {
   ...pdfs, registration: { pages: [{ text: "표본의 크기 조사완료 사례수 전체 1033 표본오차 ±3.0%p 전체 응답률 2.2%" }] },
 }, (quote, role) => ({ role, page: 2, quote }))[0];

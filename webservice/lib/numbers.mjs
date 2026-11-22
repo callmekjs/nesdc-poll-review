@@ -319,6 +319,54 @@ export const NOT_COMPARABLE = "비해당";
 // 표 제목의 짧은 단어 중 여러 주제에 두루 쓰여 표를 가리키는 말로 볼 수 없는 것.
 const GENERIC_TITLE_WORDS = new Set(["찬반", "평가", "전망", "지지", "지지도", "정당", "차기", "후보", "대선", "총선", "조사", "여부", "의견", "인식", "이유", "방향", "결과", "투표", "선거", "적합도", "전대표", "대표", "의원", "현안", "정책", "필요성", "가능성", "선호도", "호감도"]);
 const INTENSIFIER = /(?:매우|대체로|다소|약간|전혀|별로|조금|아주|정말|어느정도|그다지|비교적)['"‘’“”]?$/;
+const QUOTE_CHARS = "'\"‘’“”";
+// 응답 이름이 따옴표 속 더 긴 말의 일부인지("'유시민 등 강경파'", "'유시민 방향 동의'"). 따옴표 속 나머지 말이
+// 어미(다·한다·함 등)만이면 같은 응답의 다른 표기('매우 잘하고 있다')로 본다.
+function insideLongerQuote(compact, start, end) {
+  let qs = -1, qe = -1;
+  for (let i = start - 1; i >= Math.max(0, start - 20); i--) if (QUOTE_CHARS.includes(compact[i])) { qs = i; break; }
+  for (let i = end; i < Math.min(compact.length, end + 20); i++) if (QUOTE_CHARS.includes(compact[i])) { qe = i; break; }
+  if (qs < 0 || qe < 0) return false;
+  const content = compact.slice(qs + 1, qe);
+  if (/[\d%]/.test(content)) return false;
+  const rest = (compact.slice(qs + 1, start) + compact.slice(end, qe)).replace(/(?:이다|한다|하다|있다|다|함|음|요)$/, "");
+  return (rest.match(/[가-힣]/g) || []).length >= 2;
+}
+// 결과표의 긴 응답 이름을 줄여 쓴 후보 표현: 따옴표 속 한글 말, "○○ 등 ○○". 같은 자리의 여러 길이를 긴 것부터 낸다.
+function responsePhrases(compact) {
+  const groups = [];
+  for (const m of compact.matchAll(/['"‘’“”]([가-힣]{2,20})['"‘’“”]/g)) {
+    const start = m.index + 1;
+    groups.push([{ start, end: start + m[1].length, text: m[1] }]);
+  }
+  for (const m of compact.matchAll(/등/g)) {
+    const left = compact.slice(Math.max(0, m.index - 5), m.index).match(/[가-힣]*$/)[0];
+    const right = compact.slice(m.index + 1, m.index + 9).match(/^[가-힣]*/)[0];
+    const alts = [];
+    for (let r = right.length; r >= 2; r--) for (let l = left.length; l >= 2; l--) {
+      const start = m.index - l, end = m.index + 1 + r;
+      alts.push({ start, end, text: compact.slice(start, end) });
+    }
+    if (alts.length) groups.push(alts);
+  }
+  return groups;
+}
+// 짧은 표현의 낱말(2글자 이상)이 순서대로 모두 칸 이름 안에 있는지. '등·의·과·와·및·이' 한 글자는 건너뛴다.
+function phraseFits(phrase, key) {
+  let i = 0, at = 0, matched = 0;
+  while (i < phrase.length) {
+    let found = false;
+    for (let l = Math.min(phrase.length - i, 12); l >= 2; l--) {
+      const k = key.indexOf(phrase.substr(i, l), at);
+      if (k >= 0) { at = k + l; i += l; matched += l; found = true; break; }
+    }
+    if (found) continue;
+    if ("등의과와및이".includes(phrase[i])) { i++; continue; }
+    return false;
+  }
+  return matched >= 3 && matched >= phrase.length * 0.6;
+}
+
 function tableMentions(table, compact, labelForms, globalForms) {
   const columnStarts = new Set();
   for (const { form } of table.columnForms) for (const at of findAll(compact, form)) columnStarts.add(at);
@@ -355,7 +403,30 @@ function tableMentions(table, compact, labelForms, globalForms) {
       if (/^[가-힣]{2,4}$/.test(key) && /^(?:당?대표|위원장|원내대표|지도부)?체제/.test(compact.slice(end, end + 8))) continue;
       // "조국혁신당"의 "조국"처럼 다른 표의 더 긴 다른 이름 안에 들어 있으면 이 칸이 아니다.
       if (globalForms && longerOther(compact, start, form, key, globalForms)) continue;
+      // "유시민 등 강경파"·"'유시민 방향 동의'"의 '유시민'은 후보 '유시민' 칸이 아니라 더 긴 다른 응답 이름의
+      // 일부다(2026-11-22 뉴스토마토 17322 ④ — 대척점 인물 표 '유시민'과 비교해 빨강 12건 오판).
+      // 사람 이름 칸(3글자, '승리 가능성 낮다'의 '낮다' 같은 응답 말은 제외)에만 적용한다.
+      const personKey = /^[가-힣]{3}$/.test(key) && !NOT_PERSON.test(key) && !/(?:당|다|음|름|층|함|임|요|성|대)$/.test(key);
+      if (personKey && /^등[가-힣]/.test(compact.slice(end, end + 2))) continue;
+      if (personKey && insideLongerQuote(compact, start, end)) continue;
       columns.push({ start, end, key, form });
+    }
+  }
+  // 결과표의 긴 응답 이름을 기사에서 줄여 쓴 표현: 따옴표 속 말이나 "○○ 등 ○○"의 낱말이 순서대로 모두 한 칸 이름
+  // 안에 들어 있으면 그 칸이다('유시민 등 강경파' → 유시민작가등강경파방향에동의, '이 대통령' → 이재명대통령방향에동의).
+  // 한 표에서 한 칸만 맞을 때만 쓰고, 맞을 때만 초록으로 쓴다(columnVia "phrase").
+  const longKeys = [...new Set(table.columnForms.map(f => f.key))].filter(k => k.length >= 6);
+  if (longKeys.length) {
+    for (const alts of responsePhrases(compact)) {
+      for (const span of alts) {
+        if (table.columnForms.some(f => f.form === span.text)) break;
+        const hits = longKeys.filter(k => phraseFits(span.text, k));
+        if (hits.length !== 1) continue;
+        // 이미 그 칸 이름이 그대로 잡힌 자리면 그대로 둔다(확실한 연결을 약한 연결로 바꾸지 않음).
+        if (!columns.some(c => c.key === hits[0] && c.start >= span.start && c.end <= span.end))
+          columns.push({ start: span.start, end: span.end, key: hits[0], form: span.text, phrase: true });
+        break;
+      }
     }
   }
   columns = dropContained(columns).filter(c => !rows.some(r => r.start <= c.start && r.end >= c.end)).sort((a, b) => a.start - b.start);
@@ -986,6 +1057,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null) {
       }
       // 한자 성 약칭("張 85.2%")은 그 사람 칸일 수도, 그 사람 지지층(행)일 수도 있다 — 맞을 때만 초록.
       if (column && /^[一-鿿]$/.test(column.form)) columnVia = "hanja";
+      // 긴 응답 이름을 줄여 쓴 표현('유시민 등 강경파' ↔ '유시민 작가 등 강경파 방향에 동의')은 맞을 때만 초록.
+      if (column?.phrase && columnVia === "before") columnVia = "phrase";
       let rowKey = null, rowSource = "default", crossLabel = null;
       if (row) {
         rowKey = row.key; rowSource = "explicit";
@@ -1130,7 +1203,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null) {
     // - 기사에 이름이 나온 다른 행의 값과 같다("호남 … 국민의힘은 TK 급락(61.0→53.0%)").
     const sentenceCompact = compact.slice(sStart, sEnd);
     const mentionedRowMatch = pick.rowSource === "explicit" && sameColumnElsewhere.find(c => pick.table.rowForms.some(f => f.key === c.row && sentenceCompact.includes(f.form)));
-    const weakColumn = ["list", "tight", "after", "aux", "size", "hanja"].includes(pick.columnVia);
+    const weakColumn = ["list", "tight", "after", "aux", "size", "hanja", "phrase"].includes(pick.columnVia);
     // - 문장에 다른 표의 제목(문항)이 나왔는데 고른 표의 제목은 없다("누구의 검찰개혁 방향에 동의?…유시민 26.6%"를
     //   대척점 인물 표의 '유시민'과 비교, 2026-11-22 뉴스토마토 17322).
     const otherTitle = !pick.inSentence && tables.find(t => t !== pick.table && t.title !== pick.table.title && mentions.get(t).titles.some(at => at >= sStart && at < nPos));
