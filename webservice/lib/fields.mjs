@@ -127,8 +127,10 @@ function sentencesOf(text) {
 
 // 이 조사 자체를 설명하는 문장들: 응답률·표본오차·"대상으로"·조사기관명 등이 같은 문단에 있는 문장.
 // 다른 조사·선거를 인용하는 문장은 뺀다.
-function ownSentences(text, agencyCore) {
+function ownSentences(text, agencyCore, isolated = false) {
   const sentences = sentencesOf(text);
+  // 여러 조사 기사에서 이번 조사 구간만 남긴 글이면, 남은 문장은 이미 이 조사의 설명이다(lib/surveys.mjs).
+  if (isolated) return sentences.filter(s => s.text.trim() && !OTHER_POLL.test(s.text));
   const cue = /응답률|표본\s*오차|신뢰\s*수준|대상으로|조사\s*방법|조사는|실시(?:했|하였|됐|되었)|진행(?:했|하였|됐|되었)|의뢰(?:로|해|하여|를)/;
   const ownParagraphs = new Set();
   for (const s of sentences) {
@@ -177,10 +179,10 @@ const quoteOf = (text, start, end) => ({ start, end, quote: text.slice(start, en
 // ---------------------------------------------------------------- 항목별 대조
 // 반환: { status, detail, article, pdfQuote } — pdfQuote는 등록현황에서 찾을 구절(review.mjs가 위치를 찾는다)
 
-export function checkRegion(text, reg, agencyCore) {
+export function checkRegion(text, reg, agencyCore, isolated = false) {
   if (!reg?.region) return null;
   const region = reg.region;
-  const sentences = ownSentences(text, agencyCore);
+  const sentences = ownSentences(text, agencyCore, isolated);
   const target = articleTarget(sentences);
   const pdfQuote = `조사지역 ${region.raw}`;
   if (target) {
@@ -213,11 +215,11 @@ export function checkRegion(text, reg, agencyCore) {
   return { status: null, article: null, pdfQuote, detail: `등록현황 조사지역은 '${region.raw}'입니다. 기사의 조사 설명 문장에서 이 지역을 찾지 못했습니다. 직접 확인하세요.` };
 }
 
-export function checkTarget(text, reg, agencyCore) {
+export function checkTarget(text, reg, agencyCore, isolated = false) {
   if (!reg?.target) return null;
   const t = reg.target;
   const pdfQuote = `조사대상 ${t.raw}`;
-  const target = articleTarget(ownSentences(text, agencyCore));
+  const target = articleTarget(ownSentences(text, agencyCore, isolated));
   if (!target) return { status: null, article: null, pdfQuote, detail: `등록현황 조사대상은 '${t.raw}'입니다. 기사에서 조사대상 구절을 찾지 못했습니다.` };
   const anchor = quoteOf(text, target.start, target.end);
   if (t.age && target.age && t.age !== target.age) {
@@ -232,12 +234,12 @@ export function checkTarget(text, reg, agencyCore) {
 }
 
 const ARTICLE_METHOD = new RegExp(MODES.map(([, re]) => re.source).join("|"), "i");
-export function checkMethod(text, reg, agencyCore) {
+export function checkMethod(text, reg, agencyCore, isolated = false) {
   if (!reg?.method || !reg.method.modes.size) return null;
   const m = reg.method;
   const registered = `${[...m.channels].join("·")} ${[...m.modes].join("·")}`.trim();
   const pdfQuote = m.raw.match(/(?:유선|무선)\s*(?:ARS|전화면접|[가-힣]+)/)?.[0] || "조사방법";
-  const sentences = ownSentences(text, agencyCore).filter(s => ARTICLE_METHOD.test(s.text));
+  const sentences = ownSentences(text, agencyCore, isolated).filter(s => ARTICLE_METHOD.test(s.text));
   if (!sentences.length) {
     const anywhere = text.match(ARTICLE_METHOD);
     return { status: null, article: anywhere ? quoteOf(text, anywhere.index, anywhere.index + anywhere[0].length) : null, pdfQuote, missing: !anywhere,
@@ -272,12 +274,12 @@ export function checkMethod(text, reg, agencyCore) {
 }
 
 const ARTICLE_FRAME = new RegExp(FRAMES.map(([, re]) => re.source).join("|"), "i");
-export function checkSampling(text, reg, agencyCore) {
+export function checkSampling(text, reg, agencyCore, isolated = false) {
   if (!reg?.sampling || !reg.sampling.frames.size) return null;
   const frames = reg.sampling.frames;
   const registered = [...frames].join("·");
   const pdfQuote = reg.sampling.raw.match(/추출틀\s*\S+/)?.[0] || "피조사자 선정방법";
-  const hit = firstMatch(ownSentences(text, agencyCore), ARTICLE_FRAME);
+  const hit = firstMatch(ownSentences(text, agencyCore, isolated), ARTICLE_FRAME);
   if (!hit) {
     return { status: null, article: null, pdfQuote, missing: !ARTICLE_FRAME.test(text),
       detail: `등록현황 피조사자 선정방법(추출틀)은 '${registered}'입니다. 기사의 조사 설명 문장에서 RDD·가상번호 등을 찾지 못했습니다.` };

@@ -1,0 +1,163 @@
+// 한 기사에 조사가 여러 개일 때(2026-11-23): 파일을 조사별로 묶고, 기사 문장을 맞는 조사에 연결한다.
+// 원칙: 다른 조사 문장의 숫자는 맞다·틀리다를 말하지 않는다. 기사와 등록 내용은 시험용 가상 자료다.
+import assert from "node:assert/strict";
+import { SURVEY_LIMITS, fileNumber, groupSurveyFiles, surveyProblems } from "../webservice/public/surveygroups.mjs";
+import { surveyProfile, surveySpans } from "../webservice/lib/surveys.mjs";
+import { reviewSources } from "../webservice/lib/review.mjs";
+import { imagePollScope } from "../webservice/lib/aiimages.mjs";
+import { computeAccuracy } from "../webservice/lib/accuracy.mjs";
+
+const entry = (name, size = 10) => ({ id: name, name, size });
+
+// ---------------------------------------------------------------- 파일 묶기
+assert.equal(fileNumber("17373_1.pdf"), "17373");
+assert.equal(fileNumber("다운로드 17372_3 (1).pdf"), "17372");
+assert.equal(fileNumber("등록현황.pdf"), null);
+
+{
+  const grouped = groupSurveyFiles({
+    registration: [entry("17373_1.pdf"), entry("17372_1.pdf")],
+    questionnaire: [entry("17372_2.pdf"), entry("17373_2.pdf")],
+    statistics: [entry("17372_3.pdf")],
+  });
+  assert.deepEqual(grouped.problems, []);
+  assert.deepEqual(grouped.surveys.map(s => [s.number, s.questionnaire.name, s.statistics?.name || null]),
+    [["17373", "17373_2.pdf", null], ["17372", "17372_2.pdf", "17372_3.pdf"]]);
+}
+{
+  const wrong = groupSurveyFiles({ registration: [entry("17373_1.pdf")], questionnaire: [entry("17373_2.pdf")], statistics: [entry("17368_3.pdf")] });
+  assert.ok(wrong.problems.some(p => p.includes("17368_3.pdf")), "다른 조사의 _3은 막는다");
+}
+{
+  const single = groupSurveyFiles({ registration: [entry("등록.pdf")], questionnaire: [entry("질문.pdf")], statistics: [entry("결과.pdf")] });
+  assert.deepEqual(single.problems, [], "_1이 하나면 번호 없는 파일을 자동으로 붙인다");
+  assert.equal(single.surveys[0].statistics.name, "결과.pdf");
+}
+{
+  const files = { registration: [entry("17373_1.pdf"), entry("17372_1.pdf")], questionnaire: [entry("17373_2.pdf"), entry("질문.pdf")], statistics: [] };
+  const open = groupSurveyFiles(files);
+  assert.deepEqual(open.unassigned.map(f => f.name), ["질문.pdf"]);
+  assert.ok(open.problems.length, "번호 없는 파일은 고르기 전에 시작하지 않는다");
+  const chosen = groupSurveyFiles(files, { "질문.pdf": "17372" });
+  assert.deepEqual(chosen.problems, []);
+  assert.equal(chosen.surveys[1].questionnaire.name, "질문.pdf");
+}
+{
+  const missing = groupSurveyFiles({ registration: [entry("17373_1.pdf"), entry("17372_1.pdf")], questionnaire: [entry("17373_2.pdf")], statistics: [] });
+  assert.ok(missing.problems.some(p => p.includes("17372") && p.includes("_2")));
+  const twice = groupSurveyFiles({ registration: [entry("17373_1.pdf"), { ...entry("17373_1.pdf"), id: "b", size: 11 }], questionnaire: [entry("17373_2.pdf")], statistics: [] });
+  assert.ok(twice.problems.some(p => p.includes("17373")), "같은 조사의 _1이 둘이면 막는다");
+  const many = groupSurveyFiles({ registration: [1, 2, 3, 4, 5].map(n => entry(`1737${n}_1.pdf`)), questionnaire: [1, 2, 3, 4, 5].map(n => entry(`1737${n}_2.pdf`)), statistics: [] });
+  assert.ok(many.problems.some(p => p.includes(String(SURVEY_LIMITS.surveys))));
+  const large = groupSurveyFiles({ registration: [entry("17373_1.pdf", SURVEY_LIMITS.totalBytes)], questionnaire: [entry("17373_2.pdf", 1)], statistics: [] });
+  assert.ok(large.problems.some(p => p.includes("45MB")));
+}
+assert.deepEqual(surveyProblems([{ registration: { name: "17373_1.pdf" }, questionnaire: { name: "17373_2.pdf" } }]), []);
+assert.ok(surveyProblems([{ registration: { name: "17373_1.pdf" }, questionnaire: { name: "17373_2.pdf" }, statistics: { name: "17368_3.pdf" } }]).length, "서버도 다시 막는다");
+assert.ok(surveyProblems([{ registration: { name: "17373_1.pdf" }, questionnaire: { name: "17373_2.pdf" } }, { registration: { name: "17373_1.pdf" }, questionnaire: { name: "17373_2.pdf" } }]).length);
+
+// ---------------------------------------------------------------- 시험용 등록 자료
+const page = text => ({ number: 1, method: "text", words: [], text });
+const pdfsFor = (number, method, sample) => ({
+  registration: { pages: [page(`등록번호 ${number} 조사의뢰자 (주)여론조사꽃 조사기관명 (주)여론조사꽃 공동조사기관명 없음 조사지역 전국 조사일시 2026-11-20 18시 00분 ~ 2026-11-21 20시 40분 조사일수 2일 조사대상 전국 만 18세 이상 남녀 표본의 크기 구분 전체 ${sample} 조사방법 ${method} 100% 피조사자 선정방법 무선전화번호 가상번호 피조사자 접촉현황 전체 응답률 10.0% 표본오차 95% 신뢰수준 ±3.1%p`)] },
+  questionnaire: { pages: [page("Q1. 가상 정책에 찬성하십니까?")] },
+});
+const cati = pdfsFor("17372", "무선 전화면접", 1005), ars = pdfsFor("17373", "무선 ARS", 1007);
+const catiProfile = surveyProfile(cati), arsProfile = surveyProfile(ars);
+assert.deepEqual([catiProfile.number, catiProfile.modes, catiProfile.sample], ["17372", ["전화면접"], 1005]);
+assert.deepEqual([arsProfile.number, arsProfile.modes, arsProfile.sample], ["17373", ["ARS"], 1007]);
+
+const twoPolls = "여론조사꽃이 지난 20일부터 21일까지 전국 만 18세 이상 남녀 1005명을 대상으로 실시한 전화면접(CATI) 조사에서 가상 정책 찬성은 44.6%, 반대는 50.1%였다. "
+  + "표본오차는 95% 신뢰수준에서 ±3.1%p다. 같은 기간 1007명에게 물은 자동응답(ARS) 조사에서는 찬성 45.8%, 반대 50.7%였다. "
+  + "호남에서는 CATI 조사에서 찬성 67.0%, 반대는 30.3%, ARS 조사에서는 찬성 58.1%, 반대 34.0%로 나타났다.";
+const at = (text, value) => text.indexOf(value);
+
+// ---------------------------------------------------------------- 문장을 조사에 연결
+{
+  const forCati = surveySpans(twoPolls, catiProfile, [arsProfile]), forArs = surveySpans(twoPolls, arsProfile, [catiProfile]);
+  assert.equal(forCati.active, true);
+  for (const value of ["1005명", "44.6%", "50.1%", "67.0%", "30.3%"]) {
+    assert.equal(forCati.at(at(twoPolls, value)), "own", `CATI ${value}`);
+    assert.equal(forArs.at(at(twoPolls, value)), "other", `ARS 탭의 ${value}`);
+  }
+  for (const value of ["1007명", "45.8%", "50.7%", "58.1%", "34.0%"]) {
+    assert.equal(forArs.at(at(twoPolls, value)), "own", `ARS ${value}`);
+    assert.equal(forCati.at(at(twoPolls, value)), "other", `CATI 탭의 ${value}`);
+  }
+  assert.equal(forArs.ownText.length, twoPolls.length, "글자 위치가 유지되어야 표시가 맞다");
+  assert.ok(!forArs.ownText.includes("44.6%") && forArs.ownText.includes("45.8%"), "AI에는 이 조사 구간만 보낸다");
+}
+
+// 두 조사에 함께 적용되는 문장은 양쪽의 근거이고, 번갈아 말한 문단 다음의 표지 없는 문단은 이어받지 않는다
+{
+  const shared = `${twoPolls}\n\n한편 이번 CATI 조사와 ARS 조사 모두 표본오차는 95% 신뢰수준에서 ±3.2%p다. 자세한 사항은 홈페이지를 참조하면 된다.\n\n별도 문단의 수치는 12.3%다.`;
+  for (const profile of [[catiProfile, arsProfile], [arsProfile, catiProfile]]) {
+    const spans = surveySpans(shared, profile[0], [profile[1]]);
+    assert.equal(spans.at(at(shared, "±3.2%p")), "own");
+    assert.equal(spans.at(at(shared, "홈페이지")), "own");
+    assert.equal(spans.at(at(shared, "12.3%")), "unclear");
+  }
+}
+
+// 조사를 1개만 넣어도 기사 속 다른 조사를 알아본다
+assert.equal(surveySpans(twoPolls, arsProfile, []).at(at(twoPolls, "1005명")), "other");
+assert.equal(surveySpans(twoPolls, catiProfile, []).at(at(twoPolls, "1007명")), "other");
+
+// 두 조사 기사로 오인하면 안 되는 경우
+assert.equal(surveySpans("이번 조사는 ARS 조사로 1007명에게 물었다. 지난 조사는 전화면접 조사였다.", arsProfile, []).active, false, "지난 조사 언급");
+assert.equal(surveySpans("전화면접 조사로 1007명에게 물었다.", arsProfile, []).active, false, "방법 하나뿐인 기사");
+const mixedProfile = surveyProfile(pdfsFor("17000", "무선 ARS 50% 무선 전화면접", 1000));
+assert.equal(surveySpans("1000명을 ARS 조사와 전화면접 조사로 함께 물었다.", mixedProfile, []).active, false, "한 조사가 두 방법을 쓴 혼합");
+
+// 넣은 조사 중 하나가 기사에 전혀 없으면 기사에 나온 조사만 판정한다
+{
+  const onlyArs = "여론조사꽃이 1007명을 대상으로 실시한 ARS 조사에서 찬성 45.8%였다.";
+  assert.equal(surveySpans(onlyArs, arsProfile, [catiProfile]).at(at(onlyArs, "45.8%")), "own");
+  assert.equal(surveySpans(onlyArs, catiProfile, [arsProfile]).at(at(onlyArs, "45.8%")), "other");
+}
+
+// ---------------------------------------------------------------- 판정
+const redStatuses = new Set(["수치 불일치", "내용 불일치"]);
+const judged = (pdfs, siblings) => reviewSources({ article: { text: twoPolls }, pdfs, kind: "citation", siblings });
+const quoted = (list, value) => list.find(item => item.article?.quote === value);
+for (const [name, pdfs, siblings, ownSample, otherSample] of [
+  ["두 조사 CATI", cati, [arsProfile], "1005명", "1007명"], ["두 조사 ARS", ars, [catiProfile], "1007명", "1005명"],
+  ["ARS만", ars, [], "1007명", "1005명"], ["CATI만", cati, [], "1005명", "1007명"],
+]) {
+  const list = judged(pdfs, siblings);
+  assert.deepEqual(list.filter(item => redStatuses.has(item.status)).map(item => item.item), [], `${name}: 거짓 빨강 없음`);
+  assert.equal(list.find(item => item.id === "check-method").status, "충족·일치", `${name}: 조사방법`);
+  assert.equal(quoted(list, ownSample).status, "충족·일치", `${name}: 이번 조사 표본`);
+  assert.equal(quoted(list, otherSample).status, "비해당", `${name}: 다른 조사 표본`);
+  assert.equal(quoted(list, otherSample).comparisonReason, "other_survey");
+  assert.equal(list.find(item => item.id === "check-agency").status, "충족·일치", `${name}: 조사기관`);
+}
+assert.equal(judged(ars, [catiProfile]).find(item => item.id === "check-date").status, "충족·일치", "'같은 기간'이면 앞 조사의 날짜를 쓴다");
+{
+  // 표본오차가 다른 조사 문장에만 있으면 누락이 아니라 회색
+  const margin = reviewSources({ article: { text: twoPolls }, pdfs: ars, kind: "initial", siblings: [catiProfile] }).find(item => item.id === "check-margin_of_error");
+  assert.equal(margin.status, "추가 확인 필요");
+  assert.match(margin.detail, /다른 조사/);
+}
+// 기사에 방법이 하나뿐이고 등록과 다르면 진짜 오류이므로 빨강을 유지한다
+{
+  const wrongMethod = reviewSources({ article: { text: "여론조사꽃이 전국 1007명을 대상으로 실시한 전화면접 조사다." }, pdfs: ars, kind: "citation" });
+  assert.equal(wrongMethod.find(item => item.id === "check-method").status, "내용 불일치");
+}
+
+// ---------------------------------------------------------------- 그림과 정확도
+{
+  const spans = surveySpans(twoPolls, arsProfile, [catiProfile]);
+  const scope = (caption, source = "") => imagePollScope({ caption, alt: "" }, { poll: "own", source_text: source }, twoPolls, ars, spans);
+  assert.equal(scope("여론조사꽃"), "unclear", "같은 기관 이름만으로는 어느 조사인지 모른다");
+  assert.equal(scope("여론조사꽃 ARS 조사"), "own");
+  assert.equal(scope("", "여론조사꽃 전화면접(CATI)"), "other");
+}
+{
+  const findings = judged(ars, [catiProfile]);
+  const accuracy = computeAccuracy([{ id: "r", created_at: "2026-11-23", completed_at: "2026-11-23", result: { findings } }], []);
+  assert.equal(accuracy.cases[0].total, findings.filter(item => item.comparisonReason !== "other_survey" && item.comparisonReason !== "statistics_unavailable").length);
+  assert.ok(accuracy.cases[0].total < findings.length, "다른 조사 수치는 정확도에서 뺀다");
+}
+
+console.log("multi-survey tests passed");

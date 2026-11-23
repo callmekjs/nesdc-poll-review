@@ -2,6 +2,7 @@ import { DEFAULT_CHECKLISTS, checkArticleChecklist } from "../../engine/rules.mj
 import { compareNumbers, compareSurveyDate, segments } from "./numbers.mjs";
 import { ownPollNames, pollScope } from "./pollscope.mjs";
 import { parseRegistration, checkRegion, checkTarget, checkMethod, checkSampling, checkQuestions } from "./fields.mjs";
+import { surveyProfile, surveySpans } from "./surveys.mjs";
 
 // "11월 13일~14일"뿐 아니라 "11월 16~17일"(첫 날짜 뒤 '일' 생략)도 잡는다(2026-11-21).
 const DATE = /(?:20\d{2}\s*년\s*)?\d{1,2}\s*월\s*(?:\d{1,2}\s*(?:일?\s*[~～\-–]|일\s*(?:부터|에서))\s*(?:20\d{2}\s*년\s*)?(?:\d{1,2}\s*월\s*)?\d{1,2}\s*일(?:\s*까지)?|\d{1,2}\s*일)/g;
@@ -117,7 +118,9 @@ function registeredName(pdfs, id) {
   const core = coreName(raw);
   return core.length >= 2 ? { raw, core } : null;
 }
-function findNameInArticle(text, core, cue) {
+// "여론조사꽃이 지난 20일부터 … 실시한"처럼 이름이 같은 문장의 주어로 조사를 실시한 경우도 소개로 본다.
+const NAME_CONDUCTED = /^(?:이|가|은|는)[^.!?]{0,60}?(?:실시|진행)(?:한|했|하였|됐|되었)/;
+function findNameInArticle(text, core, cue, conducted = null) {
   let compact = "";
   const map = [];
   for (let i = 0; i < text.length; i++) if (!/\s/.test(text[i])) { compact += text[i]; map.push(i); }
@@ -127,7 +130,8 @@ function findNameInArticle(text, core, cue) {
   // 바이라인("[천지일보=기자]") 같은 다른 쓰임보다, "의뢰"·"조사" 같은 단서 가까이 나온 것을 고른다.
   // 이름 자체("○○리서치")는 빼고 앞뒤 글자만 본다. 사진 설명("(○○리서치 제공)")처럼 단서 없이
   // 나온 이름은 introduced=false로 돌려 확정하지 않는다.
-  const cued = hits.find(at => cue.test(compact.slice(Math.max(0, at - 14), at) + " " + compact.slice(at + core.length, at + core.length + 14)));
+  const cued = hits.find(at => cue.test(compact.slice(Math.max(0, at - 14), at) + " " + compact.slice(at + core.length, at + core.length + 14))
+    || conducted?.test(compact.slice(at + core.length, at + core.length + 70)));
   const at = cued ?? hits[0];
   const start = map[at], end = map[at + core.length - 1] + 1;
   return { start, end, quote: text.slice(start, end), introduced: cued !== undefined };
@@ -177,7 +181,7 @@ function matchingArticleQuote(text, item, engineFinding, scope, pdfs) {
 // 값과 비교했으므로 그 결과를 그대로 쓴다(2026-11-21). 하나라도 빨강이면 빨강, 회색이 섞이면 회색.
 const NUMBER_FIELDS = { sample_size: ["sample"], response_rate: ["response_rate"], margin_of_error: ["margin", "confidence"], wireless_rate: ["wireless", "wired"] };
 function fromNumbers(id, numbers) {
-  let hits = numbers.filter(n => NUMBER_FIELDS[id]?.includes(n.registrationField));
+  let hits = numbers.filter(n => NUMBER_FIELDS[id]?.includes(n.registrationField) && n.comparisonReason !== "other_survey");
   if (!hits.length) return null;
   // 여러 조사 기사: 이번 조사 문장의 수치가 있으면 그것만 쓴다(다른 조사의 1004명·응답률 3.0% 제외).
   const own = hits.filter(n => !n.scope || n.scope === "own");
@@ -197,25 +201,35 @@ function fromNumbers(id, numbers) {
   return { status, article: pick.article, pdf: pick.pdf, detail };
 }
 
-export function reviewSources({ article, pdfs, kind, wirelessPercentage }) {
+const SAME_PERIOD = /같은\s*기간|같은\s*날|동일\s*기간/;
+
+export function reviewSources({ article, pdfs, kind, wirelessPercentage, siblings = [] }) {
   const text = article.text || "";
+  // 한 기사에 조사가 여럿이면 기재사항은 이번 조사 구간(view)에서만 찾는다. 글자 위치는 원문과 같다.
+  const surveys = surveySpans(text, surveyProfile(pdfs), siblings);
+  const view = surveys.ownText;
   const items = DEFAULT_CHECKLISTS[kind].items;
   const reg = parseRegistration(pdfs);
   // 무선 응답비율을 따로 안 넘겨도, 전화조사면 등록현황의 유·무선 비율로 ⑫ 적용 여부를 정한다.
   const phone = reg?.method && [...reg.method.modes].some(m => m === "ARS" || m === "전화면접");
   const wireless = Number.isFinite(wirelessPercentage) ? wirelessPercentage : phone && Number.isFinite(reg?.wirelessPercentage) ? reg.wirelessPercentage : undefined;
-  const engine = checkArticleChecklist(text, items, {}, Number.isFinite(wireless) ? { wirelessPercentage: wireless } : {});
-  const numbers = compareNumbers(text, pdfs, (quote, role) => findPdfQuote(pdfs, quote, role));
+  const engineOptions = Number.isFinite(wireless) ? { wirelessPercentage: wireless } : {};
+  const engine = checkArticleChecklist(view, items, {}, engineOptions);
+  const fullEngine = surveys.active ? checkArticleChecklist(text, items, {}, engineOptions) : engine;
+  const numbers = compareNumbers(text, pdfs, (quote, role) => findPdfQuote(pdfs, quote, role), surveys);
   const scope = pollScope(text, segments(text), ownPollNames(pdfs));
   const agencyCore = registeredName(pdfs, "agency")?.core;
   const published = numbers.filter(n => n.pdf?.role === "statistics" && (n.status === "충족·일치" || n.status === "수치 불일치")).map(n => n.pdf.table);
   const checklist = items.map((item, index) => {
-    const question = item.id === "questions" ? questionEvidence(text, pdfs.questionnaire) : null;
-    const quote = question?.topic || matchingArticleQuote(text, item, engine[index], scope, pdfs);
-    const articleEvidence = articleAnchor(text, quote);
+    // 조사기관·의뢰자 이름은 이번 조사의 이름이므로 기사 전체에서 찾는다.
+    const nameItem = item.id === "agency" || item.id === "requester";
+    const itemText = nameItem ? text : view, itemEngine = nameItem ? fullEngine[index] : engine[index];
+    const question = item.id === "questions" ? questionEvidence(view, pdfs.questionnaire) : null;
+    const quote = question?.topic || matchingArticleQuote(itemText, item, itemEngine, scope, pdfs);
+    const articleEvidence = articleAnchor(itemText, quote);
     const pdfEvidence = question?.pdf || findPdfQuote(pdfs, quote, item.id === "questions" ? "questionnaire" : "registration")
       || (!articleEvidence ? findPdfField(pdfs, item.id) : null);
-    let status = engine[index].observed === "해당 없음" ? "비해당" : item.alwaysManual ? "추가 확인 필요" : articleEvidence ? "추가 확인 필요" : "누락 의심";
+    let status = itemEngine.observed === "해당 없음" ? "비해당" : item.alwaysManual ? "추가 확인 필요" : articleEvidence ? "추가 확인 필요" : "누락 의심";
     if (["date", "sample_size", "margin_of_error"].includes(item.id) && articleEvidence && pdfEvidence?.method === "text") status = "충족·일치";
     let dateCheck = null;
     if (item.id === "date" && articleEvidence) {
@@ -228,7 +242,9 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage }) {
       const registered = registeredName(pdfs, item.id);
       const [label, topic, as] = item.id === "agency" ? ["조사기관명", "조사기관명은", "조사기관으로"] : ["조사의뢰자", "조사의뢰자는", "조사의뢰자로"];
       if (registered) {
-        const found = findNameInArticle(text, registered.core, item.id === "agency" ? /조사기관|여론조사|전문기관|의뢰로|실시|조사(?:했|한|를|결과)/ : /의뢰/);
+        const found = item.id === "agency"
+          ? findNameInArticle(text, registered.core, /조사기관|여론조사|전문기관|의뢰로|실시|조사(?:했|한|를|결과|에서)/, NAME_CONDUCTED)
+          : findNameInArticle(text, registered.core, /의뢰/);
         namePdf = findPdfQuote(pdfs, registered.raw, "registration");
         if (found && !found.introduced) {
           nameAnchor = found;
@@ -246,9 +262,9 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage }) {
     let field = null, fieldPdf = null;
     if (status !== "비해당" || NUMBER_FIELDS[item.id]) {
       const check = { region: checkRegion, target: checkTarget, method: checkMethod, sampling_method: checkSampling }[item.id];
-      if (check) field = check(text, reg, agencyCore);
+      if (check) field = check(view, reg, agencyCore, surveys.active);
       if (item.id === "questions") {
-        field = checkQuestions(text, pdfs.questionnaire, published);
+        field = checkQuestions(view, pdfs.questionnaire, published);
         // 어느 문항의 결과를 보도했는지는 결과표와 연결해야 알 수 있다. _3이 없으면 초록으로 단정하지 않는다.
         if (field && !pdfs.statistics) field = { ...field, detail: "결과통계표(_3)가 없어 기사가 어느 문항의 결과를 보도했는지 자동으로 확정하지 못했습니다. 질문지와 직접 대조하세요." };
       }
@@ -267,6 +283,22 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage }) {
       : `기사 조사일(${dateCheck.articleLabel})이 등록현황 조사일시(${dateCheck.registeredLabel})와 다릅니다(다른 부분: ${dateCheck.reasons.join("·")}).`) : null;
     if (status !== "비해당" && !pdfs.registration?.pages?.some(page => page.method === "text")) status = "추출 실패";
     if (!text.trim()) status = "추출 실패";
+    // 이번 조사 구간에는 없지만 다른 조사 문장에 있는 기재사항은 '누락'이라 단정하지 않는다.
+    // "같은 기간"처럼 앞 조사의 날짜를 가리키면 그 날짜를 이번 조사 조사일과 비교한다.
+    let surveyAnchor = null, surveyDetail = null;
+    if (surveys.active && status === "누락 의심") {
+      surveyAnchor = articleAnchor(text, matchingArticleQuote(text, item, fullEngine[index], scope, pdfs));
+      if (surveyAnchor) {
+        const shared = item.id === "date" && SAME_PERIOD.test(view) ? compareSurveyDate(surveyAnchor.quote.replace(/일\s*에서/, "일부터"), pdfs) : null;
+        if (shared?.ok) {
+          status = "충족·일치";
+          surveyDetail = `기사가 '같은 기간'으로 적은 조사일(${shared.articleLabel})이 등록현황 조사일시(${shared.registeredLabel})와 같습니다.`;
+        } else {
+          status = "추가 확인 필요";
+          surveyDetail = "이 항목은 기사에서 다른 조사를 설명하는 문장에만 보입니다. 이번 조사에도 해당하는지 직접 확인하세요.";
+        }
+      }
+    }
     // 여러 조사를 함께 다룬 기사에서 근거 구절이 이번 조사 문장이 아니면 빨강으로 단정하지 않는다(2026-11-22,
     // "조사방법 : 무선전화면접 100%"가 다른 조사 설명이었던 사례).
     const usedAnchor = field ? field.article || articleEvidence : nameAnchor || articleEvidence;
@@ -275,15 +307,15 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage }) {
       status = "추가 확인 필요";
       scopeNote = ` — 여러 조사(${scope.others.slice(0, 4).join("·")} 등)를 함께 다룬 기사이고 이번 조사 문장인지 분명하지 않아 단정하지 않습니다.`;
     }
-    let detail = field?.detail ?? nameDetail ?? dateDetail ?? (item.alwaysManual
+    let detail = surveyDetail ?? field?.detail ?? nameDetail ?? dateDetail ?? (item.alwaysManual
       ? "질문 주제와 실제 질문내용을 구분해 질문지 원문과 대조하세요."
-      : status === "비해당" ? engine[index].explanation
+      : status === "비해당" ? itemEngine.explanation
       : articleEvidence ? "관련 표현을 찾았습니다. 기재 내용과 등록자료를 직접 확인하세요."
       : "기사에서 관련 표현을 찾지 못했습니다. 다른 표현이나 추출 누락을 확인하세요.");
     if (!nameDetail && (field ? fieldPdf?.ambiguous : pdfEvidence?.ambiguous)) detail += " (같은 문구가 이 PDF에 여러 번 나와 표시된 위치가 그 중 하나일 수 있습니다.)";
     detail += scopeNote;
     return { id: `check-${item.id}`, item: item.label, status, detail,
-      article: field ? (field.article || (field.status ? null : articleEvidence)) : nameAnchor || articleEvidence,
+      article: surveyAnchor || (field ? (field.article || (field.status ? null : articleEvidence)) : nameAnchor || articleEvidence),
       pdf: fieldPdf || namePdf || (dateCheck && findPdfField(pdfs, "date")) || pdfEvidence };
   });
   return [...checklist, ...numbers];

@@ -18,10 +18,15 @@ const percent = raw => {
 };
 
 /** 이 그림이 이번 조사의 그림인지 정한다: "own" | "other" | "unclear" */
-export function imagePollScope(image, answer, articleText, pdfs) {
+export function imagePollScope(image, answer, articleText, pdfs, surveys = null) {
   if (answer?.poll === "other") return "other";
   const own = ownPollNames(pdfs);
   const label = [image.caption, image.alt, answer?.source_text].filter(Boolean).join(" ");
+  // 한 기사에 조사가 여럿이면 같은 기관 이름만으로는 구분할 수 없다. 방법·표본 수가 보일 때만 정한다.
+  if (surveys?.active && surveys.single !== "own") {
+    if (surveys.single === "other") return "other";
+    return surveys.identify(label) || "unclear";
+  }
   const named = own.some(name => squeeze(label).includes(name));
   const others = label ? pollScope(label, [{ start: 0, end: label.length }], own).others : [];
   if (others.length) return named ? "unclear" : "other";
@@ -33,7 +38,7 @@ export function imagePollScope(image, answer, articleText, pdfs) {
 const cellKey = cell => `${cell.page}/${(cell.rect || []).join(",")}`;
 
 /** AI가 읽은 값을 검증해 그림 항목(findings)을 만든다. images에는 표시용 정보를 덧붙인다. */
-export function applyImageReadings(images, answers, pdfs, articleText) {
+export function applyImageReadings(images, answers, pdfs, articleText, surveys = null) {
   const tables = buildAiTables(pdfs);
   const stats = { images: images.length, read: 0, other: 0, failed: 0, values: 0, confirmed: 0, mismatched: 0, unusable: 0 };
   const findings = [];
@@ -48,7 +53,7 @@ export function applyImageReadings(images, answers, pdfs, articleText) {
       continue;
     }
     stats.read++;
-    image.pollScope = imagePollScope(image, answer, articleText, pdfs);
+    image.pollScope = imagePollScope(image, answer, articleText, pdfs, surveys);
     // 여러 조사기관을 줄별로 비교한 그림: 이번 조사 줄만 대조하고 다른 기관의 줄은 뺀다.
     const own = ownPollNames(pdfs);
     const rowScope = item => {
@@ -58,7 +63,8 @@ export function applyImageReadings(images, answers, pdfs, articleText) {
     };
     const rowsNamed = (answer.values || []).some(item => rowScope(item));
     const hasOwnRow = (answer.values || []).some(item => rowScope(item) === "own");
-    if (rowsNamed) image.pollScope = hasOwnRow ? "own" : "other";
+    const sameNameSurveys = surveys?.active && surveys.single !== "own";
+    if (rowsNamed && !sameNameSurveys) image.pollScope = hasOwnRow ? "own" : "other";
     if (image.pollScope === "other") {
       stats.other++;
       image.note = `다른 조사${clean(answer.source_text) ? `(${clean(answer.source_text).slice(0, 30)})` : ""}의 그림으로 보여 이번 결과표와 대조하지 않았습니다.`;

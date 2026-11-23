@@ -521,7 +521,7 @@ const REGISTRATION_FIELDS = {
   sample: { label: "표본의 크기(전체)", patterns: [/표본의\s*크기[\s\S]{0,200}?전체\s*([\d,]+)/, /응답완료\s*사례수\s*\(I\)\s*(?:합계\s*)?([\d,]+)/] },
 };
 
-function registrationValue(text, field) {
+export function registrationValue(text, field) {
   for (const pattern of REGISTRATION_FIELDS[field].patterns) {
     const m = text.match(pattern);
     if (!m) continue;
@@ -533,7 +533,7 @@ function registrationValue(text, field) {
 }
 
 // 숫자 앞뒤 글자로 조사방법 수치인지 판단한다.
-function methodologyField(text, sentence, number, numbers) {
+function methodologyField(text, sentence, number, numbers, multiSurvey = false) {
   const after = text.slice(number.index + number.raw.length, sentence.end);
   if (/^\s*신뢰\s*수준/.test(after) && number.unit === "%") return "confidence";
   const previousEnd = Math.max(sentence.start, ...numbers.filter(n => n.index < number.index && n.index >= sentence.start).map(n => n.index + n.raw.length));
@@ -547,6 +547,8 @@ function methodologyField(text, sentence, number, numbers) {
     if (/\(\s*$/.test(tail) || /^\s*(?:씩|미만|이하|이상|초과|가량|정도|안팎|내외|넘|남짓)/.test(after)) return null;
     const near = tail.slice(-14);
     if (/전국\s*$/.test(near) && /^\s*[/|·]\s*(?:표본\s*오차|오차\s*범위|응답률|접촉률)/.test(after)) return "sample";
+    // 여러 조사 기사의 "같은 기간 1007명에게 물은 ARS 조사"(2026-11-23). 조사 1개 기사의 판정은 바꾸지 않는다.
+    if (multiSurvey && /^\s*에게\s*(?:물|질문|조사)/.test(after)) return "sample";
     if (/남녀|성인|유권자|국민|주민|대상|표본|응답자/.test(near) || /^\s*을?\s*(대상|상대)/.test(after) || /^\s*\(/.test(after) && /표본/.test(near)) return "sample";
     return null;
   }
@@ -732,7 +734,7 @@ function respectiveRows(text, compact, map, sentence, numbers, tableMentions, nu
   return { row: listedRows[position], column, ambiguous: listedRows.length !== listedNumbers.length };
 }
 
-export function compareNumbers(articleText, pdfs, locate = () => null) {
+export function compareNumbers(articleText, pdfs, locate = () => null, surveys = null) {
   const statistics = pdfs.statistics;
   const tables = buildTables(statistics);
   if (!tables.length && statistics?.pages?.length && statistics.pages.every(page => page.method !== "text")) {
@@ -838,7 +840,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null) {
     // "국민 10명 중 6명"은 비율을 풀어 쓴 표현이라 결과표 칸과 대조할 수치가 아니다(표시하지 않음).
     if (number.unit === "명" && (/^\s*(?:중|가운데)/.test(articleText.slice(number.index + number.raw.length, number.index + number.raw.length + 4))
       || /\d\s*명\s*(?:중|가운데)\s*$/.test(articleText.slice(Math.max(0, number.index - 12), number.index)))) return;
-    const field = methodologyField(articleText, sentence, number, numbers);
+    const field = methodologyField(articleText, sentence, number, numbers, Boolean(surveys?.active));
     if (field) {
       const label = REGISTRATION_FIELDS[field].label;
       const found = registrationValue(registration, field);
@@ -1245,9 +1247,11 @@ export function compareNumbers(articleText, pdfs, locate = () => null) {
   // 다른 조사 문장(other)의 우연한 일치도 초록으로 두지 않는다(lib/pollscope.mjs).
   const scope = pollScope(articleText, sentences, ownPollNames(pdfs));
   const finish = list => statistics ? list : list.map(withoutStatistics);
-  if (!scope.multi) return finish(results);
-  return finish(results.map(f => {
-    if (!f.article) return f;
+  // 한 기사에 조사가 여럿이면 이번 조사 구간의 숫자만 판정한다(lib/surveys.mjs).
+  const surveyed = surveys?.active ? results.map(f => inSurvey(f, surveys)) : results;
+  if (!scope.multi) return finish(surveyed);
+  return finish(surveyed.map(f => {
+    if (!f.article || f.comparisonReason === "other_survey") return f;
     const where = scope.at(f.article.start);
     if (where === "own") return { ...f, scope: where };
     const label = where === "other" ? "다른 조사를 설명하는 문장" : "어느 조사 수치인지 분명하지 않은 문장";
@@ -1257,6 +1261,22 @@ export function compareNumbers(articleText, pdfs, locate = () => null) {
     }
     return { ...f, scope: where };
   }));
+}
+
+// 다른 조사 구간의 숫자는 판정하지 않고, 어느 조사인지 불분명한 숫자는 초록·빨강으로 단정하지 않는다.
+function inSurvey(finding, surveys) {
+  if (!finding.article) return finding;
+  const where = surveys.at(finding.article.start);
+  if (where === "own") return { ...finding, scope: "own" };
+  if (where === "other") {
+    return { ...finding, scope: "other", status: NOT_COMPARABLE, pdf: null, comparisonReason: "other_survey",
+      detail: "이 기사에 함께 나온 다른 조사의 수치입니다. 그 조사의 PDF가 있으면 해당 조사 탭에서 확인하세요." };
+  }
+  if (finding.status === "수치 불일치" || finding.status === "충족·일치") {
+    return { ...finding, scope: "unclear", status: "추가 확인 필요", comparisonReason: "poll_scope_uncertain",
+      detail: `${finding.detail} — 어느 조사의 수치인지 분명하지 않아 단정하지 않습니다.` };
+  }
+  return { ...finding, scope: "unclear" };
 }
 
 // 결과통계표(_3)를 받지 못한 검토(2026-11-23): 등록현황으로 대조한 수치는 그대로 두고,

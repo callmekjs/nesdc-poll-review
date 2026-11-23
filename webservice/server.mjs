@@ -5,7 +5,7 @@ import { guardedGoto } from "./lib/urlguard.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { spawn } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
-import { mkdir, writeFile, readFile } from "node:fs/promises";
+import { mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
@@ -18,6 +18,8 @@ import { applyImageReadings } from "./lib/aiimages.mjs";
 import { IMAGE_LIMITS, collectArticleImages, enlargeForAi, imageType, loadImagesInPage, watchImageResponses } from "./lib/articleimages.mjs";
 import { verifiedNumericLocation } from "./lib/numeric_examples.mjs";
 import { createLogin, passwordProblem } from "./lib/auth.mjs";
+import { surveyProfile, surveySpans } from "./lib/surveys.mjs";
+import { SURVEY_LIMITS, fileNumber, surveyProblems } from "./public/surveygroups.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const dataDir = process.env.NESDC_DATA_DIR || join(root, "data");
@@ -218,84 +220,142 @@ app.post("/api/check", async (req, res) => {
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 
+// 동시에 처리할 개수를 제한한다(PDF 추출은 프로세스를 띄우므로 서버 메모리를 보호한다).
+async function mapLimit(items, limit, work) {
+  const results = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) { const k = next++; results[k] = await work(items[k], k); }
+  }));
+  return results;
+}
+
+const PDF_ROLES = ["registration", "questionnaire", "statistics"];
+const isPdf = file => file.raw.subarray(0, 5).equals(Buffer.from("%PDF-"));
+
+// 조사 하나를 판정한다. 다른 조사의 PDF는 넘기지 않고, AI에는 이 조사 구간의 기사 글만 보낸다.
+async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, profile, siblings, kind, wirelessPercentage, priorCases, timed }) {
+  const article = { ...baseArticle, ...(baseArticle.images ? { images: structuredClone(baseArticle.images) } : {}) };
+  const spans = surveySpans(article.text, profile, siblings);
+  const aiArticle = { ...article, text: spans.ownText };
+  const surveyInfo = spans.active && spans.single !== "own" ? {
+    own: { method: profile.modes.join("·"), sample: profile.sample },
+    others: siblings.map(other => ({ method: other.modes.join("·"), sample: other.sample })),
+  } : null;
+  const findings = await timed("compare", () => reviewSources({ article, pdfs, kind, siblings, wirelessPercentage }));
+  const ai = await timed("ai", async () => {
+    const numericExamples = process.env.NESDC_AI_NUMBER_EVIDENCE === "1" && process.env.OPENAI_API_KEY ? verifiedNumericExamples() : [];
+    const [suggestion, numeric, confirm, imageRead] = await Promise.all([
+      suggestEvidence(aiArticle, pdfs, findings, priorCases), suggestNumericEvidence(aiArticle, findings, numericExamples),
+      confirmNumbersWithAi(aiArticle, findings, pdfs), readImagesWithAi(aiArticle, imageFiles, pdfs, surveyInfo),
+    ]);
+    // 그림 숫자는 표의 칸과 값이 같을 때만 초록, 달라도 회색이다(빨강 금지).
+    if (article.images?.length) {
+      const checkedImages = applyImageReadings(article.images, imageRead.answers, pdfs, article.text, spans);
+      findings.push(...checkedImages.findings);
+      suggestion.imageCheck = { state: imageRead.state, model: imageRead.model, usage: imageRead.usage, reason: imageRead.reason, ...checkedImages.stats };
+    }
+    // AI가 고른 칸의 값이 기사 숫자와 같을 때만 초록(AI 확인)으로 바꾼다.
+    const checked = applyAiCellPicks(findings, confirm.picks, confirm.tables);
+    suggestion.numberCheck = { state: confirm.state, model: confirm.model, asked: confirm.asked, failed: confirm.failed || 0,
+      usage: confirm.usage, reason: confirm.reason, ...checked };
+    if (numeric.length) {
+      suggestion.suggestions.push(...numeric);
+      suggestion.state = "used";
+    }
+    applyAiSuggestions(findings, suggestion, article, pdfs);
+    return suggestion;
+  });
+  return { article, findings, ai };
+}
+
 app.post("/api/reviews", async (req, res) => {
   try {
-    const { kind = "initial", url, files = {}, wirelessPercentage } = req.body || {};
+    const { kind = "initial", url, files = {}, surveys: requested, wirelessPercentage: rawWireless } = req.body || {};
     if (!["initial", "citation"].includes(kind)) throw new Error("검토 모드를 확인하세요.");
-    const id = randomUUID();
     const articleUrl = url ? safeUrl(url) : null;
-    const uploads = {};
-    const roles = articleUrl ? ["registration", "questionnaire", "statistics"] : ["registration", "questionnaire", "statistics", "articlePdf", "articleHtml"];
-    for (const role of roles) uploads[role] = uploaded(files[role], role);
-    // 결과통계표(_3)는 민감 자료라 받지 못할 수 있어 선택 입력이다(2026-11-23).
-    if (!uploads.registration || !uploads.questionnaire) throw new Error("등록현황·질문지 PDF 2개를 올려주세요. 결과통계표는 없어도 됩니다.");
-    if (!articleUrl && !uploads.articlePdf && !uploads.articleHtml) throw new Error("기사 URL을 입력하거나 기사 PDF 또는 HTML을 올려주세요.");
-    for (const role of ["registration", "questionnaire", "statistics", "articlePdf"]) {
-      if (uploads[role] && !uploads[role].raw.subarray(0, 5).equals(Buffer.from("%PDF-"))) throw new Error(`${role}: PDF 파일이 아닙니다.`);
-    }
-    // 단계별 시간(ms): 기사 수집과 PDF 추출은 동시에 진행한다(2026-11-22 속도 개선).
+    // 조사 1개는 기존 files 형식으로도 받는다. 결과통계표(_3)는 민감 자료라 받지 못할 수 있어 선택 입력이다(2026-11-23).
+    const requestedSurveys = Array.isArray(requested) && requested.length ? requested
+      : [{ registration: files.registration, questionnaire: files.questionnaire, statistics: files.statistics }];
+    if (requestedSurveys.length > SURVEY_LIMITS.surveys) throw new Error(`조사는 한 번에 ${SURVEY_LIMITS.surveys}개까지 검토할 수 있습니다.`);
+    const surveyFiles = requestedSurveys.map(survey => Object.fromEntries(PDF_ROLES.map(role => [role, uploaded(survey?.[role], role)])));
+    if (surveyFiles.length === 1 && (!surveyFiles[0].registration || !surveyFiles[0].questionnaire)) throw new Error("등록현황·질문지 PDF 2개를 올려주세요. 결과통계표는 없어도 됩니다.");
+    const fileProblems = surveyProblems(surveyFiles);
+    if (fileProblems.length) throw new Error(fileProblems.join(" "));
+    const articleUploads = articleUrl ? {} : { articlePdf: uploaded(files.articlePdf, "articlePdf"), articleHtml: uploaded(files.articleHtml, "articleHtml") };
+    if (!articleUrl && !articleUploads.articlePdf && !articleUploads.articleHtml) throw new Error("기사 URL을 입력하거나 기사 PDF 또는 HTML을 올려주세요.");
+    for (const survey of surveyFiles) for (const role of PDF_ROLES) if (survey[role] && !isPdf(survey[role])) throw new Error(`${role}: PDF 파일이 아닙니다.`);
+    if (articleUploads.articlePdf && !isPdf(articleUploads.articlePdf)) throw new Error("articlePdf: PDF 파일이 아닙니다.");
+    const totalBytes = [...surveyFiles.flatMap(survey => PDF_ROLES.map(role => survey[role])), ...Object.values(articleUploads)].reduce((sum, file) => sum + (file?.raw.length || 0), 0);
+    if (surveyFiles.length > 1 && totalBytes > SURVEY_LIMITS.totalBytes) throw new Error("파일 합계가 45MB를 넘습니다. 조사를 나누어 검토해 주세요.");
+    const wirelessPercentage = rawWireless === null || rawWireless === undefined || rawWireless === "" ? undefined : Number(rawWireless);
+    // 단계별 시간(ms): 기사 수집과 PDF 추출은 동시에 진행한다(2026-11-22 속도 개선). 조사가 여럿이면 가장 오래 걸린 값을 쓴다.
     const started = performance.now();
     const timings = {};
-    const timed = async (name, work) => { const t = performance.now(); try { return await work(); } finally { timings[name] = Math.round(performance.now() - t); } };
+    const timed = async (name, work) => { const t = performance.now(); try { return await work(); } finally { timings[name] = Math.max(timings[name] || 0, Math.round(performance.now() - t)); } };
     const readArticle = async () => {
       if (articleUrl) return { ...(await captureUrl(articleUrl)), url: articleUrl, source: "url-copy" };
-      if (uploads.articlePdf) {
-        const extracted = await pdfExtract(uploads.articlePdf);
-        return { text: extracted.pages.map(p => p.text).join("\n"), title: uploads.articlePdf.name, source: "pdf", pages: extracted.pages };
+      if (articleUploads.articlePdf) {
+        const extracted = await pdfExtract(articleUploads.articlePdf);
+        return { text: extracted.pages.map(p => p.text).join("\n"), title: articleUploads.articlePdf.name, source: "pdf", pages: extracted.pages };
       }
-      return { text: await readSavedHtml(uploads.articleHtml.raw.toString("utf8")), title: uploads.articleHtml.name, source: "html" };
+      return { text: await readSavedHtml(articleUploads.articleHtml.raw.toString("utf8")), title: articleUploads.articleHtml.name, source: "html" };
     };
-    const pdfRoles = ["registration", "questionnaire", "statistics"].filter(role => uploads[role]);
+    const pdfJobs = surveyFiles.flatMap((survey, k) => PDF_ROLES.filter(role => survey[role]).map(role => ({ k, role, file: survey[role] })));
     const [article, extracted] = await Promise.all([
       timed("article", readArticle),
-      timed("pdf", () => Promise.all(pdfRoles.map(role => pdfExtract(uploads[role])))),
+      timed("pdf", () => mapLimit(pdfJobs, 3, job => pdfExtract(job.file))),
     ]);
-    const pdfs = Object.fromEntries(pdfRoles.map((role, k) => [role, { ...extracted[k], name: uploads[role].name, sha256: uploads[role].sha256 }]));
+    const surveyPdfs = surveyFiles.map(() => ({}));
+    pdfJobs.forEach((job, n) => { surveyPdfs[job.k][job.role] = { ...extracted[n], name: job.file.name, sha256: job.file.sha256 }; });
+    const profiles = surveyPdfs.map(pdfs => surveyProfile(pdfs));
+    // 파일 이름의 번호와 등록현황 안의 등록번호가 다르면 다른 조사의 자료일 수 있어 검토하지 않는다.
+    profiles.forEach((profile, k) => {
+      const name = surveyFiles[k].registration.name, named = fileNumber(name);
+      if (named && profile.number && named !== profile.number) throw new Error(`${name} 안의 등록번호(${profile.number})가 파일 이름과 다릅니다.`);
+      if (profile.number && profiles.findIndex(other => other.number === profile.number) !== k) throw new Error(`등록번호 ${profile.number}의 등록현황(_1)이 2개입니다.`);
+    });
     // 그림 파일은 검토 폴더에 따로 저장하고, 검토 기록에는 위치·설명만 남긴다.
     const imageFiles = article.imageFiles || [];
     delete article.imageFiles;
     if (imageFiles.length) article.images = imageFiles.map(({ raw, aiRaw, ...meta }) => meta);
     article.captured_at = new Date().toISOString();
-    const findings = await timed("compare", () => reviewSources({ article, pdfs, kind,
-      wirelessPercentage: wirelessPercentage === null || wirelessPercentage === undefined || wirelessPercentage === "" ? undefined : Number(wirelessPercentage) }));
     const priorCases = verifiedPriorCases(article.text);
-    const ai = await timed("ai", async () => {
-      const numericExamples = process.env.NESDC_AI_NUMBER_EVIDENCE === "1" && process.env.OPENAI_API_KEY ? verifiedNumericExamples() : [];
-      const [suggestion, numeric, confirm, imageRead] = await Promise.all([
-        suggestEvidence(article, pdfs, findings, priorCases), suggestNumericEvidence(article, findings, numericExamples),
-        confirmNumbersWithAi(article, findings, pdfs), readImagesWithAi(article, imageFiles, pdfs),
-      ]);
-      // 그림 숫자는 표의 칸과 값이 같을 때만 초록, 달라도 회색이다(빨강 금지).
-      if (article.images?.length) {
-        const checkedImages = applyImageReadings(article.images, imageRead.answers, pdfs, article.text);
-        findings.push(...checkedImages.findings);
-        suggestion.imageCheck = { state: imageRead.state, model: imageRead.model, usage: imageRead.usage, reason: imageRead.reason, ...checkedImages.stats };
-      }
-      // AI가 고른 칸의 값이 기사 숫자와 같을 때만 초록(AI 확인)으로 바꾼다.
-      const checked = applyAiCellPicks(findings, confirm.picks, confirm.tables);
-      suggestion.numberCheck = { state: confirm.state, model: confirm.model, asked: confirm.asked, failed: confirm.failed || 0,
-        usage: confirm.usage, reason: confirm.reason, ...checked };
-      if (numeric.length) {
-        suggestion.suggestions.push(...numeric);
-        suggestion.state = "used";
-      }
-      applyAiSuggestions(findings, suggestion, article, pdfs);
-      return suggestion;
-    });
-    const result = { id, kind, article, pdfs, findings, ai, priorCases, created_at: article.captured_at, timings,
-      registration_number: pdfs.registration.pages.map(p => p.text).join(" ").match(/등록\s*(?:글)?번호\s*[:：]?\s*(\d{4,6})/)?.[1] || null,
-      files: Object.fromEntries(Object.entries(uploads).filter(([, file]) => file).map(([role, file]) => [role, { name: file.name, sha256: file.sha256 }])) };
+    const reviewed = await mapLimit(surveyPdfs, 2, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, profile: profiles[k],
+      siblings: profiles.filter((_, other) => other !== k), kind, wirelessPercentage, priorCases, timed }));
+    const ids = surveyFiles.map(() => randomUUID());
+    // 조사마다 검토 기록을 따로 만들어 수정 의견·완료 표시·정확도를 그대로 쓴다. 묶음 정보로 탭을 만든다.
+    const group = surveyFiles.length > 1 ? { id: randomUUID(), members: reviewed.map((review, k) => ({ id: ids[k],
+      registration_number: profiles[k].number, method: profiles[k].modes.join("·"), sample: profiles[k].sample,
+      hasStatistics: Boolean(surveyPdfs[k].statistics),
+      issues: review.findings.filter(f => f.status === "수치 불일치" || f.status === "내용 불일치").length })) } : null;
+    const results = reviewed.map((review, k) => ({ id: ids[k], kind, article: review.article, pdfs: surveyPdfs[k], findings: review.findings, ai: review.ai,
+      priorCases, created_at: article.captured_at, timings, registration_number: profiles[k].number, ...(group ? { group } : {}),
+      files: Object.fromEntries([...PDF_ROLES.map(role => [role, surveyFiles[k][role]]), ...Object.entries(articleUploads)].filter(([, file]) => file).map(([role, file]) => [role, { name: file.name, sha256: file.sha256 }])) }));
     const tSave = performance.now();
-    const reviewDir = join(dataDir, id);
-    await mkdir(reviewDir);
-    await Promise.all(Object.entries(uploads).filter(([, file]) => file).map(([role, file]) => writeFile(join(reviewDir, role), file.raw)));
-    await Promise.all(imageFiles.map(image => writeFile(join(reviewDir, `image-${image.index}`), image.raw)));
-    timings.save = Math.round(performance.now() - tSave);
-    timings.total = Math.round(performance.now() - started);
-    db.prepare("INSERT INTO reviews (id, created_at, registration_number, article_url, article_sha256, kind, model, rule_version, result_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(id, result.created_at, result.registration_number, article.url || null,
-        createHash("sha256").update(article.text).digest("hex"), kind, ai.model, "review-1", JSON.stringify(result));
-    res.json(result);
+    const articleHash = createHash("sha256").update(article.text).digest("hex");
+    const reviewDirs = ids.map(id => join(dataDir, id));
+    // 묶음은 전부 저장하거나 전부 취소한다(일부 탭만 남지 않게).
+    try {
+      await Promise.all(results.map(async (result, k) => {
+        await mkdir(reviewDirs[k]);
+        const saved = [...PDF_ROLES.map(role => [role, surveyFiles[k][role]]), ...Object.entries(articleUploads)].filter(([, file]) => file);
+        await Promise.all(saved.map(([role, file]) => writeFile(join(reviewDirs[k], role), file.raw)));
+        await Promise.all(imageFiles.map(image => writeFile(join(reviewDirs[k], `image-${image.index}`), image.raw)));
+      }));
+      timings.save = Math.round(performance.now() - tSave);
+      timings.total = Math.round(performance.now() - started);
+      const insert = db.prepare("INSERT INTO reviews (id, created_at, registration_number, article_url, article_sha256, kind, model, rule_version, result_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      db.exec("BEGIN");
+      try {
+        for (const result of results) insert.run(result.id, result.created_at, result.registration_number, article.url || null, articleHash, kind, result.ai.model, "review-1", JSON.stringify(result));
+        db.exec("COMMIT");
+      } catch (error) { db.exec("ROLLBACK"); throw error; }
+    } catch (error) {
+      await Promise.all(reviewDirs.map(dir => rm(dir, { recursive: true, force: true }).catch(() => {})));
+      throw error;
+    }
+    res.json(results[0]);
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 

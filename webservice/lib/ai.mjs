@@ -176,6 +176,8 @@ const IMAGE_SYSTEM = "여론조사 보도 기사의 그림을 읽으세요. 그�
   + "tables에는 이번 조사 결과표의 표 제목·행·열 이름만 있고 값은 없습니다. table_id, row, column은 tables에 적힌 이름 그대로 고르세요. 집단 언급이 없으면 '전체' 또는 '합계' 행입니다. "
   + "지난 조사 값·증감·다른 조사 값이거나 칸을 하나로 좁힐 수 없으면 table_id를 -1로 하고 row, column에는 그림 속 이름을 적으세요. "
   + "poll은 그림이 own_poll_names의 조사이면 own, 다른 기관·다른 조사이면 other, 알 수 없으면 unclear입니다. source_text에는 그림이나 설명에 적힌 조사기관 이름을 그대로 적고 없으면 빈 문자열로 두세요.";
+// 한 기사에 조사가 여럿일 때만 덧붙인다. 조사 1개 검토의 AI 요청은 바꾸지 않는다.
+const IMAGE_SURVEY_RULE = " 이 기사에는 조사가 여러 개 있습니다. own_survey와 other_surveys의 조사방법·표본 수로 그림이 어느 조사의 것인지 구분하세요. 구분할 수 없으면 poll을 unclear로 하세요. source_text에는 그림이나 설명에 보이는 조사기관·조사방법·표본 수를 그대로 적으세요.";
 const IMAGE_SCHEMA = { type: "object", additionalProperties: false, required: ["poll", "source_text", "groups"], properties: {
   poll: { type: "string", enum: ["own", "other", "unclear"] }, source_text: { type: "string" },
   groups: { type: "array", items: { type: "object", additionalProperties: false, required: ["poll_name", "table_id", "row", "cells"], properties: {
@@ -186,7 +188,7 @@ const IMAGE_SCHEMA = { type: "object", additionalProperties: false, required: ["
   } } },
 } };
 
-export async function readImagesWithAi(article, images, pdfs) {
+export async function readImagesWithAi(article, images, pdfs, surveys = null) {
   const model = PREFERRED_MODEL;
   const apiKey = process.env.OPENAI_API_KEY;
   if (!images?.length) return { state: "skipped", model, answers: [] };
@@ -202,11 +204,12 @@ export async function readImagesWithAi(article, images, pdfs) {
     try {
       const context = { caption: image.caption, alt: image.alt, own_poll_names: ownNames, tables: promptTables,
         text_before: article.text.slice(Math.max(0, image.offset - 250), image.offset),
-        text_after: article.text.slice(image.offset, image.offset + 250) };
+        text_after: article.text.slice(image.offset, image.offset + 250),
+        ...(surveys ? { own_survey: surveys.own, other_surveys: surveys.others } : {}) };
       const response = await fetch(`${BASE}/chat/completions`, {
         method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
         body: JSON.stringify({ model, ...completionOptions(model, 2500),
-          messages: [{ role: "system", content: IMAGE_SYSTEM }, { role: "user", content: [
+          messages: [{ role: "system", content: surveys ? IMAGE_SYSTEM + IMAGE_SURVEY_RULE : IMAGE_SYSTEM }, { role: "user", content: [
             { type: "text", text: JSON.stringify(context) },
             { type: "image_url", image_url: { url: image.aiRaw ? `data:image/png;base64,${image.aiRaw.toString("base64")}` : `data:${image.type};base64,${image.raw.toString("base64")}`, detail: "high" } },
           ] }],

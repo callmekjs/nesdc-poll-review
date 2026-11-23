@@ -14,7 +14,10 @@ body:not(.admin) .admin-only{display:none!important}
 #findingDetail{margin:8px 2px 0;padding:8px 10px;background:#f6f8fa;border-radius:6px;color:#33404f;font-size:13px;min-height:20px}
 #inputPanel.collapsed .inputs,#inputPanel.collapsed #runBar{display:none}#inputPanel:not(.collapsed) #reopenBar{display:none}
 .field{min-width:0}#reopenBar{display:flex;gap:10px;align-items:center;font-size:13px}
-.filerow{display:flex;gap:8px;align-items:center}.filerow input{flex:1;min-width:0}.filerow button{flex:none;white-space:nowrap}.filerow button[hidden]{display:none}
+.filerow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.filerow .addfile{flex:none;white-space:nowrap}.fileinput{display:none}.filelist{display:flex;flex-wrap:wrap;gap:6px;min-width:0}.filelist .empty{font-size:13px;color:#7a8794}.filechip{display:inline-flex;align-items:center;gap:2px;max-width:100%;padding:2px 3px 2px 9px;border:1px solid #d6dee8;border-radius:6px;background:#f6f8fa;font-size:13px;overflow-wrap:anywhere}.filechip button{border:0;background:none;padding:2px 7px;font-size:14px;line-height:1.3;color:#5f6c7b}
+#surveyGroups{margin-top:12px;padding:10px 12px;border:1px solid #d6dee8;border-radius:6px;background:#fafbfc;font-size:13px;line-height:1.7}#surveyGroups[hidden]{display:none}.grouprow{display:flex;flex-wrap:wrap;gap:4px 12px}.groupassign{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:4px}.groupassign select{width:auto;font-size:13px}.groupproblems{margin:6px 0 0;padding-left:18px;color:#b3261e}
+#reopenBar{flex-wrap:wrap}#reopenBar button{white-space:nowrap}#surveyNow{margin-left:auto;min-width:0;color:#5f6c7b;overflow-wrap:anywhere}
+#surveyTabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}#surveyTabs[hidden]{display:none}.surveytab{font-size:13px;overflow-wrap:anywhere;text-align:left}
 #pdfScroll.picking-cell #pdfMarks .pdfbox{pointer-events:none}
 .adminbar{text-align:right;margin:6px 0 0}#logoutForm{display:inline;margin-right:12px}#logoutForm[hidden]{display:none}.adminbar button{font-size:12px;border:0;background:none;color:#7a8794;text-decoration:underline;padding:2px}
 @media(max-width:850px){.scroll,#originalFrame{height:82vh;min-height:480px}}
@@ -25,15 +28,16 @@ body:not(.admin) .admin-only{display:none!important}
 <h1>선거여론조사 보도 검토</h1>
 <p class="muted" style="margin:0 0 12px">등록자료 PDF와 기사 원문을 대조합니다. 자동 결과는 담당자의 확인을 돕는 후보입니다.</p>
 <section class="panel" id="inputPanel">
-  <div id="reopenBar"><b>등록자료·기사 입력</b><button id="reopenInputs">새 검토 / 입력 다시 열기</button></div>
+  <div id="reopenBar"><b>등록자료·기사 입력</b><button id="reopenInputs">새 검토 / 입력 다시 열기</button><span id="surveyNow"></span></div>
   <div class="inputs">
     <div class="field"><label for="url">기사 URL</label><input id="url" type="url" placeholder="https://…" aria-describedby="urlHelp"><small id="urlHelp">직접 찾은 기사 주소를 붙여넣으세요.</small></div>
     <div class="field"><label for="kind">검토 모드</label><select id="kind"><option value="initial">최초 공표·보도 · 12개</option><option value="citation">인용 공표·보도 · 5개</option></select></div>
-    <div class="field"><label for="registration">등록현황 _1.pdf</label><input id="registration" type="file" accept=".pdf,application/pdf"></div>
-    <div class="field"><label for="questionnaire">질문지 _2.pdf</label><input id="questionnaire" type="file" accept=".pdf,application/pdf"></div>
-    <div class="field"><label for="statistics">결과통계표 _3.pdf <span class="muted" style="font-weight:400">(선택 · 없으면 비워 두세요)</span></label><div class="filerow"><input id="statistics" type="file" accept=".pdf,application/pdf"><button id="clearStatistics" type="button" hidden>_3 파일 지우기</button></div></div>
+    <div class="field"><label for="registration">등록현황 _1.pdf <span class="muted" style="font-weight:400">(조사가 여럿이면 모두 추가)</span></label><div class="filerow"><button type="button" class="addfile" data-role="registration" aria-label="등록현황 파일 추가">파일 추가</button><input id="registration" class="fileinput" type="file" multiple accept=".pdf,application/pdf"><div class="filelist" id="list-registration"></div></div></div>
+    <div class="field"><label for="questionnaire">질문지 _2.pdf <span class="muted" style="font-weight:400">(조사가 여럿이면 모두 추가)</span></label><div class="filerow"><button type="button" class="addfile" data-role="questionnaire" aria-label="질문지 파일 추가">파일 추가</button><input id="questionnaire" class="fileinput" type="file" multiple accept=".pdf,application/pdf"><div class="filelist" id="list-questionnaire"></div></div></div>
+    <div class="field"><label for="statistics">결과통계표 _3.pdf <span class="muted" style="font-weight:400">(선택 · 없으면 비워 두세요)</span></label><div class="filerow"><button type="button" class="addfile" data-role="statistics" aria-label="결과통계표 파일 추가">파일 추가</button><input id="statistics" class="fileinput" type="file" multiple accept=".pdf,application/pdf"><div class="filelist" id="list-statistics"></div></div></div>
     <div class="field admin-only"><label for="articlePdf">기사 PDF 대체 입력</label><input id="articlePdf" type="file" accept=".pdf,application/pdf"></div>
     <div class="field admin-only"><label for="articleHtml">기사 HTML 대체 입력</label><input id="articleHtml" type="file" accept=".html,.htm,text/html"></div>
+    <div id="surveyGroups" role="status" hidden></div>
   </div>
   <div class="actions" id="runBar"><button id="run" class="primary">검토 시작</button><span id="status" role="status"></span></div>
 </section>
@@ -44,9 +48,10 @@ body:not(.admin) .admin-only{display:none!important}
   <div style="max-height:350px;overflow:auto"><table><thead><tr><th>항목</th><th>판정</th><th>기사 근거</th><th>PDF 근거</th></tr></thead><tbody id="findings"></tbody></table></div>
 </section>
 <section class="panel" id="comparePanel" hidden>
+  <div id="surveyTabs" role="tablist" aria-label="조사별 결과" hidden></div>
   <div class="summary" id="summary"></div>
   <div class="compare">
-    <div class="pane"><div class="panehead"><b>기사</b><button id="copyTab">검토용 복사본</button><button id="originalTab">원본 사이트</button><button id="articleDown">−</button><button id="articleUp">＋</button><span id="articleMeta" class="muted"></span></div><div class="legend"><span class="mark good">일치</span> PDF 값과 같음 <span class="mark good ai">일치</span> AI가 칸을 고르고 프로그램이 값이 같음을 확인 <span class="mark issue">불일치</span> PDF 값과 다름 <span class="mark review">확인</span> 자동 대조 불가 — 직접 확인 <span class="mark na">점선</span> 대조 대상 아님(지난 조사 대비 증감 등 이번 PDF에 없는 값)</div><div id="articleScroll" class="scroll"><pre id="articleText"></pre></div><iframe id="originalFrame" title="기사 원본 사이트" referrerpolicy="no-referrer"></iframe></div>
+    <div class="pane"><div class="panehead"><b>기사</b><button id="copyTab">검토용 복사본</button><button id="originalTab">원본 사이트</button><button id="articleDown">−</button><button id="articleUp">＋</button><span id="articleMeta" class="muted"></span></div><div class="legend"><span class="mark good">일치</span> PDF 값과 같음 <span class="mark good ai">일치</span> AI가 칸을 고르고 프로그램이 값이 같음을 확인 <span class="mark issue">불일치</span> PDF 값과 다름 <span class="mark review">확인</span> 자동 대조 불가 — 직접 확인 <span class="mark na">점선</span> 대조 대상 아님(지난 조사 대비 증감, 함께 보도된 다른 조사 수치 등)</div><div id="articleScroll" class="scroll"><pre id="articleText"></pre></div><iframe id="originalFrame" title="기사 원본 사이트" referrerpolicy="no-referrer"></iframe></div>
     <div class="pane"><div class="panehead"><b>등록자료</b><select id="pdfRole"><option value="registration">등록현황</option><option value="questionnaire">질문지</option><option value="statistics">결과통계표</option></select><button id="prevPage">◀</button><span id="pageLabel">1 / 1</span><button id="nextPage">▶</button><button id="pdfDown">−</button><button id="pdfUp">＋</button><button id="pdfFitBtn">폭 맞춤</button></div><div id="pdfScroll" class="scroll" style="text-align:center"><div id="pdfPage" class="pdfpage"><canvas id="pdfCanvas"></canvas><div id="pdfMarks"></div><div id="pdfBox" class="pdfbox" hidden></div></div><p id="pdfMessage" class="muted"></p></div></div>
   </div>
   <p class="muted" id="findingDetail"></p>
@@ -78,29 +83,36 @@ const $=id=>document.getElementById(id);
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function statusClass(s){return s==='수치 불일치'||s==='내용 불일치'||s==='누락 의심'?'issue':s==='충족·일치'?'good':s==='비해당'?'na':'review';}
 function fileBase64(file){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=reject;reader.readAsDataURL(file);});}
+const FILE_ROLES=['registration','questionnaire','statistics'],chosenFiles={registration:[],questionnaire:[],statistics:[]},fileAssignments={};let fileSerial=0;
 async function start(){
   const button=$('run');
   const status=$('status');
   const url=$('url').value.trim();
   const kind=$('kind').value;
-  const required=['registration','questionnaire'];
-  const roles=url?[...required,'statistics']:[...required,'statistics','articlePdf','articleHtml'];
-  const selectedFiles=roles.map(role=>[role,$(role).files[0]]);
+  const articleFiles=url?[]:['articlePdf','articleHtml'].map(role=>[role,$(role).files[0]]);
   button.disabled=true;
-  $('clearStatistics').disabled=true;
+  renderSurveyInputs();
   status.className='';
   try{
-    if(!url&&!selectedFiles.some(([role,file])=>role.startsWith('article')&&file))throw Error('기사 URL을 입력하세요. 저장한 기사 PDF나 HTML은 관리자 보기에서 올릴 수 있습니다.');
+    if(!url&&!articleFiles.some(([,file])=>file))throw Error('기사 URL을 입력하세요. 저장한 기사 PDF나 HTML은 관리자 보기에서 올릴 수 있습니다.');
     if(url&&!/^https?:\/\//i.test(url))throw Error('http:// 또는 https://로 시작하는 기사 URL을 입력하세요.');
-    if(selectedFiles.slice(0,required.length).some(([,file])=>!file))throw Error('등록현황·질문지 PDF 2개를 올려주세요. 결과통계표는 없어도 됩니다.');
-    status.textContent='기사 본문과 PDF 수치를 대조 중입니다…';
-    const files={};
-    for(const [role,file] of selectedFiles){
-      if(!file)continue;
+    if(!window.groupSurveyFiles)throw Error('화면을 불러오는 중입니다. 잠시 후 다시 눌러 주세요.');
+    const grouped=currentSurveyGroups();
+    if(grouped.problems.length)throw Error(grouped.problems.join(' '));
+    status.textContent=grouped.surveys.length>1?`기사와 조사 ${grouped.surveys.length}개의 PDF 수치를 대조 중입니다…`:'기사 본문과 PDF 수치를 대조 중입니다…';
+    const encode=async file=>{
       if(file.size>20*1024*1024)throw Error(file.name+'은 20MB를 초과합니다.');
-      files[role]={name:file.name,base64:await fileBase64(file)};
+      return {name:file.name,base64:await fileBase64(file)};
+    };
+    const surveys=[];
+    for(const survey of grouped.surveys){
+      const item={};
+      for(const role of FILE_ROLES)if(survey[role])item[role]=await encode(survey[role].file);
+      surveys.push(item);
     }
-    const response=await fetch('/api/reviews',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url,kind,files})});
+    const files={};
+    for(const [role,file] of articleFiles)if(file)files[role]=await encode(file);
+    const response=await fetch('/api/reviews',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url,kind,surveys,files})});
     const data=await response.json();
     if(!response.ok)throw Error(data.error);
     const renderStart=performance.now();
@@ -115,7 +127,7 @@ async function start(){
   }catch(error){
     status.className='error';
     status.textContent='실패: '+error.message;
-  }finally{button.disabled=false;$('clearStatistics').disabled=false;}
+  }finally{button.disabled=false;renderSurveyInputs();}
 }
 function placeBox(el,[x0,y0,x1,y1]){const pad=4;el.style.left=(x0*pdfScale-pad)+'px';el.style.top=(y0*pdfScale-pad)+'px';el.style.width=((x1-x0)*pdfScale+pad*2)+'px';el.style.height=((y1-y0)*pdfScale+pad*2)+'px';}
 function drawPdfMarks(){const layer=$('pdfMarks');layer.innerHTML='';if(!current)return;const role=$('pdfRole').value;for(const f of current.findings){const k=markClass(f.status);if(k==='review'||k==='na'||!f.pdf?.rect||f.pdf.role!==role||f.pdf.page!==pdfPage||f===selected)continue;const d=document.createElement('div');d.className='pdfbox mini '+k;placeBox(d,f.pdf.rect);d.title=f.detail;if(k==='issue'){const t=document.createElement('span');t.className='pdftag';t.textContent='기사 '+(f.article?.quote||'');d.appendChild(t);}layer.appendChild(d);}}
@@ -123,7 +135,11 @@ function markClass(s){return s==='충족·일치'?'good':s==='수치 불일치'|
 function articleImageHtml(image){const items=current.findings.filter(f=>f.image?.index===image.index);const chip=f=>`<mark id="mark-${esc(f.id)}" class="mark ${markClass(f.status)}${f.aiConfirmed?' ai':''}" title="${esc(f.detail)}">${esc((f.image.label?f.image.label+' ':'')+f.image.raw)}</mark>`;const good=items.filter(f=>f.status==='충족·일치'),check=items.filter(f=>f.status!=='충족·일치');const nums=(check.length?`<div class="imgnums"><b>직접 확인 ${check.length}개</b>${check.map(chip).join('')}</div>`:'')+(good.length?`<details class="imgok"><summary>표와 일치 ${good.length}개 보기</summary><div class="imgnums">${good.map(chip).join('')}</div></details>`:'');return `<figure class="artimg"><img src="/api/reviews/${esc(current.id)}/images/${Number(image.index)}" alt="${esc(image.alt||image.caption||('기사 그림 '+(image.index+1)))}" loading="lazy"><figcaption><b>그림 ${Number(image.index)+1}</b>${image.caption?' · '+esc(image.caption):''}</figcaption>${nums}${image.note?`<div class="imgnote">${esc(image.note)}</div>`:''}</figure>`;}
 function renderArticle(){const text=current.article.text||'';const all=current.findings.filter(f=>f.article&&f.article.end>f.article.start&&f.article.end<=text.length).map(f=>({start:f.article.start,end:f.article.end,id:f.id,kind:markClass(f.status)+(f.aiConfirmed?' ai':''),number:f.id.startsWith('number-')}));const taken=[];for(const r of [...all.filter(r=>r.number),...all.filter(r=>!r.number)])if(!taken.some(t=>r.start<t.end&&t.start<r.end))taken.push(r);const ranges=taken.sort((a,b)=>a.start-b.start);const images=[...(current.article.images||[])].sort((a,b)=>a.offset-b.offset);let nextImage=0;const plain=(from,to)=>{let html='',at=from;while(nextImage<images.length&&images[nextImage].offset<=to){const spot=Math.max(at,images[nextImage].offset);html+=esc(text.slice(at,spot))+articleImageHtml(images[nextImage++]);at=spot;}return html+esc(text.slice(at,to));};let output='',pos=0;for(const r of ranges){if(r.start<pos||r.end>text.length)continue;output+=plain(pos,r.start);output+=`<mark id="mark-${esc(r.id)}" class="mark ${r.kind}">${esc(text.slice(r.start,r.end))}</mark>`;pos=r.end;}output+=plain(pos,text.length);$('articleText').innerHTML=output;$('articleText').querySelectorAll('mark').forEach(m=>{m.style.cursor='pointer';m.onclick=()=>selectFinding(m.id.slice(5));});$('articleText').style.fontSize=(14*articleScale)+'px';}
 function renderFindings(){const body=$('findings');body.innerHTML=current.findings.map(f=>`<tr data-id="${esc(f.id)}"><td>${esc(f.item)}</td><td${f.aiConfirmed?' style="white-space:nowrap"':''}><span class="badge ${statusClass(f.status)}">${esc(f.status)}</span>${f.aiConfirmed?'<span class="aichip" title="AI가 결과표 칸을 고르고, 프로그램이 그 칸의 값이 기사 숫자와 같음을 확인했습니다.">AI 확인</span>':''}</td><td>${esc(f.article?.quote||(f.image?`그림 ${f.image.index+1}: ${f.image.label?f.image.label+' ':''}${f.image.raw}`:'—'))}</td><td>${esc(f.pdf?`${{registration:'등록현황',questionnaire:'질문지',statistics:'결과통계표'}[f.pdf.role]} ${f.pdf.page}쪽 ${f.pdf.quote}`:'—')}</td></tr>`).join('');body.querySelectorAll('tr').forEach(row=>row.onclick=()=>selectFinding(row.dataset.id));}
-async function showReview(data){current=data;selected=null;showCompletion();renderArticle();renderFindings();$('resultPanel').hidden=false;$('comparePanel').hidden=false;$('inputPanel').classList.add('collapsed');$('comparePanel').scrollIntoView();$('summary').innerHTML=`<span>등록번호 ${esc(data.registration_number||'미확인')}</span><span>${data.kind==='initial'?'최초 공표·보도':'인용 공표·보도'}</span><span>${esc(data.article.title||data.article.url||'기사')}</span><span>수집 ${esc(new Date(data.created_at).toLocaleString())}</span>${data.pdfs.statistics?'':'<span class="nostats">결과통계표 없이 검토 · 결과 수치(%)는 자동 대조하지 않음</span>'}`;{const option=$('pdfRole').querySelector('option[value=statistics]');option.disabled=!data.pdfs.statistics;option.textContent=data.pdfs.statistics?'결과통계표':'결과통계표 (없음)';}$('articleMeta').textContent=data.article.source==='url-copy'?'수집 시각이 보존된 검토용 복사본':data.article.source==='pdf'?'기사 PDF 추출본':'업로드한 HTML 추출본';{const nc=data.ai.numberCheck;$('aiState').textContent=(data.ai.state==='used'?`AI ${data.ai.model}: 원문으로 재확인한 근거 후보 ${data.ai.suggestions.length}개`:data.ai.state==='skipped'?'AI: 추가 근거 탐색 대상이 없습니다.':`AI ${data.ai.model}: ${data.ai.reason}. 규칙 검사 결과는 표시됩니다.`)+(nc?.state==='used'?` · AI 수치 확인: 회색 ${nc.asked}개 중 ${nc.confirmed}개를 칸 값 확인 후 초록으로${nc.mismatched?`, ${nc.mismatched}개는 AI가 고른 칸 값이 달라 회색 유지`:''}${nc.failed?` (요청 ${nc.failed}건 실패)`:''}`:nc?.state==='unavailable'?` · AI 수치 확인 실패: ${nc.reason||''}`:'')+(data.ai.imageCheck?(data.ai.imageCheck.state==='no_statistics'?' · 결과통계표가 없어 그림 숫자는 대조하지 않았습니다.':data.ai.imageCheck.state==='used'?` · 그림 ${data.ai.imageCheck.images}개 읽음: 숫자 ${data.ai.imageCheck.values}개 중 ${data.ai.imageCheck.confirmed}개 일치${data.ai.imageCheck.other?`, 다른 조사 그림 ${data.ai.imageCheck.other}개 제외`:''}`:` · 그림 숫자 읽기 실패: ${data.ai.imageCheck.reason||'그림은 표시됩니다.'}`):'');}$('originalTab').disabled=!(data.article.url||data.article.source==='pdf');$('originalTab').textContent=data.article.source==='pdf'?'기사 PDF 원본':'원본 사이트';showCopy();$('pdfRole').value='registration';pdfPage=1;await openPdf();const firstIssue=data.findings.find(f=>(f.status==='수치 불일치'||f.status==='내용 불일치')&&f.pdf);if(data.findings.length)await selectFinding((firstIssue||data.findings[0]).id);}
+// 한 기사에 조사가 여럿이면 조사별 탭을 보여 준다. 탭마다 별도 검토 기록이다(2026-11-23).
+let surveyTabSerial=0;
+function renderSurveyTabs(data){const box=$('surveyTabs'),members=data.group?.members||[];box.hidden=members.length<2;box.innerHTML=members.length<2?'':members.map(m=>`<button type="button" role="tab" class="surveytab${m.id===data.id?' primary':''}" aria-selected="${m.id===data.id}" data-id="${esc(m.id)}">${esc(m.registration_number||'번호 미확인')} · ${esc(m.method||'방법 미확인')}${m.sample?' '+Number(m.sample).toLocaleString()+'명':''} · ${m.hasStatistics?'_3 있음':'_3 없음'} · 빨강 ${Number(m.issues)||0}</button>`).join('');box.querySelectorAll('button').forEach(b=>b.onclick=()=>openSurveyTab(b.dataset.id));}
+async function openSurveyTab(id){if(current?.id===id)return;const serial=++surveyTabSerial;try{const response=await fetch('/api/reviews/'+id);if(!response.ok)throw Error();const data=await response.json();if(serial===surveyTabSerial)await showReview(data);}catch{if(serial===surveyTabSerial)$('findingDetail').textContent='이 조사의 결과를 불러오지 못했습니다. 다시 눌러 주세요.';}}
+async function showReview(data){current=data;selected=null;renderSurveyTabs(data);showCompletion();renderArticle();renderFindings();$('resultPanel').hidden=false;$('comparePanel').hidden=false;$('inputPanel').classList.add('collapsed');$('comparePanel').scrollIntoView();$('summary').innerHTML=`<span>등록번호 ${esc(data.registration_number||'미확인')}</span><span>${data.kind==='initial'?'최초 공표·보도':'인용 공표·보도'}</span><span>${esc(data.article.title||data.article.url||'기사')}</span><span>수집 ${esc(new Date(data.created_at).toLocaleString())}</span>${data.pdfs.statistics?'':'<span class="nostats">결과통계표 없이 검토 · 결과 수치(%)는 자동 대조하지 않음</span>'}`;{const option=$('pdfRole').querySelector('option[value=statistics]');option.disabled=!data.pdfs.statistics;option.textContent=data.pdfs.statistics?'결과통계표':'결과통계표 (없음)';}$('articleMeta').textContent=data.article.source==='url-copy'?'수집 시각이 보존된 검토용 복사본':data.article.source==='pdf'?'기사 PDF 추출본':'업로드한 HTML 추출본';{const nc=data.ai.numberCheck;$('aiState').textContent=(data.ai.state==='used'?`AI ${data.ai.model}: 원문으로 재확인한 근거 후보 ${data.ai.suggestions.length}개`:data.ai.state==='skipped'?'AI: 추가 근거 탐색 대상이 없습니다.':`AI ${data.ai.model}: ${data.ai.reason}. 규칙 검사 결과는 표시됩니다.`)+(nc?.state==='used'?` · AI 수치 확인: 회색 ${nc.asked}개 중 ${nc.confirmed}개를 칸 값 확인 후 초록으로${nc.mismatched?`, ${nc.mismatched}개는 AI가 고른 칸 값이 달라 회색 유지`:''}${nc.failed?` (요청 ${nc.failed}건 실패)`:''}`:nc?.state==='unavailable'?` · AI 수치 확인 실패: ${nc.reason||''}`:'')+(data.ai.imageCheck?(data.ai.imageCheck.state==='no_statistics'?' · 결과통계표가 없어 그림 숫자는 대조하지 않았습니다.':data.ai.imageCheck.state==='used'?` · 그림 ${data.ai.imageCheck.images}개 읽음: 숫자 ${data.ai.imageCheck.values}개 중 ${data.ai.imageCheck.confirmed}개 일치${data.ai.imageCheck.other?`, 다른 조사 그림 ${data.ai.imageCheck.other}개 제외`:''}`:` · 그림 숫자 읽기 실패: ${data.ai.imageCheck.reason||'그림은 표시됩니다.'}`):'');}$('originalTab').disabled=!(data.article.url||data.article.source==='pdf');$('originalTab').textContent=data.article.source==='pdf'?'기사 PDF 원본':'원본 사이트';showCopy();$('pdfRole').value='registration';pdfPage=1;await openPdf();const firstIssue=data.findings.find(f=>(f.status==='수치 불일치'||f.status==='내용 불일치')&&f.pdf);if(data.findings.length)await selectFinding((firstIssue||data.findings[0]).id);}
 function showCopy(){$('originalFrame').style.display='none';$('articleScroll').style.display='block';}
 function showOriginal(){if(!current?.article.url&&current?.article.source!=='pdf')return;$('originalFrame').src=current.article.source==='pdf'?`/api/reviews/${current.id}/files/articlePdf`:current.article.url;$('articleScroll').style.display='none';$('originalFrame').style.display='block';}
 const pdfDocs=new Map();let pdfDocKey=null,pdfRenderTask=null;
@@ -208,19 +224,50 @@ try{setAdmin(localStorage.getItem('nesdc-admin')==='1')}catch{setAdmin(false)}
 $('adminToggle').onclick=()=>setAdmin(!document.body.classList.contains('admin'));
 $('reopenInputs').onclick=()=>{$('inputPanel').classList.remove('collapsed');$('inputPanel').scrollIntoView();};
 // 파일 칸은 이전 검토의 파일을 계속 들고 있으므로, 이번 건에 _3이 없으면 비울 수 있게 한다(다른 조사 표와 대조 방지).
-function syncClearStatistics(){$('clearStatistics').hidden=!$('statistics').files.length;}
-$('statistics').addEventListener('change',syncClearStatistics);
-window.addEventListener('pageshow',syncClearStatistics);
-$('clearStatistics').onclick=()=>{
-  $('statistics').value='';
-  syncClearStatistics();
-  $('status').className='';
-  $('status').textContent='결과통계표를 뺐습니다. 검토 시작을 누르면 _1·_2만으로 검토합니다.';
-  $('statistics').focus();
-};
+// 칸마다 PDF를 여러 개 넣는다. 다시 고르면 추가되고 ✕로 하나씩 뺀다. 묶음 규칙은 surveygroups.mjs(2026-11-23).
+function currentSurveyGroups(){return window.groupSurveyFiles?window.groupSurveyFiles(chosenFiles,fileAssignments):{surveys:[],problems:[],unassigned:[]};}
+function clearInputStatus(){if($('run').disabled)return;$('status').className='';$('status').textContent='';}
+function addSurveyFiles(role){
+  for(const file of [...$(role).files]){
+    if(chosenFiles[role].some(x=>x.name===file.name&&x.size===file.size&&x.file.lastModified===file.lastModified))continue;
+    chosenFiles[role].push({id:'file-'+(++fileSerial),name:file.name,size:file.size,file});
+  }
+  $(role).value='';
+  clearInputStatus();
+  renderSurveyInputs();
+}
+function removeSurveyFile(role,id){
+  if($('run').disabled)return;
+  chosenFiles[role]=chosenFiles[role].filter(x=>x.id!==id);
+  delete fileAssignments[id];
+  clearInputStatus();
+  renderSurveyInputs();
+}
+function renderSurveyInputs(){
+  const running=$('run').disabled;
+  for(const role of FILE_ROLES){
+    const box=$('list-'+role);
+    box.innerHTML=chosenFiles[role].length?chosenFiles[role].map(x=>`<span class="filechip">${esc(x.name)}<button type="button" data-id="${esc(x.id)}" aria-label="${esc(x.name)} 빼기" title="이 파일 빼기"${running?' disabled':''}>✕</button></span>`).join(''):'<span class="empty">선택된 파일 없음</span>';
+    box.querySelectorAll('button').forEach(b=>b.onclick=()=>removeSurveyFile(role,b.dataset.id));
+  }
+  const any=FILE_ROLES.some(role=>chosenFiles[role].length),groups=currentSurveyGroups(),panel=$('surveyGroups');
+  panel.hidden=!any;
+  const name=s=>s.number||s.registration.name;
+  $('surveyNow').textContent=groups.surveys.length?`조사 ${groups.surveys.length}개: `+groups.surveys.map(s=>`${name(s)}(${s.statistics?'_3 있음':'_3 없음'})`).join(' · '):'';
+  if(!any){panel.innerHTML='';return;}
+  const has=(s,role,label,none)=>`<span>${label} ${s[role]?'있음':none}</span>`;
+  panel.innerHTML='<b>조사 묶음 확인</b>'+groups.surveys.map((s,k)=>`<div class="grouprow"><b>조사 ${k+1}</b><span>${esc(name(s))}</span>${has(s,'registration','_1','없음')}${has(s,'questionnaire','_2','없음')}${has(s,'statistics','_3','없음(결과 수치는 회색)')}</div>`).join('')
+    +groups.unassigned.map(x=>`<label class="groupassign">${esc(x.name)} <select data-id="${esc(x.id)}" aria-label="${esc(x.name)}의 조사 선택"${running?' disabled':''}><option value="">어느 조사 파일인가요?</option>${groups.surveys.map((s,k)=>`<option value="${esc(s.key)}">조사 ${k+1} (${esc(name(s))})</option>`).join('')}</select></label>`).join('')
+    +(groups.problems.length?`<ul class="groupproblems">${groups.problems.map(p=>`<li>${esc(p)}</li>`).join('')}</ul>`:'');
+  panel.querySelectorAll('select').forEach(select=>select.onchange=()=>{if(select.value)fileAssignments[select.dataset.id]=select.value;else delete fileAssignments[select.dataset.id];clearInputStatus();renderSurveyInputs();});
+}
+for(const role of FILE_ROLES)$(role).addEventListener('change',()=>addSurveyFiles(role));
+document.querySelectorAll('.addfile').forEach(b=>b.onclick=()=>$(b.dataset.role).click());
+renderSurveyInputs();
 $('pdfFitBtn').onclick=()=>{pdfFit=true;renderPdf()};
 let resizeTimer=null;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(pdfFit&&pdfDoc)renderPdf()},200)});
 </script>
 <script src="/accuracy.js"></script>
+<script type="module">import { groupSurveyFiles } from "/surveygroups.mjs";window.groupSurveyFiles=groupSurveyFiles;renderSurveyInputs();</script>
 </body>
 </html>
