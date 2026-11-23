@@ -221,12 +221,10 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
   const agencyCore = registeredName(pdfs, "agency")?.core;
   const published = numbers.filter(n => n.pdf?.role === "statistics" && (n.status === "충족·일치" || n.status === "수치 불일치")).map(n => n.pdf.table);
   const checklist = items.map((item, index) => {
-    // 조사기관·의뢰자 이름은 이번 조사의 이름이므로 기사 전체에서 찾는다.
-    const nameItem = item.id === "agency" || item.id === "requester";
-    const itemText = nameItem ? text : view, itemEngine = nameItem ? fullEngine[index] : engine[index];
+    const itemEngine = engine[index];
     const question = item.id === "questions" ? questionEvidence(view, pdfs.questionnaire) : null;
-    const quote = question?.topic || matchingArticleQuote(itemText, item, itemEngine, scope, pdfs);
-    const articleEvidence = articleAnchor(itemText, quote);
+    const quote = question?.topic || matchingArticleQuote(view, item, itemEngine, scope, pdfs);
+    const articleEvidence = articleAnchor(view, quote);
     const pdfEvidence = question?.pdf || findPdfQuote(pdfs, quote, item.id === "questions" ? "questionnaire" : "registration")
       || (!articleEvidence ? findPdfField(pdfs, item.id) : null);
     let status = itemEngine.observed === "해당 없음" ? "비해당" : item.alwaysManual ? "추가 확인 필요" : articleEvidence ? "추가 확인 필요" : "누락 의심";
@@ -237,14 +235,16 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
       dateCheck = compareSurveyDate(articleEvidence.quote.replace(/일\s*에서/, "일부터"), pdfs);
       if (dateCheck) status = dateCheck.ok ? "충족·일치" : "수치 불일치";
     }
-    let nameDetail = null, namePdf = null, nameAnchor = null;
+    let nameDetail = null, namePdf = null, nameAnchor = null, otherNameAnchor = null;
     if ((item.id === "agency" || item.id === "requester") && status !== "비해당") {
       const registered = registeredName(pdfs, item.id);
       const [label, topic, as] = item.id === "agency" ? ["조사기관명", "조사기관명은", "조사기관으로"] : ["조사의뢰자", "조사의뢰자는", "조사의뢰자로"];
       if (registered) {
-        const found = item.id === "agency"
-          ? findNameInArticle(text, registered.core, /조사기관|여론조사|전문기관|의뢰로|실시|조사(?:했|한|를|결과|에서)/, NAME_CONDUCTED)
-          : findNameInArticle(text, registered.core, /의뢰/);
+        const findName = source => item.id === "agency"
+          ? findNameInArticle(source, registered.core, /조사기관|여론조사|전문기관|의뢰로|실시|조사(?:했|한|를|결과|에서)/, NAME_CONDUCTED)
+          : findNameInArticle(source, registered.core, /의뢰/);
+        const found = findName(view);
+        if (!found && surveys.active) otherNameAnchor = findName(text);
         namePdf = findPdfQuote(pdfs, registered.raw, "registration");
         if (found && !found.introduced) {
           nameAnchor = found;
@@ -287,7 +287,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
     // "같은 기간"처럼 앞 조사의 날짜를 가리키면 그 날짜를 이번 조사 조사일과 비교한다.
     let surveyAnchor = null, surveyDetail = null;
     if (surveys.active && status === "누락 의심") {
-      surveyAnchor = articleAnchor(text, matchingArticleQuote(text, item, fullEngine[index], scope, pdfs));
+      surveyAnchor = otherNameAnchor || articleAnchor(text, matchingArticleQuote(text, item, fullEngine[index], scope, pdfs));
       if (surveyAnchor) {
         const shared = item.id === "date" && SAME_PERIOD.test(view) ? compareSurveyDate(surveyAnchor.quote.replace(/일\s*에서/, "일부터"), pdfs) : null;
         if (shared?.ok) {
@@ -295,7 +295,9 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
           surveyDetail = `기사가 '같은 기간'으로 적은 조사일(${shared.articleLabel})이 등록현황 조사일시(${shared.registeredLabel})와 같습니다.`;
         } else {
           status = "추가 확인 필요";
-          surveyDetail = "이 항목은 기사에서 다른 조사를 설명하는 문장에만 보입니다. 이번 조사에도 해당하는지 직접 확인하세요.";
+          surveyDetail = surveys.at(surveyAnchor.start) === "other"
+            ? "이 항목은 기사에서 다른 조사를 설명하는 문장에만 보입니다. 이번 조사에도 해당하는지 직접 확인하세요."
+            : "기사에서 관련 표현을 찾았지만 어느 조사에 해당하는지 확정하지 못했습니다. 직접 확인하세요.";
         }
       }
     }

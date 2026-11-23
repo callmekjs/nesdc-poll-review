@@ -154,6 +154,8 @@ def split_header_labels(header_table, header_grid):
         return None
     if any(clean_number(str(c or "").strip()) for row in header_grid for c in row):
         return None
+    sample_boxes = [box for row, layout in zip(header_grid, header_table.rows)
+                    for cell, box in zip(row, layout.cells) if box and "사례수" in squeezed(cell)]
     columns = []
     for col in range(header_table.col_count):
         texts = [squeezed(row[col]) for row in header_grid if squeezed(row[col])]
@@ -162,24 +164,28 @@ def split_header_labels(header_table, header_grid):
             continue
         name = re.sub(r"[①-⑳+]", "", texts[-1])
         # 윗줄이 두 칸을 합친 경우("사례수")에는 아랫줄의 좁은 칸 위치를 쓴다.
-        columns.append({"name": name, "left": boxes[-1][0], "right": boxes[-1][2]})
+        left, _, right, _ = boxes[-1]
+        sample = any(box[0] <= (left + right) / 2 < box[2] for box in sample_boxes)
+        columns.append({"name": name, "left": left, "right": right, "sample": sample})
     return columns
 
 
 def align_split_header(columns, table):
     """가로 위치로 본문 칸과 머리글 칸을 맞춘다. 하나라도 어긋나면 쓰지 않는다."""
-    labels = {}
+    labels, samples = {}, set()
     for col, box in enumerate(table.rows[0].cells):
         if col < 2:
             continue
         if not box:
             return None
         middle = (box[0] + box[2]) / 2
-        hits = [c["name"] for c in columns if c["left"] <= middle < c["right"]]
-        if len(hits) != 1 or hits[0] == "구분":
+        hits = [c for c in columns if c["left"] <= middle < c["right"]]
+        if len(hits) != 1 or hits[0]["name"] == "구분":
             return None
-        labels[col] = hits[0]
-    return labels if len(set(labels.values())) == len(labels) else None
+        labels[col] = hits[0]["name"]
+        if hits[0]["sample"]:
+            samples.add(col)
+    return (labels, samples) if len(set(labels.values())) == len(labels) else None
 
 
 def labelled_cells(table, grid, start, labels, samples, title, page_number, table_index):
@@ -316,9 +322,9 @@ def extract_range(raw, start, end):
                     split_header = {"columns": header_columns, "title": bracket[-1].group(1).strip() if bracket else ""}
                     continue
                 if split_header and gap_above <= 8:
-                    labels = align_split_header(split_header["columns"], table)
-                    if labels and split_header["title"]:
-                        samples = {col for col, name in labels.items() if "사례수" in name}
+                    aligned = align_split_header(split_header["columns"], table)
+                    if aligned and split_header["title"]:
+                        labels, samples = aligned
                         values.extend(labelled_cells(table, grid, 0, labels, samples, split_header["title"], index + 1, table_index))
                         split_header = None
                         continue

@@ -5,7 +5,7 @@
 //
 // 규칙:
 // - 조사방법·표본 수·(조사마다 다른) 기관 이름을 '표지'로 삼는다. 표지부터 다음 표지 전까지가 그 조사의 구간이다.
-// - 문장의 첫 표지는 문장 처음까지 거슬러 적용한다("1005명을 대상으로 한 전화면접 조사").
+// - 첫 표지는 같은 절의 시작까지 적용한다("1005명을 대상으로 한 전화면접 조사").
 // - 표지가 없는 문장은 앞 구간을 이어받는다. 어느 조사인지 모르면 unclear다.
 // - 한 조사가 두 방법을 쓴 혼합 조사는 방법으로 나누지 않는다.
 // - 조사를 1개만 넣어도, 기사가 다른 방법의 조사를 함께 소개하면 그 구간을 other로 본다.
@@ -25,11 +25,11 @@ const INTRO_AFTER = /^\)?\s*(?:\([^)]{1,12}\)\s*)?(?:방식\s*)?(?:조사|에서
 // "지난 20일부터"는 이번 조사의 날짜일 수 있어 지난 조사로 보지 않는다.
 const PRIOR_CUE = /(?:지난|직전|이전|앞선)\s*(?:\d+\s*차|조사|주|달|번|해|대선|총선|선거)|당시|대비/;
 const TOGETHER_CUE = /같은\s*기간|동시에|각각/;
-const SHARED_WORDS = /두\s*조사|양\s*조사|각\s*조사|두\s*방식/g;
-const CLAUSE_END = /[,，;]\s*|(?:였|이)고\s+|(?:였으|이)며\s+/g;
-// "CATI 조사와 ARS 조사 모두 표본오차는 ±3.1%"처럼 두 조사에 함께 적용되는 문장
-const BOTH_CUE = /(?:와|과|및)\s*[^,.]{0,25}?모두/;
-const SHARED_OWNER = -2;
+const SHARED_WORDS = /(?:두|양|각)\s*조사|두\s*방식/g;
+const SHARED_AFTER = /^(?:의|는|에서(?:는)?|에\s*대해)?\s*(?:모두|공통)/;
+const CLAUSE_END = /,(?!\d{3}(?:\D|$))\s*|[，;]\s*|(?:였|이)고\s+|(?:였으|이)며\s+/g;
+const RESULT_NUMBER = /\d\s*(?:%|퍼센트)/;
+const FINISHED_CLAUSE = /(?:[였았었했났됐왔졌섰겼갔랐렸]고|이고|[였았었했났됐왔졌섰겼갔랐렸]으며|이며)[,，]?\s*$/;
 
 const looseName = name => [...name].map(ch => ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s*");
 
@@ -62,7 +62,6 @@ function findMarkers(text, surveys) {
       if (name.length >= 2 && !others.some(other => other.names.some(o => o.includes(name) || name.includes(o)))) add(new RegExp(looseName(name), "g"), owner);
     }
   });
-  add(SHARED_WORDS, -1);
   return markers.sort((a, b) => a.at - b.at);
 }
 
@@ -88,44 +87,79 @@ function impliedOthers(text, own, sentences) {
   return others;
 }
 
+function clauseStart(text, from, to, fallback = from) {
+  const last = [...text.slice(from, to).matchAll(CLAUSE_END)].at(-1);
+  return last ? from + last.index + last[0].length : fallback;
+}
+
+function sentenceMarkers(text, sentence, markers, previousOwners) {
+  const inside = markers.filter(m => m.at >= sentence.start && m.at < sentence.end);
+  const body = text.slice(sentence.start, sentence.end);
+  // "CATI 조사와 ARS 조사 모두"는 문장에 함께 열거된 조사에만 적용한다.
+  const all = body.match(/(?:모두|공통)/);
+  if (all) {
+    const at = sentence.start + all.index;
+    const start = clauseStart(text, sentence.start, at);
+    const listed = inside.filter(m => m.at >= start && m.end <= at);
+    const owners = new Set(listed.map(m => m.owner));
+    if (owners.size > 1 && /(?:와|과|및)\s*/.test(text.slice(listed[0].end, listed.at(-1).at))) {
+      return [{ at: listed[0].at, owners }, ...inside.filter(m => m.at >= at)];
+    }
+  }
+  for (const m of body.matchAll(SHARED_WORDS)) {
+    const end = m.index + m[0].length;
+    const owners = previousOwners.size === 2 && SHARED_AFTER.test(body.slice(end)) ? previousOwners : null;
+    inside.push({ at: sentence.start + m.index, owners });
+  }
+  return inside.sort((a, b) => a.at - b.at);
+}
+
 function buildRanges(text, sentences, markers) {
   const ranges = [];
-  const push = (start, end, owner) => { if (end > start) ranges.push({ start, end, owner }); };
-  let owner = null, cursor = 0, paragraph = null, paragraphOwners = new Set();
+  const push = (start, end, owners) => { if (end > start) ranges.push({ start, end, owners }); };
+  let owners = null, cursor = 0, paragraph = null;
+  let paragraphOwners = new Set(), previousParagraphOwners = new Set();
   for (const sentence of sentences) {
     // 두 조사를 번갈아 말한 문단 다음의 표지 없는 문단은 어느 조사인지 이어받지 않는다.
     if (sentence.paragraph !== paragraph) {
-      if (paragraphOwners.size > 1) owner = null;
+      if (paragraphOwners.size > 1) owners = null;
       paragraph = sentence.paragraph;
+      previousParagraphOwners = paragraphOwners;
       paragraphOwners = new Set();
     }
-    push(cursor, sentence.start, owner);
-    const inside = markers.filter(m => m.at >= sentence.start && m.at < sentence.end);
-    const owners = new Set(inside.filter(m => m.owner >= 0).map(m => m.owner));
-    owners.forEach(value => paragraphOwners.add(value));
-    if (!inside.length) push(sentence.start, sentence.end, owner);
-    else if (owners.size > 1 && BOTH_CUE.test(text.slice(sentence.start, sentence.end))) {
-      // 같은 문단의 뒤 문장("자세한 사항은 … 참조")도 두 조사 공통으로 본다. 다음 문단에서는 위 규칙으로 끊긴다.
-      push(sentence.start, sentence.end, SHARED_OWNER);
-      owner = SHARED_OWNER;
-    } else {
-      let from = sentence.start, current = inside[0].owner;
-      for (const marker of inside.slice(1)) {
-        if (marker.owner === current) continue;
-        // "60%, 58%는 ARS에서"처럼 다음 표지 앞의 같은 절 숫자는 어느 조사인지 단정하지 않는다.
-        let clause = marker.at;
-        for (const end of text.slice(from, marker.at).matchAll(CLAUSE_END)) clause = from + end.index + end[0].length;
-        push(from, clause, current);
-        push(clause, marker.at, null);
+    push(cursor, sentence.start, owners);
+    const previousOwners = owners?.size > 1 ? owners : paragraphOwners.size >= 2 ? paragraphOwners : previousParagraphOwners;
+    const inside = sentenceMarkers(text, sentence, markers, previousOwners);
+    let from = sentence.start;
+    const mentioned = new Set();
+    for (const [index, marker] of inside.entries()) {
+      const next = Object.hasOwn(marker, "owner") ? new Set([marker.owner]) : marker.owners;
+      for (const value of next || []) mentioned.add(value);
+      if (next === owners || (next && owners && next.size === owners.size && [...next].every(value => owners.has(value)))) continue;
+      const first = index === 0;
+      const boundary = clauseStart(text, from, marker.at, first ? from : marker.at);
+      if (first) {
+        // 결과 숫자가 없는 앞 절("지난 20~21일,")은 이 표지의 조사 설명이다.
+        const lead = text.slice(from, boundary);
+        if (RESULT_NUMBER.test(lead)) {
+          // "40%였고, ARS 조사에서는"만 앞 조사로 잇고, "45%, 55%로 ARS 조사에서"는 단정하지 않는다.
+          const finished = FINISHED_CLAUSE.test(lead) && !RESULT_NUMBER.test(text.slice(boundary, marker.at));
+          push(from, boundary, finished ? owners : null);
+          from = boundary;
+        }
+      } else {
+        push(from, boundary, owners);
+        // 다음 표지 앞의 같은 절에 수치가 있으면 어느 조사인지 단정하지 않는다.
+        push(boundary, marker.at, null);
         from = marker.at;
-        current = marker.owner;
       }
-      push(from, sentence.end, current);
-      owner = current;
+      owners = next;
     }
+    push(from, sentence.end, owners);
+    mentioned.forEach(value => paragraphOwners.add(value));
     cursor = sentence.end;
   }
-  push(cursor, text.length, owner);
+  push(cursor, text.length, owners);
   return ranges;
 }
 
@@ -134,7 +168,7 @@ const INACTIVE = text => ({ active: false, single: null, at: () => "own", ownTex
 
 /**
  * @returns {{active:boolean, single:"own"|"other"|null, at:(index:number)=>"own"|"other"|"unclear",
- *   ownText:string, identify:(label:string)=>"own"|"other"|null}}
+ *   ownText:string, identify:(label:string)=>"own"|"other"|null, others?:Array}}
  * ownText는 이번 조사 구간만 남기고 나머지를 공백으로 바꾼 글이다(글자 위치는 그대로).
  */
 export function surveySpans(text, own, siblings = []) {
@@ -144,22 +178,22 @@ export function surveySpans(text, own, siblings = []) {
   const surveys = [own, ...others];
   const identify = label => {
     const owners = new Set(findMarkers(String(label || ""), surveys).map(m => m.owner));
-    if (owners.size !== 1 || owners.has(-1)) return null;
+    if (owners.size !== 1) return null;
     return owners.has(0) ? "own" : "other";
   };
   const markers = findMarkers(text, surveys);
-  const appearing = new Set(markers.filter(m => m.owner >= 0).map(m => m.owner));
+  const appearing = new Set(markers.map(m => m.owner));
   // 넣은 조사 중 기사에 나온 것이 하나뿐이면 기사 전체가 그 조사다.
   if (appearing.size === 1) {
     const single = appearing.has(0) ? "own" : "other";
-    return { active: true, single, at: () => single, ownText: single === "own" ? text : blank(text), identify };
+    return { active: true, single, at: () => single, ownText: single === "own" ? text : blank(text), identify, others };
   }
-  if (!appearing.size) return { active: true, single: null, at: () => "unclear", ownText: blank(text), identify };
+  if (!appearing.size) return { active: true, single: null, at: () => "unclear", ownText: blank(text), identify, others };
   const ranges = buildRanges(text, sentences, markers);
   const at = index => {
-    const owner = ranges.find(range => index >= range.start && index < range.end)?.owner;
-    return owner === 0 || owner === SHARED_OWNER ? "own" : owner > 0 ? "other" : "unclear";
+    const owners = ranges.find(range => index >= range.start && index < range.end)?.owners;
+    return owners ? owners.has(0) ? "own" : "other" : "unclear";
   };
-  const ownText = ranges.map(range => range.owner === 0 || range.owner === SHARED_OWNER ? text.slice(range.start, range.end) : blank(text.slice(range.start, range.end))).join("");
-  return { active: true, single: null, at, ownText, identify };
+  const ownText = ranges.map(({ start, end, owners }) => owners?.has(0) ? text.slice(start, end) : blank(text.slice(start, end))).join("");
+  return { active: true, single: null, at, ownText, identify, others };
 }

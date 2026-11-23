@@ -36,10 +36,14 @@ assert.equal(judge(issue, "동의한다는 응답은", "35.1%").status, GREEN);
 assert.equal(judge(issue, "공감한다는 응답은", "35.1%").status, GREEN);
 assert.equal(judge(issue, "동의하지 않는다는 응답은", "54.1%").status, GREEN, "'동의하지 않는다'는 찬성이 아니라 반대");
 assert.equal(judge(issue, "동의하지 않는다는 응답은", "35.1%").status, GRAY);
+assert.equal(judge(issue, "공감하지 못한다는 응답은", "35.1%").status, GRAY);
+assert.equal(judge(issue, "공감하지 못한다는 응답은", "54.1%").pdf.column, "반대한다");
 
 const outlook = table("김 대표 체제의 차기 총선 전망", { 높다: 24.7, 낮다: 60.6, 잘모름: 14.7 });
 assert.equal(judge(outlook, "'승리할 것'이라는 응답은", "24.7%").status, GREEN);
 assert.equal(judge(outlook, "'승리 불가능'이라는 응답은", "60.6%").status, GREEN);
+assert.equal(judge(outlook, "승리할 수 없다는 응답은", "24.7%").status, GRAY);
+assert.equal(judge(table("여당 패배 가능성", { 높다: 24.7, 낮다: 60.6 }), "승리할 것이라는 응답은", "24.7%").status, GRAY);
 
 // 단어장은 해당 문항에서만 쓴다: 평가 문항이 아닌 표의 '높다'에 "어렵다"를 붙이지 않는다.
 const notOutlook = table("물가 수준", { 높다: 24.7, 낮다: 60.6 });
@@ -82,7 +86,10 @@ out["no_continue"] = x.is_stacked_continuation([["전체", "1000", "40.0", "50.0
 head = NS(col_count=4, rows=[NS(cells=[(0, 0, 60, 9), (60, 0, 120, 9), None, (120, 0, 150, 9)]), NS(cells=[None, (60, 9, 90, 20), (90, 9, 120, 20), None])])
 columns = x.split_header_labels(head, [["구분", "사례수", None, "①+②\n긍정평가"], [None, "조사\n완료", "가중값\n적용", None]])
 body = NS(rows=[NS(cells=[(0, 0, 25, 9), (25, 0, 60, 9), (60, 0, 90, 9), (90, 0, 120, 9), (120, 0, 150, 9)])])
-out["split"] = x.align_split_header(columns, body)
+labels, samples = x.align_split_header(columns, body)
+out["split"] = labels
+cells = x.labelled_cells(body, [["연령", "20대", "80", "119", "40.0"]], 0, labels, samples, "국정운영 평가", 1, 1)
+out["split_values"] = [(v["column_label"], v["value"], v["unit"]) for v in cells]
 base = {"unit": "%", "value": 1.0, "raw": "1.0", "row_label": "남성", "context": "", "source": "detected_table", "verified": False, "rect": [0, 0, 1, 1]}
 values = [{**base, "page": 8, "table_index": 3, "table_title": "정당지지도", "column_label": "국민의힘", "_layout": {"column": 3, "width": 7}},
           {**base, "page": 9, "table_index": 0, "table_title": "", "column_label": "", "_layout": {"column": 3, "width": 7, "continues": True}},
@@ -111,6 +118,7 @@ assert.equal(out.old_format, null, "기존 양식에는 작동하지 않는다")
 assert.equal(out.continues, true);
 assert.equal(out.no_continue, false);
 assert.deepEqual(out.split, { 2: "조사완료", 3: "가중값적용", 4: "긍정평가" }, "머리글과 본문 칸 수가 달라도 위치로 맞춘다");
+assert.deepEqual(out.split_values, [["조사완료", 80, "명"], ["가중값적용", 119, "명"], ["긍정평가", 40, "%"]]);
 assert.deepEqual(out.continued, [[8, "정당지지도", "국민의힘"], [9, "정당지지도", "국민의힘"]], "바로 다음 쪽만 잇고, 떨어진 쪽의 값은 지어내지 않는다");
 assert.deepEqual(out.kept, ["15:2"], "같은 값의 요약표는 더 큰 교차표로 합친다");
 

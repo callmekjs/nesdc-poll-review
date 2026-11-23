@@ -24,19 +24,19 @@ export function buildAiTables(pdfs) {
   const byKey = new Map();
   for (const cell of pdfs?.statistics?.table_values || []) {
     if (cell.unit !== "%" || !cell.rect || (cell.source && cell.source !== "detected_table")) continue;
+    const row = clean(cell.row_label), column = clean(cell.column_label);
+    if (!row || !column) continue;
     const key = cell.table_id || `${cell.page}:${cell.table_index}`;
     let table = byKey.get(key);
     if (!table) {
       table = { id: tables.length, key, title: clean(cell.table_title) || `제목 없는 표(${cell.page}쪽)`, page: cell.page, rows: [], columns: [], cells: [] };
       byKey.set(key, table); tables.push(table);
     }
-    const row = clean(cell.row_label), column = clean(cell.column_label);
-    if (!row || !column) continue;
     if (!table.rows.includes(row)) table.rows.push(row);
     if (!table.columns.includes(column)) table.columns.push(column);
     table.cells.push({ ...cell, row, column });
   }
-  return tables.filter(table => table.cells.length);
+  return tables;
 }
 
 export const tablesForPrompt = tables => tables.map(({ id, title, page, rows, columns }) => ({ id, title, page, rows, columns }));

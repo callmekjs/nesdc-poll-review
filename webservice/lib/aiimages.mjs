@@ -23,13 +23,10 @@ export function imagePollScope(image, answer, articleText, pdfs, surveys = null)
   const own = ownPollNames(pdfs);
   const label = [image.caption, image.alt, answer?.source_text].filter(Boolean).join(" ");
   // 한 기사에 조사가 여럿이면 같은 기관 이름만으로는 구분할 수 없다. 방법·표본 수가 보일 때만 정한다.
-  if (surveys?.active && surveys.single !== "own") {
-    if (surveys.single === "other") return "other";
-    return surveys.identify(label) || "unclear";
-  }
   const named = own.some(name => squeeze(label).includes(name));
   const others = label ? pollScope(label, [{ start: 0, end: label.length }], own).others : [];
   if (others.length) return named ? "unclear" : "other";
+  if (surveys?.active) return surveys.identify(label) || "unclear";
   if (named) return "own";
   // 그림에 이름이 없으면, 기사 전체가 한 조사만 다룰 때만 이번 조사로 본다.
   return pollScope(articleText, segments(articleText), own).multi ? "unclear" : "own";
@@ -57,14 +54,15 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
     // 여러 조사기관을 줄별로 비교한 그림: 이번 조사 줄만 대조하고 다른 기관의 줄은 뺀다.
     const own = ownPollNames(pdfs);
     const rowScope = item => {
+      const identified = surveys?.identify(item.poll_name);
+      if (identified) return identified;
       const name = squeeze(item.poll_name);
       if (!name) return null;
       return own.some(o => name.includes(o) || (name.length >= 2 && o.includes(name))) ? "own" : "other";
     };
     const rowsNamed = (answer.values || []).some(item => rowScope(item));
     const hasOwnRow = (answer.values || []).some(item => rowScope(item) === "own");
-    const sameNameSurveys = surveys?.active && surveys.single !== "own";
-    if (rowsNamed && !sameNameSurveys) image.pollScope = hasOwnRow ? "own" : "other";
+    if (rowsNamed && !surveys?.active) image.pollScope = hasOwnRow ? "own" : "other";
     if (image.pollScope === "other") {
       stats.other++;
       image.note = `다른 조사${clean(answer.source_text) ? `(${clean(answer.source_text).slice(0, 30)})` : ""}의 그림으로 보여 이번 결과표와 대조하지 않았습니다.`;
@@ -98,9 +96,11 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
         const where = `${table.title} / ${row} / ${column}, ${cell.page}쪽`;
         finding.pdf = { role: "statistics", page: cell.page, rect: cell.rect, quote: cell.raw, method: "text",
           table: table.title, tableId: table.key, row, column };
-        const same = Math.abs(cell.value - value) <= 0.05 + 1e-9;
+        finding.expected = cell.raw;
+        finding.difference = Number(Math.abs(cell.value - value).toFixed(10));
+        const same = cell.value === value;
         if (same && image.pollScope === "own" && used.get(cellKey(cell)) === 1) {
-          Object.assign(finding, { status: "충족·일치", aiConfirmed: true, expected: cell.raw, difference: 0,
+          Object.assign(finding, { status: "충족·일치", aiConfirmed: true,
             detail: `AI 그림 확인 일치: ${name} ↔ 결과통계표 ${where} ${cell.raw}. AI가 그림을 읽고 칸을 고른 뒤, 프로그램이 그 칸의 값이 같음을 확인했습니다.` });
           stats.confirmed++;
         } else if (same) {

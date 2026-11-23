@@ -30,6 +30,18 @@ const tables = buildAiTables(pdfs);
 assert.equal(tables.length, 2);
 assert.deepEqual(tables[0].rows, ["전체", "서울"]);
 assert.ok(!tables[0].columns.includes("사례수"), "사례수(명) 열은 제외");
+{
+  const input = { statistics: { table_values: [
+    cell("전체", "", 20, 1, "1:0", "제목만 있는 표"),
+    cell("전체", "찬성", 30, 2, "2:0", "질문 A"), cell("전체", "찬성", 40, 3, "3:0", "질문 B"),
+  ] } };
+  const indexed = buildAiTables(input);
+  assert.deepEqual(indexed.map(t => [t.id, t.title]), [[0, "질문 A"], [1, "질문 B"]]);
+  const finding = gray("number-0", "40%");
+  applyAiCellPicks([finding], [{ id: finding.id, table_id: indexed[0].id, row: "전체", column: "찬성" }], indexed);
+  assert.equal(finding.status, "추가 확인 필요");
+  assert.equal(finding.pdf.table, "질문 A");
+}
 
 // 3) 검증: 값이 같을 때만 초록
 const stats = applyAiCellPicks(findings, [

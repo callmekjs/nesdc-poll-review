@@ -55,6 +55,16 @@ assert.equal(fileNumber("등록현황.pdf"), null);
 assert.deepEqual(surveyProblems([{ registration: { name: "17373_1.pdf" }, questionnaire: { name: "17373_2.pdf" } }]), []);
 assert.ok(surveyProblems([{ registration: { name: "17373_1.pdf" }, questionnaire: { name: "17373_2.pdf" }, statistics: { name: "17368_3.pdf" } }]).length, "서버도 다시 막는다");
 assert.ok(surveyProblems([{ registration: { name: "17373_1.pdf" }, questionnaire: { name: "17373_2.pdf" } }, { registration: { name: "17373_1.pdf" }, questionnaire: { name: "17373_2.pdf" } }]).length);
+{
+  const renamed = { registration: entry("등록현황.pdf"), questionnaire: entry("질문지.pdf"), statistics: entry("17373_3.pdf") };
+  assert.deepEqual(surveyProblems([renamed]), []);
+  assert.deepEqual(surveyProblems([renamed], ["17373"]), []);
+  assert.match(surveyProblems([renamed], ["17372"])[0], /17373_3\.pdf.*17372/);
+  const swapped = { ...renamed, questionnaire: entry("17373_3.pdf"), statistics: entry("17373_2.pdf") };
+  assert.equal(surveyProblems([swapped]).length, 2);
+  const groups = groupSurveyFiles(Object.fromEntries(Object.entries(swapped).map(([role, file]) => [role, [file]])));
+  assert.equal(groups.problems.length, 2);
+}
 
 // ---------------------------------------------------------------- 시험용 등록 자료
 const page = text => ({ number: 1, method: "text", words: [], text });
@@ -130,7 +140,8 @@ for (const [name, pdfs, siblings, ownSample, otherSample] of [
   assert.equal(quoted(list, ownSample).status, "충족·일치", `${name}: 이번 조사 표본`);
   assert.equal(quoted(list, otherSample).status, "비해당", `${name}: 다른 조사 표본`);
   assert.equal(quoted(list, otherSample).comparisonReason, "other_survey");
-  assert.equal(list.find(item => item.id === "check-agency").status, "충족·일치", `${name}: 조사기관`);
+  // 기관 이름은 CATI를 설명하는 문장에만 나온다.
+  assert.equal(list.find(item => item.id === "check-agency").status, name.includes("ARS") ? "추가 확인 필요" : "충족·일치", `${name}: 조사기관`);
 }
 assert.equal(judged(ars, [catiProfile]).find(item => item.id === "check-date").status, "충족·일치", "'같은 기간'이면 앞 조사의 날짜를 쓴다");
 {
@@ -152,6 +163,58 @@ assert.equal(judged(ars, [catiProfile]).find(item => item.id === "check-date").s
   assert.equal(scope("여론조사꽃"), "unclear", "같은 기관 이름만으로는 어느 조사인지 모른다");
   assert.equal(scope("여론조사꽃 ARS 조사"), "own");
   assert.equal(scope("", "여론조사꽃 전화면접(CATI)"), "other");
+}
+{
+  const text = "여론조사꽃이 실시한 전화면접 조사에서 찬성은 40%였다.";
+  const spans = surveySpans(text, catiProfile, [arsProfile]);
+  assert.equal(imagePollScope({ caption: "여론조사꽃 ARS 조사" }, { poll: "unclear" }, text, cati, spans), "other");
+  assert.equal(imagePollScope({ caption: "여론조사꽃" }, { poll: "unclear" }, text, cati, spans), "unclear");
+  const checklist = reviewSources({ article: { text }, pdfs: ars, kind: "citation", siblings: [catiProfile] });
+  assert.equal(checklist.find(f => f.id === "check-agency").status, "추가 확인 필요");
+}
+{
+  const web = surveyProfile(pdfsFor("17374", "인터넷 조사", 500));
+  const text = "인터넷 조사에서 500명에게 물었다. 여론조사꽃이 실시한 CATI 조사와 ARS 조사 모두 표본오차는 95% 신뢰수준에서 ±3.1%p였다.";
+  const index = at(text, "3.1%p");
+  assert.equal(surveySpans(text, web, [catiProfile, arsProfile]).at(index), "other");
+  assert.equal(surveySpans(text, arsProfile, [web, catiProfile]).at(index), "own");
+  const both = "CATI 조사에서 찬성은 40%였다. ARS 조사에서 찬성은 50%였다. 두 조사 모두 표본오차는 95% 신뢰수준에서 ±3.1%p였다.";
+  for (const [self, other] of [[catiProfile, arsProfile], [arsProfile, catiProfile]]) {
+    assert.equal(surveySpans(both, self, [other]).at(at(both, "3.1%p")), "own");
+  }
+}
+{
+  const table = (title, agree, disagree) => [agree, disagree].map((value, i) => ({ value, raw: value.toFixed(1), unit: "%",
+    table_title: title, row_label: "전체", column_label: i === 0 ? "찬성" : "반대", table_id: title,
+    page: 1, rect: [10 + i * 20, 5, 20 + i * 20, 10], source: "detected_table" }));
+  const catiWithStats = { ...cati, statistics: { pages: [], table_values: table("특검법 찬반", 40, 60) } };
+  const arsWithStats = { ...ars, statistics: { pages: [], table_values: table("특검법 찬반", 50, 50) } };
+  const run = (text, pdfs, other) => reviewSources({ article: { text }, pdfs, kind: "initial", siblings: [other] });
+  const switchArticle = "전화면접 조사 결과를 먼저 살펴봤다. 찬성은 40%였고, ARS 조사에서는 찬성은 50%였다.";
+  assert.equal(quoted(run(switchArticle, catiWithStats, arsProfile), "40%").status, "충족·일치");
+  assert.equal(quoted(run(switchArticle, arsWithStats, catiProfile), "40%").status, "비해당");
+  assert.equal(quoted(run(switchArticle, arsWithStats, catiProfile), "50%").status, "충족·일치");
+  const gapArticle = "전화면접 조사에서 특검법 찬성은 40%, 반대는 60%였다. ARS 조사에서 경제정책 찬반 격차는 20%p였다.";
+  const gapPdfs = { ...ars, statistics: { pages: [], table_values: [...table("특검법 찬반", 40, 60), ...table("경제정책 찬반", 30, 70)] } };
+  assert.equal(quoted(run(gapArticle, gapPdfs, catiProfile), "20%p").status, "추가 확인 필요");
+  const ownGap = "전화면접 조사에서 특검법 찬성은 40%였다. ARS 조사에서 경제정책 찬성은 30%, 반대는 70%로 격차는 40%p였다.";
+  assert.equal(quoted(run(ownGap, gapPdfs, catiProfile), "40%p").status, "충족·일치");
+  // 조사 이름이 문장 뒤쪽에 나오면 쉼표 앞 숫자가 어느 조사인지 단정하지 않는다(거짓 빨강 방지).
+  const arsOther = { ...ars, statistics: { pages: [], table_values: table("특검법 찬반", 45, 55) } };
+  for (const sentence of ["찬성은 45%, 반대는 55%로 ARS 조사에서 나타났다.", "찬성은 45%였고, 반대는 55%로 ARS 조사에서 나타났다."]) {
+    const article = `전화면접 조사에서 찬성은 40%였다. ${sentence}`;
+    assert.equal(quoted(run(article, catiWithStats, arsProfile), "45%").status, "추가 확인 필요", `${sentence}: 전화면접 쪽 빨강 금지`);
+    assert.equal(quoted(run(article, catiWithStats, arsProfile), "55%").status, "비해당");
+    assert.equal(quoted(run(article, arsOther, catiProfile), "45%").status, "추가 확인 필요");
+    assert.equal(quoted(run(article, arsOther, catiProfile), "55%").status, "충족·일치");
+  }
+  const bareComma = "전화면접 조사에서 찬성은 40%였다. 찬성은 45%, ARS 조사에서는 반대가 55%였다.";
+  assert.equal(quoted(run(bareComma, catiWithStats, arsProfile), "45%").status, "추가 확인 필요");
+  assert.equal(quoted(run(bareComma, arsOther, catiProfile), "45%").status, "추가 확인 필요");
+  // 결과 숫자가 없는 앞 절(날짜 등)은 뒤에 나온 조사의 설명이다.
+  const dated = "지난 20~21일, 전국 1005명을 대상으로 전화면접 조사를 했고 찬성은 40%였다. ARS 조사에서 찬성은 45%였다.";
+  assert.equal(surveySpans(dated, catiProfile, [arsProfile]).at(at(dated, "20~21일")), "own");
+  assert.equal(surveySpans(dated, arsProfile, [catiProfile]).at(at(dated, "20~21일")), "other");
 }
 {
   const findings = judged(ars, [catiProfile]);

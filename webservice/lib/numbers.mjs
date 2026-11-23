@@ -288,9 +288,9 @@ const SAME_MEANING = [
   ] },
   { title: /./, sides: [
     { column: /^찬성(?:한다|함)?$/, words: ["동의한다", "동의", "공감한다", "공감", "필요하다", "필요"] },
-    { column: /^반대(?:한다|함)?$/, words: ["동의하지않", "비동의", "공감하지않", "비공감", "필요없", "불필요", "필요하지않"] },
+    { column: /^반대(?:한다|함)?$/, words: ["동의하지않", "동의하지못", "비동의", "공감하지않", "공감하지못", "비공감", "필요없", "불필요", "필요하지않"] },
   ] },
-  { title: /전망|가능성/, sides: [
+  { title: /(?:승리|당선|총선|대선|지방선거).*(?:전망|가능성)$/, excludedTitle: /패배|낙선|실패|불가능|어려움/, sides: [
     { column: /^높다$/, words: ["승리할", "이길", "이긴다", "낙관"] },
     { column: /^낮다$/, words: ["패배할", "질것", "어렵", "어려울", "비관", "승리불가능", "불가능"] },
   ] },
@@ -298,8 +298,9 @@ const SAME_MEANING = [
 
 function meaningForms(table, columns, taken) {
   const out = [];
-  for (const { title, sides } of SAME_MEANING) {
-    if (!title.test(squeeze(table.title))) continue;
+  const titleText = squeeze(table.title);
+  for (const { title, excludedTitle, sides } of SAME_MEANING) {
+    if (!title.test(titleText) || excludedTitle?.test(titleText)) continue;
     const keys = sides.map(side => columns.filter(c => side.column.test(c)));
     if (keys.some(k => k.length !== 1)) continue;
     sides.forEach((side, i) => {
@@ -321,7 +322,8 @@ function meaningMentions(table, compact) {
     for (const start of findAll(compact, form)) {
       const end = start + form.length;
       if (INTENSIFIER.test(compact.slice(Math.max(0, start - 6), start))) continue;
-      if (/^(?:편|하지않|하지아니|않)/.test(compact.slice(end, end + 4))) continue;
+      const after = compact.slice(end, end + 6);
+      if (after.startsWith("편") || NEGATED_AFTER.test(after)) continue;
       found.push({ start, end, key, form });
     }
   }
@@ -378,6 +380,7 @@ export const NOT_COMPARABLE = "비해당";
 // 표 제목의 짧은 단어 중 여러 주제에 두루 쓰여 표를 가리키는 말로 볼 수 없는 것.
 const GENERIC_TITLE_WORDS = new Set(["찬반", "평가", "전망", "지지", "지지도", "정당", "차기", "후보", "대선", "총선", "조사", "여부", "의견", "인식", "이유", "방향", "결과", "투표", "선거", "적합도", "전대표", "대표", "의원", "현안", "정책", "필요성", "가능성", "선호도", "호감도"]);
 const INTENSIFIER = /(?:매우|대체로|다소|약간|전혀|별로|조금|아주|정말|어느정도|그다지|비교적)['"‘’“”]?$/;
+const NEGATED_AFTER = /^(?:하지않|하지아니|하지못|지않|지못|않|안함|안한|안해|안하|수없|수는없)/;
 const QUOTE_CHARS = "'\"‘’“”";
 // 응답 이름이 따옴표 속 더 긴 말의 일부인지("'유시민 등 강경파'", "'유시민 방향 동의'"). 따옴표 속 나머지 말이
 // 어미(다·한다·함 등)만이면 같은 응답의 다른 표기('매우 잘하고 있다')로 본다.
@@ -454,7 +457,7 @@ function tableMentions(table, compact, labelForms, globalForms) {
       if (form === "민주" && key === "더불어민주당" && !/^(?:지지율(?:은|이)?)?\d+(?:\.\d+)?%/.test(compact.slice(end, end + 18))) continue;
       if (SUPPORTER_SUFFIXES.some(s => compact.startsWith(s, end))) continue; // "민주당 지지층"은 행
       // "신뢰하지 않는다"·"지지 안 해"는 '신뢰'·'지지' 칸이 아니라 그 반대(2026-11-21, 천지일보 3449950)
-      if (/^(?:하지않|하지아니|안함|안해|안한|안하|않)/.test(compact.slice(end, end + 6))) continue;
+      if (NEGATED_AFTER.test(compact.slice(end, end + 6))) continue;
       if (form.length === 2 && /^(?:로|편|쪽|측|의견을|입장)/.test(compact.slice(end, end + 3)) && !/^로\d/.test(compact.slice(end, end + 2))) continue; // "반대로", "찬성 측"
       // (표에 '매우 찬성' 칸이 있으면 더 긴 그 표현이 먼저 잡히므로 여기 오지 않는다)
       if (INTENSIFIER.test(compact.slice(Math.max(0, start - 6), start))) continue;
@@ -899,6 +902,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // "국민 10명 중 6명"은 비율을 풀어 쓴 표현이라 결과표 칸과 대조할 수치가 아니다(표시하지 않음).
     if (number.unit === "명" && (/^\s*(?:중|가운데)/.test(articleText.slice(number.index + number.raw.length, number.index + number.raw.length + 4))
       || /\d\s*명\s*(?:중|가운데)\s*$/.test(articleText.slice(Math.max(0, number.index - 12), number.index)))) return;
+    const surveyScope = surveys?.at(number.index) || "own";
+    if (surveyScope === "other") return push({}); // 조사 범위에 따라 비해당으로 표시되며 대조 근거로도 쓰지 않는다.
     const field = methodologyField(articleText, sentence, number, numbers, Boolean(surveys?.active));
     if (field) {
       const label = REGISTRATION_FIELDS[field].label;
@@ -952,7 +957,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       if (fromTo && Math.abs(Math.abs(Number(fromTo[1]) - Number(fromTo[2])) - number.value) <= 0.1 + 1e-9) {
         return push({ status: NOT_COMPARABLE, detail: `지난 조사 값(${fromTo[1]}%)과 이번 값(${fromTo[2]}%)의 차이입니다. 이번 결과표에 없는 값이라 대조 대상이 아닙니다.`, changeKind: "change" });
       }
-      const before = resolved.filter(r => r.index < number.index);
+      const context = contexts[sentenceIndex];
+      const before = resolved.filter(r => r.index < number.index && (!surveys?.active || !context?.explicit || r.cell.tableId === context.table.id));
       let pair = before.filter(r => r.sentence === sentenceIndex).slice(-2);
       if (pair.length < 2) {
         const current = before.filter(r => r.sentence === sentenceIndex);
@@ -980,7 +986,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         if (found.every(Boolean) && found[0].cell.row === found[1].cell.row) pair = found;
       }
       if (pair.length < 2) return push(changeCue ? { status: NOT_COMPARABLE, detail: changeNote, changeKind: "change" } : { detail: "격차·증감폭(%p)으로 보이나 어떤 두 수치의 차이인지 확정하지 못했습니다." });
-    if (pair[0].cell.tableId !== pair[1].cell.tableId || pair[0].cell.row !== pair[1].cell.row || pair[0].cell.column === pair[1].cell.column) {
+      if (pair[0].cell.tableId !== pair[1].cell.tableId || pair[0].cell.row !== pair[1].cell.row || pair[0].cell.column === pair[1].cell.column) {
         return push({ detail: "같은 표·집단의 두 응답을 확인할 수 없어 격차를 직접 대조해야 합니다." });
       }
       const gap = Math.abs(pair[0].cell.value - pair[1].cell.value);
@@ -1252,7 +1258,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     }
     const viaMeaning = pick.columnVia === "meaning";
     if (diff <= tol && (!viaMeaning || diff < 1e-9)) {
-      if (!pick.tie) resolved.push({ index: number.index, end: anchor.end, sentence: sentenceIndex, paragraph: sentence.paragraph, cell });
+      if (!pick.tie && surveyScope === "own") resolved.push({ index: number.index, end: anchor.end, sentence: sentenceIndex, paragraph: sentence.paragraph, cell });
       const meaningNote = viaMeaning ? ` 기사의 '${pick.saidAs}' 표현을 같은 뜻의 '${cell.column_label || cell.column}' 칸으로 보았습니다.` : "";
       return push({ pdf, status: "충족·일치", expected: cell.raw, difference: diff, detail: `${head} — 일치.${meaningNote}${rowNote}` });
     }

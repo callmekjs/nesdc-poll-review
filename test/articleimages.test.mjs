@@ -42,6 +42,11 @@ const run = (answer, image = { index: 0, caption: "에브리리서치 국정운�
   assert.ok(findings.every(f => f.status !== "수치 불일치"), "그림 숫자는 빨강 금지");
   assert.deepEqual([stats.confirmed, stats.mismatched, stats.unusable], [1, 1, 1]);
 }
+{
+  const { findings } = run({ poll: "own", source_text: "에브리리서치", values: [value("35.04%", "전체", "긍정")] });
+  assert.equal(findings[0].status, "추가 확인 필요");
+  assert.equal(findings[0].difference, 0.04);
+}
 
 // 3) 두 숫자가 같은 칸을 가리키면 초록 금지
 {

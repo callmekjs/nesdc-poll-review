@@ -19,7 +19,7 @@ import { IMAGE_LIMITS, collectArticleImages, enlargeForAi, imageType, loadImages
 import { verifiedNumericLocation } from "./lib/numeric_examples.mjs";
 import { createLogin, passwordProblem } from "./lib/auth.mjs";
 import { surveyProfile, surveySpans } from "./lib/surveys.mjs";
-import { SURVEY_LIMITS, fileNumber, surveyProblems } from "./public/surveygroups.mjs";
+import { SURVEY_LIMITS, surveyProblems } from "./public/surveygroups.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const dataDir = process.env.NESDC_DATA_DIR || join(root, "data");
@@ -238,9 +238,9 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, profile, sibling
   const article = { ...baseArticle, ...(baseArticle.images ? { images: structuredClone(baseArticle.images) } : {}) };
   const spans = surveySpans(article.text, profile, siblings);
   const aiArticle = { ...article, text: spans.ownText };
-  const surveyInfo = spans.active && spans.single !== "own" ? {
+  const surveyInfo = spans.active ? {
     own: { method: profile.modes.join("·"), sample: profile.sample },
-    others: siblings.map(other => ({ method: other.modes.join("·"), sample: other.sample })),
+    others: spans.others.map(other => ({ method: other.modes.join("·"), sample: other.sample })),
   } : null;
   const findings = await timed("compare", () => reviewSources({ article, pdfs, kind, siblings, wirelessPercentage }));
   const ai = await timed("ai", async () => {
@@ -263,7 +263,7 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, profile, sibling
       suggestion.suggestions.push(...numeric);
       suggestion.state = "used";
     }
-    applyAiSuggestions(findings, suggestion, article, pdfs);
+    applyAiSuggestions(findings, suggestion, aiArticle, pdfs);
     return suggestion;
   });
   return { article, findings, ai };
@@ -309,12 +309,8 @@ app.post("/api/reviews", async (req, res) => {
     const surveyPdfs = surveyFiles.map(() => ({}));
     pdfJobs.forEach((job, n) => { surveyPdfs[job.k][job.role] = { ...extracted[n], name: job.file.name, sha256: job.file.sha256 }; });
     const profiles = surveyPdfs.map(pdfs => surveyProfile(pdfs));
-    // 파일 이름의 번호와 등록현황 안의 등록번호가 다르면 다른 조사의 자료일 수 있어 검토하지 않는다.
-    profiles.forEach((profile, k) => {
-      const name = surveyFiles[k].registration.name, named = fileNumber(name);
-      if (named && profile.number && named !== profile.number) throw new Error(`${name} 안의 등록번호(${profile.number})가 파일 이름과 다릅니다.`);
-      if (profile.number && profiles.findIndex(other => other.number === profile.number) !== k) throw new Error(`등록번호 ${profile.number}의 등록현황(_1)이 2개입니다.`);
-    });
+    const registeredProblems = surveyProblems(surveyFiles, profiles.map(profile => profile.number));
+    if (registeredProblems.length) throw new Error(registeredProblems.join(" "));
     // 그림 파일은 검토 폴더에 따로 저장하고, 검토 기록에는 위치·설명만 남긴다.
     const imageFiles = article.imageFiles || [];
     delete article.imageFiles;
