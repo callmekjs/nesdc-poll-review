@@ -190,6 +190,8 @@ export async function readImagesWithAi(article, images, pdfs) {
   const model = PREFERRED_MODEL;
   const apiKey = process.env.OPENAI_API_KEY;
   if (!images?.length) return { state: "skipped", model, answers: [] };
+  // 대조할 결과표가 없으면 그림을 AI에게 보내지 않는다(비용·시간 절약).
+  if (!pdfs?.statistics) return { state: "no_statistics", model, answers: [] };
   if (process.env.NESDC_AI_IMAGE_READ === "0") return { state: "off", model, answers: [] };
   if (!apiKey) return { state: "unavailable", model, answers: [], reason: "OPENAI_API_KEY 환경 변수가 설정되지 않았습니다." };
   const promptTables = tablesForPrompt(buildAiTables(pdfs));

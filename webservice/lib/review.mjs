@@ -247,7 +247,11 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage }) {
     if (status !== "비해당" || NUMBER_FIELDS[item.id]) {
       const check = { region: checkRegion, target: checkTarget, method: checkMethod, sampling_method: checkSampling }[item.id];
       if (check) field = check(text, reg, agencyCore);
-      if (item.id === "questions") field = checkQuestions(text, pdfs.questionnaire, published);
+      if (item.id === "questions") {
+        field = checkQuestions(text, pdfs.questionnaire, published);
+        // 어느 문항의 결과를 보도했는지는 결과표와 연결해야 알 수 있다. _3이 없으면 초록으로 단정하지 않는다.
+        if (field && !pdfs.statistics) field = { ...field, detail: "결과통계표(_3)가 없어 기사가 어느 문항의 결과를 보도했는지 자동으로 확정하지 못했습니다. 질문지와 직접 대조하세요." };
+      }
       if (NUMBER_FIELDS[item.id]) {
         const n = fromNumbers(item.id, numbers);
         if (n) { field = n; fieldPdf = n.pdf; }

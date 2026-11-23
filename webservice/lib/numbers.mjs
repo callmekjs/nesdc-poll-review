@@ -1244,8 +1244,9 @@ export function compareNumbers(articleText, pdfs, locate = () => null) {
   // 여러 조사를 함께 다룬 기사: 이번 조사 문장(own)이 아닌 곳의 수치는 빨간색으로 단정하지 않고,
   // 다른 조사 문장(other)의 우연한 일치도 초록으로 두지 않는다(lib/pollscope.mjs).
   const scope = pollScope(articleText, sentences, ownPollNames(pdfs));
-  if (!scope.multi) return results;
-  return results.map(f => {
+  const finish = list => statistics ? list : list.map(withoutStatistics);
+  if (!scope.multi) return finish(results);
+  return finish(results.map(f => {
     if (!f.article) return f;
     const where = scope.at(f.article.start);
     if (where === "own") return { ...f, scope: where };
@@ -1255,7 +1256,16 @@ export function compareNumbers(articleText, pdfs, locate = () => null) {
         detail: `${f.detail} — 여러 조사(${scope.others.slice(0, 4).join("·")} 등)를 함께 다룬 기사이고 ${label}이라 단정하지 않습니다.` };
     }
     return { ...f, scope: where };
-  });
+  }));
+}
+
+// 결과통계표(_3)를 받지 못한 검토(2026-11-23): 등록현황으로 대조한 수치는 그대로 두고,
+// 결과표가 있어야 알 수 있는 수치는 맞다·틀리다를 말하지 않고 이유를 적어 회색으로 둔다.
+const KEEP_WITHOUT_STATISTICS = new Set(["approximate_expression", "registration_value_unavailable"]);
+function withoutStatistics(finding) {
+  if (finding.status !== "추가 확인 필요" || finding.registrationField || KEEP_WITHOUT_STATISTICS.has(finding.comparisonReason)) return finding;
+  return { ...finding, pdf: null, comparisonReason: "statistics_unavailable",
+    detail: "결과통계표(_3)가 없어 이 수치는 자동으로 대조하지 못했습니다. 결과표를 확보하면 다시 검토하거나 직접 확인하세요." };
 }
 
 // ---------------------------------------------------------------- 조사일자

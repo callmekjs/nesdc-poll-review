@@ -227,7 +227,8 @@ app.post("/api/reviews", async (req, res) => {
     const uploads = {};
     const roles = articleUrl ? ["registration", "questionnaire", "statistics"] : ["registration", "questionnaire", "statistics", "articlePdf", "articleHtml"];
     for (const role of roles) uploads[role] = uploaded(files[role], role);
-    if (!uploads.registration || !uploads.questionnaire || !uploads.statistics) throw new Error("등록현황·질문지·결과통계표 PDF 3개를 올려주세요.");
+    // 결과통계표(_3)는 민감 자료라 받지 못할 수 있어 선택 입력이다(2026-11-23).
+    if (!uploads.registration || !uploads.questionnaire) throw new Error("등록현황·질문지 PDF 2개를 올려주세요. 결과통계표는 없어도 됩니다.");
     if (!articleUrl && !uploads.articlePdf && !uploads.articleHtml) throw new Error("기사 URL을 입력하거나 기사 PDF 또는 HTML을 올려주세요.");
     for (const role of ["registration", "questionnaire", "statistics", "articlePdf"]) {
       if (uploads[role] && !uploads[role].raw.subarray(0, 5).equals(Buffer.from("%PDF-"))) throw new Error(`${role}: PDF 파일이 아닙니다.`);
@@ -244,12 +245,12 @@ app.post("/api/reviews", async (req, res) => {
       }
       return { text: await readSavedHtml(uploads.articleHtml.raw.toString("utf8")), title: uploads.articleHtml.name, source: "html" };
     };
-    const roles3 = ["registration", "questionnaire", "statistics"];
+    const pdfRoles = ["registration", "questionnaire", "statistics"].filter(role => uploads[role]);
     const [article, extracted] = await Promise.all([
       timed("article", readArticle),
-      timed("pdf", () => Promise.all(roles3.map(role => pdfExtract(uploads[role])))),
+      timed("pdf", () => Promise.all(pdfRoles.map(role => pdfExtract(uploads[role])))),
     ]);
-    const pdfs = Object.fromEntries(roles3.map((role, k) => [role, { ...extracted[k], name: uploads[role].name, sha256: uploads[role].sha256 }]));
+    const pdfs = Object.fromEntries(pdfRoles.map((role, k) => [role, { ...extracted[k], name: uploads[role].name, sha256: uploads[role].sha256 }]));
     // 그림 파일은 검토 폴더에 따로 저장하고, 검토 기록에는 위치·설명만 남긴다.
     const imageFiles = article.imageFiles || [];
     delete article.imageFiles;

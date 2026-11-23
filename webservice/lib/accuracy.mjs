@@ -27,7 +27,8 @@ export function classify(original, corrected) {
 export function computeAccuracy(reviews, feedback) {
   const cases = reviews.map(review => {
     // 그림 수치는 표 하나에 수백 개가 될 수 있어 넣으면 정확도가 부풀려진다. 본문 판정만 센다(2026-11-23).
-    const findings = (review.result.findings || []).filter(finding => !finding.image);
+    // 결과통계표가 없어 대조하지 못한 수치도 '맞은 판정'으로 세지 않는다.
+    const findings = (review.result.findings || []).filter(finding => !finding.image && finding.comparisonReason !== "statistics_unavailable");
     const latest = new Map();
     for (const row of feedback.filter(f => f.review_id === review.id).sort((a, b) => a.created_at.localeCompare(b.created_at))) latest.set(row.finding_id, row);
     const errors = [];
