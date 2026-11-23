@@ -133,8 +133,8 @@ function placeBox(el,[x0,y0,x1,y1]){const pad=4;el.style.left=(x0*pdfScale-pad)+
 function drawPdfMarks(){const layer=$('pdfMarks');layer.innerHTML='';if(!current)return;const role=$('pdfRole').value;for(const f of current.findings){const k=markClass(f.status);if(k==='review'||k==='na'||!f.pdf?.rect||f.pdf.role!==role||f.pdf.page!==pdfPage||f===selected)continue;const d=document.createElement('div');d.className='pdfbox mini '+k;placeBox(d,f.pdf.rect);d.title=f.detail;if(k==='issue'){const t=document.createElement('span');t.className='pdftag';t.textContent='기사 '+(f.article?.quote||'');d.appendChild(t);}layer.appendChild(d);}}
 function markClass(s){return s==='충족·일치'?'good':s==='수치 불일치'||s==='내용 불일치'?'issue':s==='비해당'?'na':'review';}
 function articleImageHtml(image){const items=current.findings.filter(f=>f.image?.index===image.index);const chip=f=>`<mark id="mark-${esc(f.id)}" class="mark ${markClass(f.status)}${f.aiConfirmed?' ai':''}" title="${esc(f.detail)}">${esc((f.image.label?f.image.label+' ':'')+f.image.raw)}</mark>`;const good=items.filter(f=>f.status==='충족·일치'),check=items.filter(f=>f.status!=='충족·일치');const nums=(check.length?`<div class="imgnums"><b>직접 확인 ${check.length}개</b>${check.map(chip).join('')}</div>`:'')+(good.length?`<details class="imgok"><summary>표와 일치 ${good.length}개 보기</summary><div class="imgnums">${good.map(chip).join('')}</div></details>`:'');return `<figure class="artimg"><img src="/api/reviews/${esc(current.id)}/images/${Number(image.index)}" alt="${esc(image.alt||image.caption||('기사 그림 '+(image.index+1)))}" loading="lazy"><figcaption><b>그림 ${Number(image.index)+1}</b>${image.caption?' · '+esc(image.caption):''}</figcaption>${nums}${image.note?`<div class="imgnote">${esc(image.note)}</div>`:''}</figure>`;}
-function renderArticle(){const text=current.article.text||'';const all=current.findings.filter(f=>f.article&&f.article.end>f.article.start&&f.article.end<=text.length).map(f=>({start:f.article.start,end:f.article.end,id:f.id,kind:markClass(f.status)+(f.aiConfirmed?' ai':''),number:f.id.startsWith('number-')}));const taken=[];for(const r of [...all.filter(r=>r.number),...all.filter(r=>!r.number)])if(!taken.some(t=>r.start<t.end&&t.start<r.end))taken.push(r);const ranges=taken.sort((a,b)=>a.start-b.start);const images=[...(current.article.images||[])].sort((a,b)=>a.offset-b.offset);let nextImage=0;const plain=(from,to)=>{let html='',at=from;while(nextImage<images.length&&images[nextImage].offset<=to){const spot=Math.max(at,images[nextImage].offset);html+=esc(text.slice(at,spot))+articleImageHtml(images[nextImage++]);at=spot;}return html+esc(text.slice(at,to));};let output='',pos=0;for(const r of ranges){if(r.start<pos||r.end>text.length)continue;output+=plain(pos,r.start);output+=`<mark id="mark-${esc(r.id)}" class="mark ${r.kind}">${esc(text.slice(r.start,r.end))}</mark>`;pos=r.end;}output+=plain(pos,text.length);$('articleText').innerHTML=output;$('articleText').querySelectorAll('mark').forEach(m=>{m.style.cursor='pointer';m.onclick=()=>selectFinding(m.id.slice(5));});$('articleText').style.fontSize=(14*articleScale)+'px';}
-function renderFindings(){const body=$('findings');body.innerHTML=current.findings.map(f=>`<tr data-id="${esc(f.id)}"><td>${esc(f.item)}</td><td${f.aiConfirmed?' style="white-space:nowrap"':''}><span class="badge ${statusClass(f.status)}">${esc(f.status)}</span>${f.aiConfirmed?'<span class="aichip" title="AI가 결과표 칸을 고르고, 프로그램이 그 칸의 값이 기사 숫자와 같음을 확인했습니다.">AI 확인</span>':''}</td><td>${esc(f.article?.quote||(f.image?`그림 ${f.image.index+1}: ${f.image.label?f.image.label+' ':''}${f.image.raw}`:'—'))}</td><td>${esc(f.pdf?`${{registration:'등록현황',questionnaire:'질문지',statistics:'결과통계표'}[f.pdf.role]} ${f.pdf.page}쪽 ${f.pdf.quote}`:'—')}</td></tr>`).join('');body.querySelectorAll('tr').forEach(row=>row.onclick=()=>selectFinding(row.dataset.id));}
+function renderArticle(){const text=current.article.text||'';const all=current.findings.filter(f=>f.article&&f.article.end>f.article.start&&f.article.end<=text.length).map(f=>({start:f.article.start,end:f.article.end,id:f.id,kind:markClass(f.status)+(f.aiConfirmed?' ai':''),number:f.id.startsWith('number-')}));const taken=[];for(const r of [...all.filter(r=>r.number),...all.filter(r=>!r.number)])if(!taken.some(t=>r.start<t.end&&t.start<r.end))taken.push(r);const ranges=taken.sort((a,b)=>a.start-b.start);const images=[...(current.article.images||[])].sort((a,b)=>a.offset-b.offset);let nextImage=0;const plain=(from,to)=>{let html='',at=from;while(nextImage<images.length&&images[nextImage].offset<=to){const spot=Math.max(at,images[nextImage].offset);html+=esc(text.slice(at,spot))+articleImageHtml(images[nextImage++]);at=spot;}return html+esc(text.slice(at,to));};let output='',pos=0;for(const r of ranges){if(r.start<pos||r.end>text.length)continue;output+=plain(pos,r.start);output+=`<mark id="mark-${esc(r.id)}" class="mark ${r.kind}">${esc(text.slice(r.start,r.end))}</mark>`;pos=r.end;}output+=plain(pos,text.length);$('articleText').innerHTML=output;$('articleText').querySelectorAll('mark').forEach(m=>{m.style.cursor='pointer';m.onclick=()=>selectFinding(m.id.slice(5),true);});$('articleText').style.fontSize=(14*articleScale)+'px';}
+function renderFindings(){const body=$('findings');body.innerHTML=current.findings.map(f=>`<tr data-id="${esc(f.id)}"><td>${esc(f.item)}</td><td${f.aiConfirmed?' style="white-space:nowrap"':''}><span class="badge ${statusClass(f.status)}">${esc(f.status)}</span>${f.aiConfirmed?'<span class="aichip" title="AI가 결과표 칸을 고르고, 프로그램이 그 칸의 값이 기사 숫자와 같음을 확인했습니다.">AI 확인</span>':''}</td><td>${esc(f.article?.quote||(f.image?`그림 ${f.image.index+1}: ${f.image.label?f.image.label+' ':''}${f.image.raw}`:'—'))}</td><td>${esc(f.pdf?`${{registration:'등록현황',questionnaire:'질문지',statistics:'결과통계표'}[f.pdf.role]} ${f.pdf.page}쪽 ${f.pdf.quote}`:'—')}</td></tr>`).join('');body.querySelectorAll('tr').forEach(row=>row.onclick=()=>selectFinding(row.dataset.id,true));}
 // 한 기사에 조사가 여럿이면 조사별 탭을 보여 준다. 탭마다 별도 검토 기록이다(2026-11-23).
 let surveyTabSerial=0;
 const surveyLabel=m=>`${m.registration_number||'번호 미확인'} · ${m.method||'방법 미확인'}${m.sample?' '+Number(m.sample).toLocaleString()+'명':''}`;
@@ -197,7 +197,40 @@ $('pdfCanvas').onclick=async event=>{
   pdfAnchor={role:'statistics',...correctedCell};
   await renderPdf();
 };
-async function selectFinding(id){
+// 네모를 눌렀을 때 PDF에서 보여 줄 곳(2026-11-23). 판정은 바꾸지 않고 볼 위치만 찾는다.
+// 회색은 기사 숫자와 같은 값이 있는 칸을 먼저 보여 주고, 여러 곳이면 네모를 다시 누를 때마다 다음 위치로 간다.
+let pdfTurn=null;
+const plainText=s=>String(s||'').replace(/\s+/g,'');
+function sameValuePlaces(f){
+  if(!f.id.startsWith('number-')||f.registrationField||f.changeKind||f.comparisonReason==='approximate_expression')return [];
+  const m=/^([\d,]+(?:\.\d+)?)\s*(%|명)$/.exec(f.article?.quote||'');
+  if(!m)return [];
+  const value=Number(m[1].replace(/,/g,'')),unit=m[2];
+  const cells=(current.pdfs.statistics?.table_values||[]).filter(c=>c.unit===unit&&c.value===value&&c.rect&&c.source==='detected_table');
+  const titled=cells.filter(c=>c.table_title),pool=titled.length?titled:cells;
+  const near=plainText((current.article.text||'').slice(Math.max(0,f.article.start-60),f.article.start));
+  const score=c=>(near.includes(plainText(c.column_label))?4:0)+(near.includes(plainText(c.row_label))?2:0)+(/^(?:전체|합계|총계|계)$/.test(plainText(c.row_label))?1:0);
+  const seen=new Set();
+  return pool.filter(c=>{const k=c.page+'/'+c.rect.join(',');if(seen.has(k))return false;seen.add(k);return true;})
+    .sort((a,b)=>score(b)-score(a)||a.page-b.page||a.rect[1]-b.rect[1]||a.rect[0]-b.rect[0])
+    .map(c=>({role:'statistics',page:c.page,rect:c.rect,quote:c.raw,table:c.table_title,row:c.row_label,column:c.column_label}));
+}
+function pdfPlaces(f){
+  if(f.status!=='추가 확인 필요')return f.pdf?[f.pdf]:[];
+  const same=sameValuePlaces(f);
+  if(f.pdf&&same.some(p=>p.page===f.pdf.page&&String(p.rect)===String(f.pdf.rect)))return [f.pdf];
+  if(same.length)return f.pdf?[...same,f.pdf]:same;
+  return f.pdf?[f.pdf]:f.comparisonCandidates||[];
+}
+function placeNote(f,places,turn){
+  if(f.status!=='추가 확인 필요'||!f.id.startsWith('number-'))return '';
+  if(!places.length)return f.comparisonReason==='statistics_unavailable'?'':' · PDF에서 같은 값을 찾지 못해 이동할 위치가 없습니다. 직접 확인하세요.';
+  if(places.length===1&&places[0]===f.pdf)return '';
+  const p=places[turn],where=[`${p.page}쪽`,p.table,p.row,p.column].filter(Boolean).join(' / ');
+  const kind=p===f.pdf?'프로그램이 비교한 칸':'같은 값이 있는 칸';
+  return ` · ${kind}: ${where}. 어느 문항의 값인지는 확정되지 않았으니 직접 확인하세요.`+(places.length>1?` (위치 ${turn+1}/${places.length}, 네모를 다시 누르면 다음 위치)`:'');
+}
+async function selectFinding(id,clicked=false){
   const finding=current?.findings.find(f=>f.id===id);
   if(!finding)return;
   if(selected!==finding){
@@ -212,11 +245,15 @@ async function selectFinding(id){
   showCopy();
   const mark=$('mark-'+id);
   if(mark){mark.closest('details')?.setAttribute('open','');mark.classList.add('active');const sc=$('articleScroll');sc.scrollTop+=mark.getBoundingClientRect().top-sc.getBoundingClientRect().top-sc.clientHeight/2;}
-  pdfAnchor=correctedCell?{role:'statistics',...correctedCell}:finding.pdf;
-  if(pdfAnchor){$('pdfRole').value=pdfAnchor.role;pdfPage=pdfAnchor.page;await openPdf();}else await renderPdf();
+  const places=pdfPlaces(finding),turnKey=current.id+'/'+id;
+  const turn=clicked&&places.length>1&&pdfTurn?.key===turnKey?(pdfTurn.turn+1)%places.length:0;
+  pdfTurn=clicked?{key:turnKey,turn}:null;
+  pdfAnchor=correctedCell?{role:'statistics',...correctedCell}:places[turn]||null;
+  // 새 위치를 그리는 동안 이전 네모와 안내가 남아 실패처럼 보이지 않게 한다.
+  if(pdfAnchor){$('pdfBox').hidden=true;$('pdfMessage').textContent='해당 위치로 이동하는 중입니다.';$('pdfRole').value=pdfAnchor.role;pdfPage=pdfAnchor.page;await openPdf();}else await renderPdf();
   if(selected!==finding)return;
   const ai=current.ai.suggestions.find(s=>s.id===id);
-  $('findingDetail').textContent=finding.detail+(ai?` · AI 근거 후보: 기사 "${ai.article_quote||'없음'}", PDF "${ai.pdf_quote?.quote||'없음'}". ${ai.note}`:'');
+  $('findingDetail').textContent=finding.detail+(ai?` · AI 근거 후보: 기사 "${ai.article_quote||'없음'}", PDF "${ai.pdf_quote?.quote||'없음'}". ${ai.note}`:'')+(correctedCell?'':placeNote(finding,places,turn));
 }
 async function loadHistory(){const response=await fetch('/api/reviews');const rows=await response.json();$('historyList').innerHTML=rows.length?rows.map(r=>`<button class="history-item" data-id="${esc(r.id)}">${esc(new Date(r.created_at).toLocaleString())} · ${esc(r.registration_number||'등록번호 미확인')} · ${esc(r.article_url||'업로드 기사')}</button>`).join(''):'저장된 검토가 없습니다.';$('historyList').querySelectorAll('button').forEach(b=>b.onclick=async()=>{const r=await fetch('/api/reviews/'+b.dataset.id);await showReview(await r.json());});}
 async function saveFeedback(){
