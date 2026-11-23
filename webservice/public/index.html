@@ -28,7 +28,7 @@ body:not(.admin) .admin-only{display:none!important}
 <h1>선거여론조사 보도 검토</h1>
 <p class="muted" style="margin:0 0 12px">등록자료 PDF와 기사 원문을 대조합니다. 자동 결과는 담당자의 확인을 돕는 후보입니다.</p>
 <section class="panel" id="inputPanel">
-  <div id="reopenBar"><b>등록자료·기사 입력</b><button id="reopenInputs">새 검토 / 입력 다시 열기</button><span id="surveyNow"></span></div>
+  <div id="reopenBar"><b>등록자료·기사 입력</b><button id="reopenInputs">입력 다시 열기</button><button type="button" class="startover" title="기사 주소·파일·결과 화면을 모두 비웁니다. 저장된 검토 기록은 지워지지 않습니다.">새로 시작</button><span id="surveyNow"></span></div>
   <div class="inputs">
     <div class="field"><label for="url">기사 URL</label><input id="url" type="url" placeholder="https://…" aria-describedby="urlHelp"><small id="urlHelp">직접 찾은 기사 주소를 붙여넣으세요.</small></div>
     <div class="field"><label for="kind">검토 모드</label><select id="kind"><option value="initial">최초 공표·보도 · 12개</option><option value="citation">인용 공표·보도 · 5개</option></select></div>
@@ -39,7 +39,7 @@ body:not(.admin) .admin-only{display:none!important}
     <div class="field admin-only"><label for="articleHtml">기사 HTML 대체 입력</label><input id="articleHtml" type="file" accept=".html,.htm,text/html"></div>
     <div id="surveyGroups" role="status" hidden></div>
   </div>
-  <div class="actions" id="runBar"><button id="run" class="primary">검토 시작</button><span id="status" role="status"></span></div>
+  <div class="actions" id="runBar"><button id="run" class="primary">검토 시작</button><button type="button" class="startover" title="기사 주소·파일·결과 화면을 모두 비웁니다. 저장된 검토 기록은 지워지지 않습니다.">새로 시작</button><span id="status" role="status"></span></div>
 </section>
 <section class="panel admin-only" id="resultPanel" hidden>
   <div id="aiState" class="ai-note"></div>
@@ -198,7 +198,7 @@ $('pdfCanvas').onclick=async event=>{
   await renderPdf();
 };
 async function selectFinding(id){
-  const finding=current.findings.find(f=>f.id===id);
+  const finding=current?.findings.find(f=>f.id===id);
   if(!finding)return;
   if(selected!==finding){
     selected=finding;
@@ -255,8 +255,29 @@ function removeSurveyFile(role,id){
   clearInputStatus();
   renderSurveyInputs();
 }
+// 새로 시작: 로그아웃 없이 다음 기사를 검토하도록 입력과 결과 화면을 처음 상태로 비운다. 저장된 검토 기록은 그대로 둔다(2026-11-23).
+function startOver(){
+  if($('run').disabled)return;
+  surveyTabSerial++;renderSerial++;
+  if(pdfRenderTask)pdfRenderTask.cancel();
+  current=null;selected=null;pdfDoc=null;pdfDocKey=null;pdfAnchor=null;pdfPage=1;
+  for(const role of FILE_ROLES){chosenFiles[role]=[];$(role).value='';}
+  for(const id of Object.keys(fileAssignments))delete fileAssignments[id];
+  $('articlePdf').value='';$('articleHtml').value='';$('url').value='';$('kind').value='initial';
+  $('status').className='';$('status').textContent='';
+  $('resultPanel').hidden=true;$('comparePanel').hidden=true;$('inputPanel').classList.remove('collapsed');
+  $('surveyTabs').hidden=true;$('surveyTabs').innerHTML='';$('pdfSurvey').hidden=true;$('pdfSurvey').innerHTML='';
+  for(const id of ['summary','articleText','findings','pdfMarks','aiState','articleMeta'])$(id).innerHTML='';
+  $('findingDetail').textContent='';$('pdfMessage').textContent='';$('pageLabel').textContent='1 / 1';$('pdfBox').hidden=true;
+  $('pdfCanvas').width=0;$('pdfCanvas').height=0;$('originalFrame').src='about:blank';showCopy();
+  resetFeedbackCell();
+  $('correctedQuote').value='';$('errorType').value='';$('feedbackNote').value='';$('verified').checked=false;$('feedbackStatus').textContent='';
+  renderSurveyInputs();
+  window.scrollTo(0,0);$('url').focus();
+}
 function renderSurveyInputs(){
   const running=$('run').disabled;
+  document.querySelectorAll('.startover').forEach(b=>b.disabled=running);
   for(const role of FILE_ROLES){
     const box=$('list-'+role);
     box.innerHTML=chosenFiles[role].length?chosenFiles[role].map(x=>`<span class="filechip">${esc(x.name)}<button type="button" data-id="${esc(x.id)}" aria-label="${esc(x.name)} 빼기" title="이 파일 빼기"${running?' disabled':''}>✕</button></span>`).join(''):'<span class="empty">선택된 파일 없음</span>';
@@ -275,6 +296,7 @@ function renderSurveyInputs(){
 }
 for(const role of FILE_ROLES)$(role).addEventListener('change',()=>addSurveyFiles(role));
 document.querySelectorAll('.addfile').forEach(b=>b.onclick=()=>$(b.dataset.role).click());
+document.querySelectorAll('.startover').forEach(b=>b.onclick=startOver);
 renderSurveyInputs();
 $('pdfFitBtn').onclick=()=>{pdfFit=true;renderPdf()};
 let resizeTimer=null;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(pdfFit&&pdfDoc)renderPdf()},200)});
