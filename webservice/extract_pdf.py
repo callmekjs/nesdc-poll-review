@@ -94,6 +94,164 @@ def extract_percentage_grid(table, grid, words, title, page_number, table_index)
     return values
 
 
+def squeezed(cell):
+    return re.sub(r"\s+", "", str(cell or ""))
+
+
+def title_cell(grid):
+    """제목이 글이 아니라 작은 표 칸에 인쇄된 양식("1. 정당지지도", 17370)."""
+    if len(grid) > 4 or len(grid[0]) > 4:
+        return None
+    filled = [str(c).strip() for row in grid for c in row if str(c or "").strip()]
+    if len(filled) != 1:
+        return None
+    match = re.fullmatch(r"\d{1,2}\.\s*(.+)", " ".join(filled[0].split()))
+    return match.group(1) if match else None
+
+
+def is_bar_chart(grid):
+    """막대그래프가 표로 잡힌 경우: 마지막 줄만 이름이고 나머지는 숫자나 빈칸이다."""
+    names = [c for c in grid[-1] if squeezed(c)]
+    if len(names) < 2 or any(clean_number(str(c)) for c in names):
+        return False
+    return all(not squeezed(c) or clean_number(str(c).strip()) for row in grid[:-1] for c in row)
+
+
+def stacked_columns(grid):
+    """질문·조사완료·응답 이름·사례수가 여러 줄로 쌓인 머리글을 읽는다(17370)."""
+    width = len(grid[0])
+    if len(grid) < 4 or width < 5:
+        return None
+    for at in range(1, min(len(grid) - 1, 9)):
+        if squeezed(grid[at][2]) != "사례수" or squeezed(grid[at][-1]) != "사례수":
+            continue
+        # 긴 응답 이름은 "지역경제·/민생회복"처럼 '조사완료' 줄부터 '사례수' 줄까지 나뉘어 인쇄된다.
+        top = next((r for r in range(at - 1, -1, -1) if squeezed(grid[r][2]) == "조사완료"), at - 1)
+        names = {}
+        for index in range(3, width - 1):
+            name = "".join(squeezed(grid[r][index]) for r in range(top, at + 1))
+            if name:
+                names[index] = name
+        if len(names) < 2 or any(clean_number(name) for name in names.values()):
+            return None
+        return {2: "조사완료사례수", **names, width - 1: "가중값적용사례수"}, at + 1
+    return None
+
+
+def is_stacked_continuation(grid):
+    """머리글 없이 앞쪽 표가 이어지는 쪽: 첫 줄이 사례수·비율·사례수 순서다."""
+    first = grid[0]
+    if len(first) < 5:
+        return False
+    rates = [str(c or "").strip() for c in first[3:-1]]
+    return (all(rate.endswith("%") and clean_number(rate) for rate in rates)
+            and bool(clean_number(str(first[2] or "").strip())) and bool(clean_number(str(first[-1] or "").strip())))
+
+
+def split_header_labels(header_table, header_grid):
+    """머리글만 따로 잡힌 표(구분·사례수·응답 이름, 17363)의 칸 이름과 가로 위치."""
+    if len(header_grid) > 3 or "구분" not in squeezed(header_grid[0][0]) or not any("사례수" in squeezed(c) for c in header_grid[0]):
+        return None
+    if any(clean_number(str(c or "").strip()) for row in header_grid for c in row):
+        return None
+    columns = []
+    for col in range(header_table.col_count):
+        texts = [squeezed(row[col]) for row in header_grid if squeezed(row[col])]
+        boxes = [row.cells[col] for row in header_table.rows if row.cells[col]]
+        if not texts or not boxes:
+            continue
+        name = re.sub(r"[①-⑳+]", "", texts[-1])
+        # 윗줄이 두 칸을 합친 경우("사례수")에는 아랫줄의 좁은 칸 위치를 쓴다.
+        columns.append({"name": name, "left": boxes[-1][0], "right": boxes[-1][2]})
+    return columns
+
+
+def align_split_header(columns, table):
+    """가로 위치로 본문 칸과 머리글 칸을 맞춘다. 하나라도 어긋나면 쓰지 않는다."""
+    labels = {}
+    for col, box in enumerate(table.rows[0].cells):
+        if col < 2:
+            continue
+        if not box:
+            return None
+        middle = (box[0] + box[2]) / 2
+        hits = [c["name"] for c in columns if c["left"] <= middle < c["right"]]
+        if len(hits) != 1 or hits[0] == "구분":
+            return None
+        labels[col] = hits[0]
+    return labels if len(set(labels.values())) == len(labels) else None
+
+
+def labelled_cells(table, grid, start, labels, samples, title, page_number, table_index):
+    """칸 이름을 이미 아는 표의 값을 꺼낸다. 첫 두 칸은 집단 이름이다."""
+    values = []
+    for row_index, row in enumerate(grid[start:], start=start):
+        # "①+②긍정평가"의 보기 번호와 "경기.인천"의 점은 집단 이름이 아니다.
+        label = re.sub(r"[①-⑳+]", "", " ".join(str(row[1] or row[0] or "").split())).strip()
+        label = re.sub(r"(?<=[가-힣])\s*\.\s*(?=[가-힣])", "·", label)
+        if not label:
+            continue
+        boxes = table.rows[row_index].cells
+        for col, column in labels.items():
+            parsed = clean_number(str(row[col] or "").strip().strip("()")) if col < len(row) else None
+            if not parsed:
+                continue
+            if col in samples:
+                parsed["unit"] = "명"
+            elif parsed["unit"] is None and 0 <= parsed["value"] <= 100:
+                parsed["unit"] = "%"
+            if parsed["unit"] not in ("%", "명"):
+                continue
+            rect = boxes[col] if col < len(boxes) else None
+            values.append({
+                **parsed, "context": f"{title} / {label} / {column}",
+                "table_title": title, "row_label": label, "column_label": column,
+                "page": page_number, "rect": [round(v, 2) for v in rect] if rect else None,
+                "table_index": table_index, "source": "detected_table", "verified": False,
+                "_layout": {"column": col, "width": len(row)},
+            })
+    return values
+
+
+def resolve_continuations(values):
+    """쪽을 넘어 머리글 없이 이어지는 표에 앞쪽 표의 제목과 칸 이름을 붙인다."""
+    kept, last = [], None
+    for (page, _), entries in groupby(values, key=lambda cell: (cell["page"], cell["table_index"])):
+        cells = list(entries)
+        layout = cells[0].get("_layout")
+        if not layout:
+            last = None
+        elif layout.get("continues"):
+            usable = last and page == last["page"] + 1 and cells[0]["table_index"] == 0 and layout["width"] == last["width"]
+            if not usable:
+                continue  # 어느 문항인지 모르는 값은 칸 이름을 지어내지 않고 버린다.
+            cells = [cell for cell in cells if cell["_layout"]["column"] in last["labels"]]
+            for cell in cells:
+                cell["column_label"] = last["labels"][cell["_layout"]["column"]]
+                cell["table_title"] = last["title"]
+            last["page"] = page
+        else:
+            last = {"page": page, "title": cells[0]["table_title"], "width": layout["width"],
+                    "labels": {cell["_layout"]["column"]: cell["column_label"] for cell in cells}}
+        kept.extend(cells)
+    values[:] = kept
+
+
+def drop_repeated_tables(values):
+    """요약표와 교차표가 같은 제목·같은 값이면 더 큰 표만 남겨 '어느 표인지 모름'을 막는다."""
+    tables = {}
+    for cell in values:
+        if cell.get("_layout"):
+            tables.setdefault(cell["table_id"], set()).add(
+                (cell["table_title"], cell["row_label"], cell["column_label"], cell["value"], cell["unit"]))
+    ids = list(tables)
+    repeated = {a for i, a in enumerate(ids) for j, b in enumerate(ids)
+                if i != j and tables[a] <= tables[b] and (tables[a] != tables[b] or j < i)}
+    values[:] = [cell for cell in values if cell.get("table_id") not in repeated]
+    for cell in values:
+        cell.pop("_layout", None)
+
+
 def extract_range(raw, start, end):
     """start~end-1 쪽의 개별 표를 추출한다."""
     doc = fitz.open(stream=raw, filetype="pdf")
@@ -120,8 +278,11 @@ def extract_range(raw, start, end):
         except Exception:
             tables = []
         previous_bottom = 0
+        section_title = None  # 표 칸에 인쇄된 문항 제목(17370)
+        split_header = None   # 본문과 따로 잡힌 머리글 표(17363)
         for table_index, table in enumerate(tables):
             above = page.get_text("text", clip=fitz.Rect(0, previous_bottom, page.rect.width, table.bbox[1]), sort=True)
+            gap_above = table.bbox[1] - previous_bottom
             previous_bottom = table.bbox[3]
             # 표 하나가 특이한 형태(병합 셀 등)라 파싱 중 예외가 나도, 이 표만 건너뛰고
             # 나머지 표·페이지는 그대로 추출한다(2026-11-20: 표 하나의 오류가 PDF 전체
@@ -130,6 +291,38 @@ def extract_range(raw, start, end):
                 grid = table.extract()
                 if len(grid) < 2 or not grid[0]:
                     continue
+                printed_title = title_cell(grid)
+                if printed_title:
+                    section_title = printed_title
+                    continue
+                if section_title and is_bar_chart(grid):
+                    continue
+                stacked = stacked_columns(grid)
+                if stacked:
+                    labels, first_row = stacked
+                    samples = {2, table.col_count - 1}
+                    values.extend(labelled_cells(table, grid, first_row, labels, samples, section_title or "", index + 1, table_index))
+                    continue
+                if is_stacked_continuation(grid):
+                    labels = {col: "" for col in range(2, table.col_count)}
+                    cells = labelled_cells(table, grid, 0, labels, {2, table.col_count - 1}, "", index + 1, table_index)
+                    for cell in cells:
+                        cell["_layout"]["continues"] = True
+                    values.extend(cells)
+                    continue
+                header_columns = split_header_labels(table, grid)
+                if header_columns:
+                    bracket = list(re.finditer(r"【\s*표\s*\d+\s*】\s*([^\n]+)", above))
+                    split_header = {"columns": header_columns, "title": bracket[-1].group(1).strip() if bracket else ""}
+                    continue
+                if split_header and gap_above <= 8:
+                    labels = align_split_header(split_header["columns"], table)
+                    if labels and split_header["title"]:
+                        samples = {col for col, name in labels.items() if "사례수" in name}
+                        values.extend(labelled_cells(table, grid, 0, labels, samples, split_header["title"], index + 1, table_index))
+                        split_header = None
+                        continue
+                split_header = None
                 header_rows = 2 if len(grid) > 2 and sum(bool(c) for c in grid[1]) >= 2 and not any(clean_number(str(c or "")) for c in grid[1]) else 1
                 headers = []
                 for col_index in range(table.col_count):
@@ -205,7 +398,9 @@ def identify_tables(values):
             prior_page, prior_id, prior_title, prior_columns, prior_totals = previous
             # 일부 보고서는 이어지는 페이지마다 동일한 제목과 전체 행을 다시 인쇄한다.
             repeated_totals = title == prior_title and totals == prior_totals
-            if (prior_title and index == 0 and page == prior_page + 1 and columns == prior_columns
+            # 머리글 표가 쪽마다 다시 인쇄되는 양식(17363)은 본문이 그 쪽의 두 번째 표다.
+            first_body = index == 0 or (index == 1 and bool(cells[0].get("_layout")) and title == prior_title)
+            if (prior_title and first_body and page == prior_page + 1 and columns == prior_columns
                     and (not title or title == prior_title) and (not totals or repeated_totals)):
                 identifier, title = prior_id, prior_title
                 totals = totals or prior_totals
@@ -232,7 +427,9 @@ def extract(raw, workers=None):
             parts = list(pool.map(_range_job, jobs))
         pages = [page for part_pages, _ in parts for page in part_pages]
         values = [cell for _, part_values in parts for cell in part_values]
+    resolve_continuations(values)
     identify_tables(values)
+    drop_repeated_tables(values)
     return {"pages": pages, "table_values": values, "page_count": len(pages)}
 
 
