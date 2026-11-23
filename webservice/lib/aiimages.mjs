@@ -1,0 +1,109 @@
+// 기사 그림 속 숫자 대조(2026-11-23). AI는 그림의 숫자를 읽고 표·행·열 이름을 고르기만 한다.
+// PDF 값은 AI에게 보내지 않고, 고른 칸의 실제 값은 프로그램이 비교한다.
+// 그림 읽기는 잘못 읽을 수 있으므로 값이 같을 때만 초록, 달라도 회색이다(빨강 금지).
+// 다른 조사의 그림은 값이 우연히 같아도 대조하지 않는다.
+import { buildAiTables } from "./aicells.mjs";
+import { segments } from "./numbers.mjs";
+import { ownPollNames, pollScope } from "./pollscope.mjs";
+
+const TOTAL_ROW = /^(?:전\s*체|합\s*계|총\s*계)$/;
+const MAX_VALUES_PER_IMAGE = 300;
+const clean = value => String(value ?? "").replace(/\s+/g, " ").trim();
+const squeeze = value => String(value ?? "").replace(/\s+/g, "");
+const percent = raw => {
+  // 그림에는 소수점을 쉼표로 쓴 경우가 있다("35,0"). 천 단위 쉼표("1,000")는 비율이 아니다.
+  const match = clean(raw).match(/^(\d{1,3}(?:[.,]\d{1,2})?)\s*%?$/);
+  const value = match ? Number(match[1].replace(",", ".")) : NaN;
+  return Number.isFinite(value) && value <= 100 ? value : null;
+};
+
+/** 이 그림이 이번 조사의 그림인지 정한다: "own" | "other" | "unclear" */
+export function imagePollScope(image, answer, articleText, pdfs) {
+  if (answer?.poll === "other") return "other";
+  const own = ownPollNames(pdfs);
+  const label = [image.caption, image.alt, answer?.source_text].filter(Boolean).join(" ");
+  const named = own.some(name => squeeze(label).includes(name));
+  const others = label ? pollScope(label, [{ start: 0, end: label.length }], own).others : [];
+  if (others.length) return named ? "unclear" : "other";
+  if (named) return "own";
+  // 그림에 이름이 없으면, 기사 전체가 한 조사만 다룰 때만 이번 조사로 본다.
+  return pollScope(articleText, segments(articleText), own).multi ? "unclear" : "own";
+}
+
+const cellKey = cell => `${cell.page}/${(cell.rect || []).join(",")}`;
+
+/** AI가 읽은 값을 검증해 그림 항목(findings)을 만든다. images에는 표시용 정보를 덧붙인다. */
+export function applyImageReadings(images, answers, pdfs, articleText) {
+  const tables = buildAiTables(pdfs);
+  const stats = { images: images.length, read: 0, other: 0, failed: 0, values: 0, confirmed: 0, mismatched: 0, unusable: 0 };
+  const findings = [];
+  for (const image of images) {
+    const answer = (answers || []).find(item => item.index === image.index);
+    if (!answer || answer.state !== "ok") {
+      if (answer) { stats.failed++; image.note = "AI가 이 그림을 읽지 못했습니다. 그림 속 숫자를 직접 확인하세요."; }
+      continue;
+    }
+    stats.read++;
+    image.pollScope = imagePollScope(image, answer, articleText, pdfs);
+    // 여러 조사기관을 줄별로 비교한 그림: 이번 조사 줄만 대조하고 다른 기관의 줄은 뺀다.
+    const own = ownPollNames(pdfs);
+    const rowScope = item => {
+      const name = squeeze(item.poll_name);
+      if (!name) return null;
+      return own.some(o => name.includes(o) || (name.length >= 2 && o.includes(name))) ? "own" : "other";
+    };
+    const rowsNamed = (answer.values || []).some(item => rowScope(item));
+    const hasOwnRow = (answer.values || []).some(item => rowScope(item) === "own");
+    if (rowsNamed) image.pollScope = hasOwnRow ? "own" : "other";
+    if (image.pollScope === "other") {
+      stats.other++;
+      image.note = `다른 조사${clean(answer.source_text) ? `(${clean(answer.source_text).slice(0, 30)})` : ""}의 그림으로 보여 이번 결과표와 대조하지 않았습니다.`;
+      continue;
+    }
+    const readings = (answer.values || []).flatMap(item => {
+      const value = percent(item.raw);
+      if (value === null || rowScope(item) === "other") return [];
+      const table = Number.isInteger(item.table_id) && item.table_id >= 0 ? tables[item.table_id] : null;
+      const picked = clean(item.row), column = clean(item.column);
+      // 표마다 첫 줄 이름이 '전체' 또는 '합계'로 다르다(천지일보 17368은 '합계').
+      // 기관별 비교 그림의 이번 조사 줄은 그 조사의 전체 값이다.
+      const wantsTotal = TOTAL_ROW.test(picked) || rowScope(item) === "own";
+      const row = table && !table.rows.includes(picked) && wantsTotal ? table.rows.find(name => TOTAL_ROW.test(name)) || picked : picked;
+      const cells = table ? table.cells.filter(cell => cell.row === row && cell.column === column) : [];
+      const unique = new Set(cells.map(cell => cell.value)).size === 1;
+      return [{ item, value, table, row, column, cell: unique ? cells[0] : null }];
+    }).slice(0, MAX_VALUES_PER_IMAGE);
+    const used = new Map();
+    for (const { cell } of readings) if (cell) used.set(cellKey(cell), (used.get(cellKey(cell)) || 0) + 1);
+    readings.forEach(({ item, value, table, row, column, cell }, k) => {
+      stats.values++;
+      const raw = clean(item.raw), label = clean(item.label).slice(0, 40);
+      const name = `그림 ${image.index + 1}의 ${label ? `${label} ` : ""}${raw}`;
+      const finding = { id: `image-${image.index}-${k}`, item: `그림 ${image.index + 1} 수치`, status: "추가 확인 필요",
+        article: null, pdf: null, image: { index: image.index, raw, label }, detail: "" };
+      if (!cell) {
+        stats.unusable++;
+        finding.detail = `${name}: 대응하는 결과표 칸을 확정하지 못했습니다. 직접 확인하세요.`;
+      } else {
+        const where = `${table.title} / ${row} / ${column}, ${cell.page}쪽`;
+        finding.pdf = { role: "statistics", page: cell.page, rect: cell.rect, quote: cell.raw, method: "text",
+          table: table.title, tableId: table.key, row, column };
+        const same = Math.abs(cell.value - value) <= 0.05 + 1e-9;
+        if (same && image.pollScope === "own" && used.get(cellKey(cell)) === 1) {
+          Object.assign(finding, { status: "충족·일치", aiConfirmed: true, expected: cell.raw, difference: 0,
+            detail: `AI 그림 확인 일치: ${name} ↔ 결과통계표 ${where} ${cell.raw}. AI가 그림을 읽고 칸을 고른 뒤, 프로그램이 그 칸의 값이 같음을 확인했습니다.` });
+          stats.confirmed++;
+        } else if (same) {
+          stats.unusable++;
+          finding.detail = `${name}: 결과통계표 ${where} ${cell.raw}와 값은 같지만, ${image.pollScope === "own" ? "같은 칸을 가리키는 숫자가 여럿" : "이번 조사의 그림인지 불분명"}이라 직접 확인이 필요합니다.`;
+        } else {
+          stats.mismatched++;
+          finding.detail = `${name}: AI가 고른 칸(${where})의 값은 ${cell.raw}입니다. 그림을 잘못 읽었을 수 있으니 직접 확인하세요.`;
+        }
+      }
+      findings.push(finding);
+    });
+    if (!readings.length) image.note = "그림에서 대조할 % 숫자를 찾지 못했습니다.";
+  }
+  return { findings, stats };
+}

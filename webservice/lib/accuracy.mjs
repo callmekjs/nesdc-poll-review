@@ -26,7 +26,8 @@ export function classify(original, corrected) {
 // feedback: [{ review_id, finding_id, created_at, corrected_status, error_type, note }]
 export function computeAccuracy(reviews, feedback) {
   const cases = reviews.map(review => {
-    const findings = review.result.findings || [];
+    // 그림 수치는 표 하나에 수백 개가 될 수 있어 넣으면 정확도가 부풀려진다. 본문 판정만 센다(2026-11-23).
+    const findings = (review.result.findings || []).filter(finding => !finding.image);
     const latest = new Map();
     for (const row of feedback.filter(f => f.review_id === review.id).sort((a, b) => a.created_at.localeCompare(b.created_at))) latest.set(row.finding_id, row);
     const errors = [];

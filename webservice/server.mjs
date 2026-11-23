@@ -12,8 +12,10 @@ import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
 import { NOISE_SELECTORS, readArticleInPage } from "./lib/articletext.mjs";
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
-import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi } from "./lib/ai.mjs";
+import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, readImagesWithAi } from "./lib/ai.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
+import { applyImageReadings } from "./lib/aiimages.mjs";
+import { IMAGE_LIMITS, collectArticleImages, enlargeForAi, imageType, loadImagesInPage, watchImageResponses } from "./lib/articleimages.mjs";
 import { verifiedNumericLocation } from "./lib/numeric_examples.mjs";
 import { createLogin, passwordProblem } from "./lib/auth.mjs";
 
@@ -156,6 +158,7 @@ async function captureUrl(url) {
   const context = await (await getBrowser()).newContext();
   try {
     const page = await context.newPage();
+    const imageResponses = watchImageResponses(page);
     const response = await guardedGoto(page, url, { waitUntil: "domcontentloaded", timeout: 30000 });
     if (response && [403, 429].includes(response.status())) {
       throw new Error(`기사 사이트에서 접근을 제한했습니다 (HTTP ${response.status()}). 브라우저에서 열 수 있다면 저장한 기사 PDF 또는 HTML로 검토하세요.`);
@@ -168,10 +171,14 @@ async function captureUrl(url) {
     // (예: 상단 날짜 위젯도 <article>인 경우) 그중 텍스트가 가장 긴 것을 고른다
     // (2026-11-20: 천지일보 실제 기사에서 첫 번째 <article>이 날짜 위젯뿐이라 본문을
     // 못 찾던 문제를 고침). 본문 안의 관련기사·저작권·광고는 지운다(lib/articletext.mjs).
-    const text = (await page.evaluate(readArticleInPage, { selectors: ARTICLE_SELECTORS, noise: NOISE_SELECTORS })).trim();
+    // 본문 그림도 함께 보존한다(2026-11-23). 그림 수집이 실패해도 글자 검토는 계속한다.
+    await page.evaluate(loadImagesInPage, 2500).catch(() => {});
+    const { text, images: foundImages } = await page.evaluate(readArticleInPage, { selectors: ARTICLE_SELECTORS, noise: NOISE_SELECTORS, images: IMAGE_LIMITS });
     if (!text) throw new Error("기사 본문을 읽지 못했습니다. 저장한 기사 PDF 또는 HTML로 검토하세요.");
+    const imageFiles = await collectArticleImages(foundImages, imageResponses).catch(() => []);
+    for (const file of imageFiles) file.aiRaw = await enlargeForAi(context, file);
     return {
-      text, ...(await page.evaluate(() => ({ title: document.title || "",
+      text, imageFiles, ...(await page.evaluate(() => ({ title: document.title || "",
         outlet: document.querySelector('meta[property="og:site_name"]')?.content || "",
         published_at: document.querySelector('meta[property="article:published_time"]')?.content || "" }))),
     };
@@ -243,16 +250,26 @@ app.post("/api/reviews", async (req, res) => {
       timed("pdf", () => Promise.all(roles3.map(role => pdfExtract(uploads[role])))),
     ]);
     const pdfs = Object.fromEntries(roles3.map((role, k) => [role, { ...extracted[k], name: uploads[role].name, sha256: uploads[role].sha256 }]));
+    // 그림 파일은 검토 폴더에 따로 저장하고, 검토 기록에는 위치·설명만 남긴다.
+    const imageFiles = article.imageFiles || [];
+    delete article.imageFiles;
+    if (imageFiles.length) article.images = imageFiles.map(({ raw, aiRaw, ...meta }) => meta);
     article.captured_at = new Date().toISOString();
     const findings = await timed("compare", () => reviewSources({ article, pdfs, kind,
       wirelessPercentage: wirelessPercentage === null || wirelessPercentage === undefined || wirelessPercentage === "" ? undefined : Number(wirelessPercentage) }));
     const priorCases = verifiedPriorCases(article.text);
     const ai = await timed("ai", async () => {
       const numericExamples = process.env.NESDC_AI_NUMBER_EVIDENCE === "1" && process.env.OPENAI_API_KEY ? verifiedNumericExamples() : [];
-      const [suggestion, numeric, confirm] = await Promise.all([
+      const [suggestion, numeric, confirm, imageRead] = await Promise.all([
         suggestEvidence(article, pdfs, findings, priorCases), suggestNumericEvidence(article, findings, numericExamples),
-        confirmNumbersWithAi(article, findings, pdfs),
+        confirmNumbersWithAi(article, findings, pdfs), readImagesWithAi(article, imageFiles, pdfs),
       ]);
+      // 그림 숫자는 표의 칸과 값이 같을 때만 초록, 달라도 회색이다(빨강 금지).
+      if (article.images?.length) {
+        const checkedImages = applyImageReadings(article.images, imageRead.answers, pdfs, article.text);
+        findings.push(...checkedImages.findings);
+        suggestion.imageCheck = { state: imageRead.state, model: imageRead.model, usage: imageRead.usage, reason: imageRead.reason, ...checkedImages.stats };
+      }
       // AI가 고른 칸의 값이 기사 숫자와 같을 때만 초록(AI 확인)으로 바꾼다.
       const checked = applyAiCellPicks(findings, confirm.picks, confirm.tables);
       suggestion.numberCheck = { state: confirm.state, model: confirm.model, asked: confirm.asked, failed: confirm.failed || 0,
@@ -271,6 +288,7 @@ app.post("/api/reviews", async (req, res) => {
     const reviewDir = join(dataDir, id);
     await mkdir(reviewDir);
     await Promise.all(Object.entries(uploads).filter(([, file]) => file).map(([role, file]) => writeFile(join(reviewDir, role), file.raw)));
+    await Promise.all(imageFiles.map(image => writeFile(join(reviewDir, `image-${image.index}`), image.raw)));
     timings.save = Math.round(performance.now() - tSave);
     timings.total = Math.round(performance.now() - started);
     db.prepare("INSERT INTO reviews (id, created_at, registration_number, article_url, article_sha256, kind, model, rule_version, result_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
@@ -293,6 +311,16 @@ app.get("/api/reviews/:id/files/:role", async (req, res) => {
   if (!db.prepare("SELECT 1 FROM reviews WHERE id=?").get(req.params.id)) return res.sendStatus(404);
   try { res.type("pdf").send(await readFile(join(dataDir, req.params.id, req.params.role))); }
   catch { res.sendStatus(404); }
+});
+app.get("/api/reviews/:id/images/:index", async (req, res) => {
+  if (!/^[0-9a-f-]{36}$/.test(req.params.id) || !/^[0-7]$/.test(req.params.index)) return res.sendStatus(404);
+  if (!db.prepare("SELECT 1 FROM reviews WHERE id=?").get(req.params.id)) return res.sendStatus(404);
+  try {
+    const raw = await readFile(join(dataDir, req.params.id, `image-${req.params.index}`));
+    const type = imageType(raw);
+    if (!type) return res.sendStatus(404);
+    res.set("X-Content-Type-Options", "nosniff").type(type).send(raw);
+  } catch { res.sendStatus(404); }
 });
 app.post("/api/reviews/:id/feedback", (req, res) => {
   const row = db.prepare("SELECT result_json FROM reviews WHERE id=?").get(req.params.id);

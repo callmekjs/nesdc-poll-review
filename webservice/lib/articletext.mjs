@@ -13,8 +13,12 @@ export const NOISE_SELECTORS = [
   ".ad-template", "[class*='ad-view' i]", "[id^='AD' i][id*='manager' i]",
 ];
 
-/** 브라우저(page.evaluate) 안에서 실행: 본문 요소를 고르고 잡음 요소를 지운 뒤 텍스트를 돌려준다. */
-export function readArticleInPage({ selectors, noise }) {
+/**
+ * 브라우저(page.evaluate) 안에서 실행: 본문 요소를 고르고 잡음 요소를 지운 뒤 텍스트를 돌려준다.
+ * images(크기 기준)를 주면 { text, images }를 돌려준다. 그림 위치(offset)는 공백을 뺀 글자 수로
+ * 계산하므로, 그림을 찾아도 본문 글자와 기존 수치 대조 위치는 바뀌지 않는다(2026-11-23).
+ */
+export function readArticleInPage({ selectors, noise, images }) {
   let root = selectors.map(sel => document.querySelector(sel)).find(Boolean);
   if (!root) {
     const candidates = [...document.querySelectorAll("article"), document.querySelector("main")].filter(Boolean);
@@ -23,5 +27,44 @@ export function readArticleInPage({ selectors, noise }) {
   for (const sel of noise) {
     try { root.querySelectorAll(sel).forEach(el => el.remove()); } catch { /* 지원하지 않는 선택자는 건너뜀 */ }
   }
-  return root.innerText || "";
+  if (!images) return root.innerText || "";
+
+  const text = (root.innerText || "").trim();
+  const outside = "aside,nav,header,footer,[class*='banner' i],[id*='banner' i]";
+  const found = [...root.querySelectorAll("img")].filter(img => {
+    const area = img.closest(outside);
+    return !(area && area !== root && root.contains(area)) && /^https?:/i.test(img.currentSrc || img.src)
+      && img.naturalWidth >= images.minWidth && img.naturalHeight >= images.minHeight
+      && img.getBoundingClientRect().width >= images.minShown;
+  });
+  // 그림 자리에 잠깐 표식을 넣어 "앞에 공백 아닌 글자가 몇 개인지"를 세고, 표식은 바로 지운다.
+  const markers = found.map((img, i) => {
+    const marker = document.createElement("span");
+    marker.textContent = String.fromCharCode(0xE000 + i);
+    img.before(marker);
+    return marker;
+  });
+  const marked = root.innerText || "";
+  markers.forEach(marker => marker.remove());
+  const before = new Map();
+  let count = 0;
+  for (const ch of marked) {
+    const code = ch.charCodeAt(0);
+    if (code >= 0xE000 && code < 0xE000 + found.length) before.set(code - 0xE000, count);
+    else if (!/\s/.test(ch)) count++;
+  }
+  const offsetOf = wanted => {
+    let seen = 0;
+    for (let i = 0; i < text.length; i++) {
+      if (/\s/.test(text[i])) continue;
+      if (seen === wanted) return i;
+      seen++;
+    }
+    return text.length;
+  };
+  return { text, images: found.flatMap((img, i) => before.has(i) ? [{
+    src: img.currentSrc || img.src, offset: offsetOf(before.get(i)), width: img.naturalWidth, height: img.naturalHeight,
+    alt: (img.alt || "").trim().slice(0, 200),
+    caption: (img.closest("figure")?.querySelector("figcaption")?.innerText || "").trim().slice(0, 300),
+  }] : []) };
 }
