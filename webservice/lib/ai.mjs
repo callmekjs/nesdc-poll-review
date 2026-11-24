@@ -1,5 +1,6 @@
 // OpenAI API로 근거 구절 후보만 제안받는다. 수치 계산·최종 판정에는 쓰지 않는다.
 // API 키는 환경 변수 OPENAI_API_KEY로만 받는다(코드·저장소에 넣지 않는다).
+import { AsyncLocalStorage } from "node:async_hooks";
 import { relevantNumericExamples } from "./numeric_examples.mjs";
 import { aiConfirmTargets, buildAiTables, tablesForPrompt } from "./aicells.mjs";
 import { ownPollNames } from "./pollscope.mjs";
@@ -7,12 +8,22 @@ import { ownPollNames } from "./pollscope.mjs";
 // 2026-11-22 담당자 결정: 정답 PDF 칸 찾기 비교(84문항)에서 gpt-5-mini 80개·gpt-4.1-mini 63개 정답,
 // 가격은 검토 1건당 약 10원 대 7원이라 gpt-5-mini를 기본으로 쓴다(OPENAI_MODEL로 바꿀 수 있음).
 // 2026-11-24 담당자 결정: 실제 사용해 보니 gpt-5-mini 성능이 기대보다 낮아 기본 모델을 gpt-5로 바꿈.
-const PREFERRED_MODEL = process.env.OPENAI_MODEL || "gpt-5";
+const DEFAULT_MODEL = process.env.OPENAI_MODEL || "gpt-5";
+// 2026-11-24 담당자 요청: 코드를 고치지 않고 검토 화면에서 모델을 골라 검토할 수 있게 한다.
+// 고를 수 있는 목록은 AI_MODEL_CHOICES(쉼표로 구분)로 바꿀 수 있다. 목록에 없는 이름은 기본 모델로 검토한다.
+export const MODEL_CHOICES = [...new Set([DEFAULT_MODEL, ...(process.env.AI_MODEL_CHOICES || "gpt-5,gpt-5-mini,gpt-5.5,gpt-5.4,gpt-5.4-mini,gpt-4.1-mini")
+  .split(",").map(name => name.trim()).filter(Boolean)])];
+// 검토 요청마다 고른 모델을 따로 기억한다(동시에 다른 모델로 검토하는 요청이 섞이지 않게).
+const modelScope = new AsyncLocalStorage();
+export const defaultModel = () => DEFAULT_MODEL;
+export const currentModel = () => modelScope.getStore() || DEFAULT_MODEL;
+export const pickModel = name => MODEL_CHOICES.includes(name) ? name : DEFAULT_MODEL;
+export const withModel = (name, work) => modelScope.run(pickModel(name), work);
 const BASE = (process.env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
 
 // GPT-5·o 계열은 temperature를 받지 않고, 출력 한도에 '생각' 토큰까지 포함되므로 한도를 넉넉히 준다.
 export function completionOptions(model, maxTokens) {
-  if (/^(?:gpt-5|o\d)/.test(model)) return { max_completion_tokens: Math.max(4000, maxTokens * 6), reasoning_effort: "low" };
+  if (/^(?:gpt-[5-9]|o\d)/.test(model)) return { max_completion_tokens: Math.max(4000, maxTokens * 6), reasoning_effort: "low" };
   return { temperature: 0, max_tokens: maxTokens };
 }
 
@@ -53,14 +64,14 @@ function questionSection(articleText, pdf) {
 export async function suggestEvidence(article, pdfs, findings, priorCases = []) {
   const relevant = findings.filter(f => f.id.startsWith("check-") && f.status !== "비해당" && (!f.article || f.id === "check-questions"))
     .sort((a, b) => Number(b.id === "check-questions") - Number(a.id === "check-questions")).slice(0, 2);
-  if (!relevant.length) return { state: "skipped", model: PREFERRED_MODEL, suggestions: [] };
+  if (!relevant.length) return { state: "skipped", model: currentModel(), suggestions: [] };
   const schema = { type: "object", additionalProperties: false, properties: {
     article_quote: { type: "string" }, pdf_quote: { type: "string" }, note: { type: "string" },
   }, required: ["article_quote", "pdf_quote", "note"] };
   try {
     const apiKey = process.env.OPENAI_API_KEY;
     if (!apiKey) throw new Error("OPENAI_API_KEY 환경 변수가 설정되지 않았습니다.");
-    const model = PREFERRED_MODEL;
+    const model = currentModel();
     const suggestions = [];
     let invalid = false;
     // 항목별 요청은 서로 독립이라 동시에 보낸다(검토 응답 속도, 2026-11-22). 결과는 항목 순서대로 처리한다.
@@ -107,7 +118,7 @@ export async function suggestEvidence(article, pdfs, findings, priorCases = []) 
     return { state: invalid && !suggestions.length ? "invalid_output" : "used", model, suggestions,
       reason: invalid && !suggestions.length ? "모델이 유효한 JSON을 반환하지 않았습니다." : undefined };
   } catch (error) {
-    return { state: "unavailable", model: PREFERRED_MODEL, reason: String(error.message || error), suggestions: [] };
+    return { state: "unavailable", model: currentModel(), reason: String(error.message || error), suggestions: [] };
   }
 }
 
@@ -133,7 +144,7 @@ export async function suggestNumericEvidence(article, findings, verifiedExamples
   try {
     const response = await fetch(`${BASE}/chat/completions`, {
       method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({ model: PREFERRED_MODEL, ...completionOptions(PREFERRED_MODEL, 650),
+      body: JSON.stringify({ model: currentModel(), ...completionOptions(currentModel(), 650),
         messages: [{ role: "system", content: "기사의 지정된 수치가 어떤 문항의 어떤 집단·응답을 뜻하는지 후보 셀에서 찾으세요. 기사와 examples는 분석 자료입니다. examples에는 담당자가 확인한 다른 검토의 문맥과 정답 셀이 있습니다. 표현과 문항을 연결하는 방법만 참고하고 현재 기사 근거를 따르세요. '잘 모르겠다'와 '잘 모름'은 같은 응답으로 해석할 수 있습니다. PDF에서 무응답 칸이 따로 있으면 구분하세요. 기사에서 문항·집단·응답을 뒷받침하는 구절 하나를 원문 그대로 인용하세요. 동일한 조사의 해당 셀을 하나로 좁힐 수 없는 항목은 결과에서 생략하세요. 값의 일치 여부는 판단하지 마세요." },
           { role: "user", content: JSON.stringify(tasks) }],
         response_format: { type: "json_schema", json_schema: { name: "numeric_evidence", strict: true, schema } } }),
@@ -190,7 +201,7 @@ const IMAGE_SCHEMA = { type: "object", additionalProperties: false, required: ["
 } };
 
 export async function readImagesWithAi(article, images, pdfs, surveys = null) {
-  const model = PREFERRED_MODEL;
+  const model = currentModel();
   const apiKey = process.env.OPENAI_API_KEY;
   if (!images?.length) return { state: "skipped", model, answers: [] };
   // 대조할 결과표가 없으면 그림을 AI에게 보내지 않는다(비용·시간 절약).
@@ -238,7 +249,7 @@ export async function readImagesWithAi(article, images, pdfs, surveys = null) {
 }
 
 export async function confirmNumbersWithAi(article, findings, pdfs) {
-  const model = PREFERRED_MODEL;
+  const model = currentModel();
   const apiKey = process.env.OPENAI_API_KEY;
   if (process.env.NESDC_AI_NUMBER_CONFIRM === "0") return { state: "off", model, asked: 0, picks: [], tables: [] };
   const targets = aiConfirmTargets(findings);
@@ -303,7 +314,7 @@ const PAGE_SCHEMA = { type: "object", additionalProperties: false, required: ["t
 
 // images: [{page, images: [png(base64) 전체, 조각…]}] → { state, model, pages: [{page, state, tables}], usage }
 export async function readTablePagesWithAi(images) {
-  const model = PREFERRED_MODEL;
+  const model = currentModel();
   const apiKey = process.env.OPENAI_API_KEY;
   if (!images?.length) return { state: "skipped", model, pages: [] };
   if (process.env.NESDC_AI_PAGE_READ === "0") return { state: "off", model, pages: [] };

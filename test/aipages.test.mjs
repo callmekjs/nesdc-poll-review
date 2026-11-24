@@ -99,4 +99,15 @@ for (const f of mutated.findings.filter(f => f.id.startsWith("number-"))) {
 process.env.NESDC_AI_PAGE_READ = "0";
 assert.equal((await review(article.text)).result.state, "off");
 delete process.env.NESDC_AI_PAGE_READ;
+// 검토 화면에서 고른 AI 모델: 목록에 있는 모델만 쓰고, 요청마다 따로 기억한다(동시에 돌아도 섞이지 않음).
+const { MODEL_CHOICES, defaultModel, currentModel, withModel } = await import("../webservice/lib/ai.mjs");
+assert.ok(MODEL_CHOICES.includes(defaultModel()) && MODEL_CHOICES.includes("gpt-5-mini"));
+assert.equal(currentModel(), defaultModel());
+const seen = await Promise.all([
+  withModel("gpt-5-mini", async () => { await new Promise(r => setTimeout(r, 20)); return currentModel(); }),
+  withModel("없는-모델", async () => currentModel()),
+  withModel(undefined, async () => currentModel()),
+]);
+assert.deepEqual(seen, ["gpt-5-mini", defaultModel(), defaultModel()]);
+assert.equal(currentModel(), defaultModel());
 console.log("AI page reading tests passed");

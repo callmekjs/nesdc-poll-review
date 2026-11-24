@@ -12,7 +12,8 @@ import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
 import { NOISE_SELECTORS, readArticleInPage } from "./lib/articletext.mjs";
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
-import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION } from "./lib/ai.mjs";
+import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
+  MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel } from "./lib/ai.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
 import { applyImageReadings } from "./lib/aiimages.mjs";
@@ -238,7 +239,7 @@ const isPdf = file => file.raw.subarray(0, 5).equals(Buffer.from("%PDF-"));
 // 결과통계표에서 프로그램이 못 읽은 쪽을 AI가 그림으로 읽는다(lib/aipages.mjs). AI 답은 PDF·모델·지시문 판마다 저장해
 // 같은 PDF를 다시 검토할 때는 AI를 다시 부르지 않는다.
 function aiPageCache(file) {
-  const model = process.env.OPENAI_MODEL || "gpt-5";
+  const model = currentModel();
   const path = page => join(extractCacheDir, `${file.sha256}-aipage-${page}-${model.replace(/[^\w.-]/g, "_")}-${PAGE_READ_VERSION}.json`);
   return { get: async page => JSON.parse(await readFile(path(page), "utf8")), set: (page, tables) => writeFile(path(page), JSON.stringify(tables)) };
 }
@@ -287,9 +288,13 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   return { article, findings, ai };
 }
 
+// 검토 화면의 'AI 모델' 선택 칸 목록.
+app.get("/api/models", (_req, res) => res.json({ default: defaultModel(), choices: MODEL_CHOICES, ai: Boolean(process.env.OPENAI_API_KEY) }));
+
 app.post("/api/reviews", async (req, res) => {
   try {
-    const { kind = "initial", url, files = {}, surveys: requested, wirelessPercentage: rawWireless } = req.body || {};
+    const { kind = "initial", url, files = {}, surveys: requested, wirelessPercentage: rawWireless, model: requestedModel } = req.body || {};
+    const aiModel = pickModel(requestedModel);
     if (!["initial", "citation"].includes(kind)) throw new Error("검토 모드를 확인하세요.");
     const articleUrl = url ? safeUrl(url) : null;
     // 조사 1개는 기존 files 형식으로도 받는다. 결과통계표(_3)는 민감 자료라 받지 못할 수 있어 선택 입력이다(2026-11-23).
@@ -335,8 +340,9 @@ app.post("/api/reviews", async (req, res) => {
     if (imageFiles.length) article.images = imageFiles.map(({ raw, aiRaw, ...meta }) => meta);
     article.captured_at = new Date().toISOString();
     const priorCases = verifiedPriorCases(article.text);
-    const reviewed = await mapLimit(surveyPdfs, 2, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, statisticsFile: surveyFiles[k].statistics, profile: profiles[k],
-      siblings: profiles.filter((_, other) => other !== k), kind, wirelessPercentage, priorCases, timed }));
+    // 화면에서 고른 AI 모델로 이 검토의 AI 단계(쪽 읽기·칸 고르기·그림 숫자·근거 찾기)를 모두 돌린다.
+    const reviewed = await withModel(aiModel, () => mapLimit(surveyPdfs, 2, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, statisticsFile: surveyFiles[k].statistics, profile: profiles[k],
+      siblings: profiles.filter((_, other) => other !== k), kind, wirelessPercentage, priorCases, timed })));
     const ids = surveyFiles.map(() => randomUUID());
     // 조사마다 검토 기록을 따로 만들어 수정 의견·완료 표시·정확도를 그대로 쓴다. 묶음 정보로 탭을 만든다.
     const group = surveyFiles.length > 1 ? { id: randomUUID(), members: reviewed.map((review, k) => ({ id: ids[k],

@@ -32,6 +32,7 @@ body:not(.admin) .admin-only{display:none!important}
   <div class="inputs">
     <div class="field"><label for="url">기사 URL</label><input id="url" type="url" placeholder="https://…" aria-describedby="urlHelp"><small id="urlHelp">직접 찾은 기사 주소를 붙여넣으세요.</small></div>
     <div class="field"><label for="kind">검토 모드</label><select id="kind"><option value="initial">최초 공표·보도 · 12개</option><option value="citation">인용 공표·보도 · 5개</option></select></div>
+    <div class="field"><label for="aiModel">AI 모델</label><select id="aiModel"><option value="">기본 모델</option></select><small id="aiModelHint">고른 모델로 이번 검토의 AI 확인을 합니다. 고른 값은 다음 검토에도 그대로 씁니다.</small></div>
     <div class="field"><label for="registration">등록현황 _1.pdf <span class="muted" style="font-weight:400">(조사가 여럿이면 모두 추가)</span></label><div class="filerow"><button type="button" class="addfile" data-role="registration" aria-label="등록현황 파일 추가">파일 추가</button><input id="registration" class="fileinput" type="file" multiple accept=".pdf,application/pdf"><div class="filelist" id="list-registration"></div></div></div>
     <div class="field"><label for="questionnaire">질문지 _2.pdf <span class="muted" style="font-weight:400">(조사가 여럿이면 모두 추가)</span></label><div class="filerow"><button type="button" class="addfile" data-role="questionnaire" aria-label="질문지 파일 추가">파일 추가</button><input id="questionnaire" class="fileinput" type="file" multiple accept=".pdf,application/pdf"><div class="filelist" id="list-questionnaire"></div></div></div>
     <div class="field"><label for="statistics">결과통계표 _3.pdf <span class="muted" style="font-weight:400">(선택 · 없으면 비워 두세요)</span></label><div class="filerow"><button type="button" class="addfile" data-role="statistics" aria-label="결과통계표 파일 추가">파일 추가</button><input id="statistics" class="fileinput" type="file" multiple accept=".pdf,application/pdf"><div class="filelist" id="list-statistics"></div></div></div>
@@ -112,7 +113,7 @@ async function start(){
     }
     const files={};
     for(const [role,file] of articleFiles)if(file)files[role]=await encode(file);
-    const response=await fetch('/api/reviews',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url,kind,surveys,files})});
+    const response=await fetch('/api/reviews',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url,kind,surveys,files,model:$('aiModel').value||undefined})});
     const data=await response.json();
     if(!response.ok)throw Error(data.error);
     const renderStart=performance.now();
@@ -259,6 +260,8 @@ async function selectFinding(id,clicked=false){
   const ai=current.ai.suggestions.find(s=>s.id===id);
   $('findingDetail').textContent=finding.detail+(ai?` · AI 근거 후보: 기사 "${ai.article_quote||'없음'}", PDF "${ai.pdf_quote?.quote||'없음'}". ${ai.note}`:'')+(correctedCell?'':placeNote(finding,places,turn));
 }
+// AI 모델 선택 칸(2026-11-24): 서버가 알려 주는 목록으로 채우고, 마지막에 고른 모델을 기억한다.
+async function loadModels(){const box=$('aiModel');try{const r=await fetch('/api/models');if(!r.ok)return;const m=await r.json();let saved='';try{saved=localStorage.getItem('nesdc-ai-model')||''}catch{}box.innerHTML=m.choices.map(c=>`<option value="${esc(c)}">${esc(c)}${c===m.default?' (기본)':''}</option>`).join('');box.value=m.choices.includes(saved)?saved:m.default;if(!m.ai)$('aiModelHint').textContent='서버에 AI 열쇠가 없어 AI 확인 없이 규칙으로만 검토합니다.';}catch{}box.onchange=()=>{try{localStorage.setItem('nesdc-ai-model',box.value)}catch{}};}
 async function loadHistory(){const response=await fetch('/api/reviews');const rows=await response.json();$('historyList').innerHTML=rows.length?rows.map(r=>`<button class="history-item" data-id="${esc(r.id)}">${esc(new Date(r.created_at).toLocaleString())} · ${esc(r.registration_number||'등록번호 미확인')} · ${esc(r.article_url||'업로드 기사')}</button>`).join(''):'저장된 검토가 없습니다.';$('historyList').querySelectorAll('button').forEach(b=>b.onclick=async()=>{const r=await fetch('/api/reviews/'+b.dataset.id);await showReview(await r.json());});}
 async function saveFeedback(){
   if(!selected)return;
@@ -270,7 +273,7 @@ async function saveFeedback(){
   if(selected===finding)$('feedbackStatus').textContent=response.ok?(correctedCell?'검증한 정답 셀을 저장했습니다.':'수정 이력을 저장했습니다.'):data.error;
   if(response.ok)loadAccuracy();
 }
-$('run').onclick=start;$('saveFeedback').onclick=saveFeedback;$('copyTab').onclick=showCopy;$('originalTab').onclick=showOriginal;$('pdfSurvey').onchange=()=>openSurveyTab($('pdfSurvey').value);$('pdfRole').onchange=()=>{pdfPage=1;pdfAnchor=null;openPdf()};$('prevPage').onclick=()=>{pdfPage=Math.max(1,pdfPage-1);renderPdf()};$('nextPage').onclick=()=>{pdfPage=Math.min(pdfDoc?.numPages||1,pdfPage+1);renderPdf()};$('pdfDown').onclick=()=>{pdfFit=false;pdfScale=Math.max(.5,pdfScale-.2);renderPdf()};$('pdfUp').onclick=()=>{pdfFit=false;pdfScale=Math.min(3,pdfScale+.2);renderPdf()};$('articleDown').onclick=()=>{articleScale=Math.max(.7,articleScale-.1);renderArticle()};$('articleUp').onclick=()=>{articleScale=Math.min(2,articleScale+.1);renderArticle()};loadHistory();
+$('run').onclick=start;loadModels();$('saveFeedback').onclick=saveFeedback;$('copyTab').onclick=showCopy;$('originalTab').onclick=showOriginal;$('pdfSurvey').onchange=()=>openSurveyTab($('pdfSurvey').value);$('pdfRole').onchange=()=>{pdfPage=1;pdfAnchor=null;openPdf()};$('prevPage').onclick=()=>{pdfPage=Math.max(1,pdfPage-1);renderPdf()};$('nextPage').onclick=()=>{pdfPage=Math.min(pdfDoc?.numPages||1,pdfPage+1);renderPdf()};$('pdfDown').onclick=()=>{pdfFit=false;pdfScale=Math.max(.5,pdfScale-.2);renderPdf()};$('pdfUp').onclick=()=>{pdfFit=false;pdfScale=Math.min(3,pdfScale+.2);renderPdf()};$('articleDown').onclick=()=>{articleScale=Math.max(.7,articleScale-.1);renderArticle()};$('articleUp').onclick=()=>{articleScale=Math.min(2,articleScale+.1);renderArticle()};loadHistory();
 // 화면 개편(2026-11-21): 관리자 보기 토글(브라우저에 기억), 입력 다시 열기, 폭 맞춤, 창 크기 변경 시 다시 맞춤
 function setAdmin(on){document.body.classList.toggle('admin',on);$('adminToggle').textContent=on?'관리자 보기 닫기':'관리자 보기 (검토 결과·정확도·History)';try{localStorage.setItem('nesdc-admin',on?'1':'0')}catch{}}
 try{setAdmin(localStorage.getItem('nesdc-admin')==='1')}catch{setAdmin(false)}
