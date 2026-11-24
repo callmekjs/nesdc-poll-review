@@ -88,7 +88,7 @@ try {
   fresh[0].article = { start: 9, end: 14, quote: "29.4%" };
   const result = await confirmNumbersWithAi(article, fresh, pdfs);
   assert.equal(result.state, "used");
-  assert.equal(result.model, "gpt-5");
+  assert.equal(result.model, "gpt-5-mini");
   assert.equal(sent.length, 1);
   assert.equal(sent[0].temperature, undefined);
   assert.ok(sent[0].max_completion_tokens >= 4000);

@@ -7,11 +7,12 @@ import { ownPollNames } from "./pollscope.mjs";
 
 // 2026-11-22 담당자 결정: 정답 PDF 칸 찾기 비교(84문항)에서 gpt-5-mini 80개·gpt-4.1-mini 63개 정답,
 // 가격은 검토 1건당 약 10원 대 7원이라 gpt-5-mini를 기본으로 쓴다(OPENAI_MODEL로 바꿀 수 있음).
-// 2026-11-24 담당자 결정: 실제 사용해 보니 gpt-5-mini 성능이 기대보다 낮아 기본 모델을 gpt-5로 바꿈.
-const DEFAULT_MODEL = process.env.OPENAI_MODEL || "gpt-5";
+// 2026-11-24 담당자 결정: 한때 gpt-5로 바꿨으나, 화면에서 모델을 고를 수 있게 되면서 기본은 다시 gpt-5-mini로 둔다
+// (더 정확한 검토가 필요하면 화면의 'AI 모델' 칸에서 gpt-5 등을 고른다).
+const DEFAULT_MODEL = process.env.OPENAI_MODEL || "gpt-5-mini";
 // 2026-11-24 담당자 요청: 코드를 고치지 않고 검토 화면에서 모델을 골라 검토할 수 있게 한다.
 // 고를 수 있는 목록은 AI_MODEL_CHOICES(쉼표로 구분)로 바꿀 수 있다. 목록에 없는 이름은 기본 모델로 검토한다.
-export const MODEL_CHOICES = [...new Set([DEFAULT_MODEL, ...(process.env.AI_MODEL_CHOICES || "gpt-5,gpt-5-mini,gpt-5.5,gpt-5.4,gpt-5.4-mini,gpt-4.1-mini")
+export const MODEL_CHOICES = [...new Set([DEFAULT_MODEL, ...(process.env.AI_MODEL_CHOICES || "gpt-5-mini,gpt-5,gpt-5.5,gpt-5.4,gpt-5.4-mini,gpt-4.1-mini")
   .split(",").map(name => name.trim()).filter(Boolean)])];
 // 검토 요청마다 고른 모델을 따로 기억한다(동시에 다른 모델로 검토하는 요청이 섞이지 않게).
 const modelScope = new AsyncLocalStorage();
