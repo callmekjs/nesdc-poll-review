@@ -18,7 +18,7 @@ export const TOTAL_ROW_LABELS = ["전체", "합계", "계", "총계", "Total", "
 export const ERROR_THRESHOLD = 4;
 
 const SKIP_CHAR = /[\s·・ㆍ/]/;
-const DASH_CHAR = /[～–—\-]/;
+const DASH_CHAR = /[～∼〜–—\-]/; // "18∼29세"(연합뉴스)처럼 물결표 모양이 다른 글자도 같은 범위 표시다
 
 export function squeeze(value) {
   let out = "";
@@ -285,6 +285,24 @@ const SAME_MEANING = [
   { title: /평가|국정|직무|시정|운영/, sides: [
     { column: /^긍정(?:평가)?$/, words: ["잘한다", "잘함", "잘하고있", "잘하는", "국정지지율", "국정지지도"] },
     { column: /^부정(?:평가)?$/, words: ["잘못한다", "잘못함", "잘못하고있", "잘못하는", "못한다", "못하고있"] },
+  ] },
+  // 한국갤럽처럼 평가 칸 이름이 '잘하고 있다'·'잘못하고 있다'인 표(2026-11-24 17369). 기사는 "긍정 평가·지지율"로 쓴다.
+  { title: /평가|국정|직무|시정|운영/, sides: [
+    { column: /^잘(?:하고있다|한다|함)$/, words: ["긍정평가", "긍정적으로평가", "긍정적평가", "긍정률", "국정지지율", "국정지지도", "대통령지지율", "지지율"] },
+    { column: /^잘못(?:하고있다|한다|함)$/, words: ["부정평가", "부정적으로평가", "부정적인평가", "부정적평가", "부정률"] },
+  ] },
+  { title: /평가|국정|직무|시정|운영/, sides: [
+    { column: /^의견유보$/, words: ["의견을유보", "판단을유보", "평가를유보"] },
+  ] },
+  // "정부 지원론 37%·정부 견제론 47%" ↔ 표 '현 정부 지원 여당 다수 당선'·'정부 견제 야당 다수 당선'(17369)
+  { title: /국회의원선거|총선/, sides: [
+    { column: /지원.*여당.*당선/, words: ["정부지원론", "지원론", "여당후보가많이당선", "여당승리"] },
+    { column: /견제.*야당.*당선/, words: ["정부견제론", "견제론", "야당후보가많이당선", "야당승리"] },
+  ] },
+  // "경기 낙관론 26%·비관론 38%" ↔ 표 '좋아질 것'·'나빠질 것'(17369)
+  { title: /전망/, sides: [
+    { column: /^좋아질것$/, words: ["낙관론", "낙관"] },
+    { column: /^나빠질것$/, words: ["비관론", "비관"] },
   ] },
   { title: /./, sides: [
     { column: /^찬성(?:한다|함)?$/, words: ["동의한다", "동의", "공감한다", "공감", "필요하다", "필요"] },
@@ -1100,10 +1118,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         columnVia = ordered ? "ordered" : "context";
       }
       // 표의 칸 이름을 하나도 못 찾았을 때만 같은 뜻 단어장을 본다. 단어와 숫자 사이에 다른 숫자가 없어야 한다.
+      // 단, "긍정 평가는 전주 대비 1%p 상승한 40%"처럼 사이에 낀 것이 지난 조사 대비 증감 값뿐이면 연결한다
+      // (칸 이름의 'aux' 연결과 같은 규칙, 2026-11-24 17369 연합뉴스 등 7개 기사).
       if (!column && !/^\s*동률/.test(articleText.slice(number.index + number.raw.length, sentence.end))
         && !/각각\s*$/.test(articleText.slice(sentence.start, number.index))) {
         const said = mentions.get(table).meanings.filter(m => m.start >= sStart && m.end <= nPos && nPos - m.end <= 30
-          && !numberPositions.some(p => p >= m.end && p < nPos)).at(-1);
+          && !realBetween.some(p => p >= m.end && p < nPos)).at(-1);
         if (said) { column = said; columnVia = "meaning"; }
       }
       // "60.6%는 '낮다'(매우 44.9%)"의 44.9%는 '매우 낮다' 칸이다. 표에 그 칸이 없으면 이 표와 비교하지 않는다(2026-11-22).

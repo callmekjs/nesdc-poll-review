@@ -219,6 +219,186 @@ def labelled_cells(table, grid, start, labels, samples, title, page_number, tabl
     return values
 
 
+PERIOD = re.compile(r"\d{4}년|\d{1,2}월\d주")
+HANJA = re.compile(r"\(?[㐀-鿿豈-﫿]+\)?")
+
+
+def no_hanja(text):
+    """'무당(無黨)층'·'무당층無黨層'·'경기(景氣)'처럼 한글 옆에 붙은 한자 표기를 뺀다(기사는 한글로만 쓴다)."""
+    return " ".join(HANJA.sub("", text).split())
+WEEK_ROW = re.compile(r"^\d{1,2}월\d주")
+
+
+def _inside(rect, left, top, right, bottom):
+    return left <= (rect[0] + rect[2]) / 2 < right and top <= (rect[1] + rect[3]) / 2 < bottom
+
+
+def _char_lines(chars):
+    """글자를 가로줄별로 묶는다(세로 가운데가 3pt 안이면 같은 줄)."""
+    lines = []
+    for char in sorted(chars, key=lambda c: ((c[1] + c[3]) / 2, c[0])):
+        middle = (char[1] + char[3]) / 2
+        if lines and abs(lines[-1]["y"] - middle) <= 3:
+            lines[-1]["chars"].append(char)
+        else:
+            lines.append({"y": middle, "chars": [char]})
+    for line in lines:
+        line["chars"].sort(key=lambda c: c[0])
+    return lines
+
+
+def _line_text(chars):
+    text, last = "", None
+    for x0, _, x1, _, c in chars:
+        if last is not None and x0 - last > 2:
+            text += " "
+        text += c
+        last = x1
+    return " ".join(text.split())
+
+
+def _page_chars(page):
+    chars = []
+    for block in page.get_text("rawdict")["blocks"]:
+        for line in block.get("lines", []):
+            for span in line["spans"]:
+                for char in span["chars"]:
+                    if char["c"].strip():
+                        chars.append((*char["bbox"], char["c"]))
+    return chars
+
+
+def _column_box(table, top, sub_row, col):
+    """칸의 가로 범위는 머리글 칸에서 잡는다(본문 칸은 여러 줄이 한 칸으로 합쳐져 있다)."""
+    for row in ([top + 1] if sub_row else []) + [top]:
+        cells = table.rows[row].cells
+        if col < len(cells) and cells[col]:
+            return cells[col]
+    return None
+
+
+def period_crosstab(page, table, grid, words, page_number, table_index):
+    """한국갤럽 교차집계표(17369): 왼쪽 위 칸이 '2026년 11월 3주', 바로 옆이 '조사완료 사례수'이고
+    지역별·성별처럼 한 칸 안에 여러 집단이 줄바꿈으로 쌓인 양식. 한 표에 두 문항이 좌우로 붙어
+    잡히기도 해서(18쪽) '사례수' 칸 묶음마다 따로 읽는다. 해당 양식이 아니면 None."""
+    # 그래프 글자가 맨 윗줄로 잡히는 쪽(14쪽)이 있어 '사례수' 머리글 줄을 앞 세 줄에서 찾는다.
+    top = next((r for r in range(min(3, len(grid))) if any("사례수" in squeezed(c) for c in grid[r])), None)
+    if top is None:
+        return None
+    head = grid[top]
+    width = len(head)
+    samples = [c for c in range(width) if "사례수" in squeezed(head[c])]
+    starts = [c for c in samples if c - 1 not in samples]
+    if not starts or any(c < 1 or not PERIOD.search(squeezed(head[c - 1])) for c in starts):
+        return None
+    # 표준오차·신뢰구간 표(6·7쪽)는 같은 추정치를 다시 싣는다. 읽으면 '어느 표의 40%인지' 모호해지므로 예전 방식에 맡긴다.
+    if any("표준오차" in squeezed(c) or "신뢰구간" in squeezed(c) for r in grid[:top + 2] for c in r):
+        return None
+    sub = grid[top + 1] if len(grid) > top + 2 else None
+    if sub is not None and (squeezed(sub[starts[0] - 1]) or not any(squeezed(c) for c in sub)):
+        sub = None
+    body = top + (2 if sub is not None else 1)
+    chars = None
+    values, seen = [], set()
+    block_left = table.bbox[0]
+    for block, start in enumerate(starts):
+        label_col = start - 1
+        end = starts[block + 1] - 1 if block + 1 < len(starts) else width
+        # 다음 묶음의 연도 칸('2026년')이 앞 묶음 끝에 붙어 있으면 그 칸부터 다음 묶음이다.
+        while end - 1 > start and PERIOD.search(squeezed(head[end - 1])):
+            end -= 1
+        columns, title = {}, ""
+        for col in range(start, end):
+            upper = " ".join(str(head[col] or "").split())
+            lower = " ".join(str(sub[col] or "").split()) if sub is not None else ""
+            if lower and upper and not title:
+                title = no_hanja(upper)  # 여러 칸에 걸친 윗머리글이 문항 제목이다("대통령 직무 수행 평가").
+            name = re.sub(r"[\s①-⑳()（）]", "", no_hanja(lower or upper))
+            if col in samples:
+                name = re.sub(r"\(?명\)?$", "", re.sub(r"[\s()]", "", upper))
+            box = _column_box(table, top, sub is not None, col)
+            if name and box and not name.startswith("Net"):
+                columns[col] = (name, box[0], box[2])
+        label_box = _column_box(table, top, False, label_col)
+        sample_box = _column_box(table, top, False, start)
+        left = block_left
+        # 다음 묶음은 이 묶음의 마지막 칸(값을 쓰지 않는 Net Score 칸 포함) 오른쪽에서 시작한다.
+        block_left = max([box[2] for col in range(start, end) for box in [_column_box(table, top, sub is not None, col)] if box]
+                         + [block_left])
+        if not title or not columns or not label_box or not sample_box:
+            continue
+        if chars is None:
+            chars = _page_chars(page)
+        period = squeezed(head[label_col])
+        index = table_index if block == 0 else 100 + table_index * 10 + block
+        lines = []
+        for row_index in range(body, len(grid)):
+            _, row_top, _, row_bottom = table.rows[row_index].bbox
+            # 집단 이름 칸의 왼쪽 경계는 앞 묶음의 끝(첫 묶음은 표 왼쪽 끝)이다. 연도 머리글 칸이
+            # 둘로 나뉘어 잡히면(18쪽 오른쪽 표) 머리글 칸 위치로는 이름 앞부분이 잘린다.
+            region = [c for c in chars if _inside(c, left, row_top, sample_box[0], row_bottom)]
+            lines.extend((row_top, row_bottom, line) for line in _char_lines(region))
+        # '지역별서울'·'대통령긍정 평가자'처럼 분류 이름이 왼쪽에 붙어 인쇄된다(낱말로도 붙어 있다).
+        # 분류 이름이 없는 줄이 대부분이므로, 가장 많은 줄이 시작하는 위치를 집단 이름의 시작으로 보고
+        # 그보다 왼쪽 글자(분류 이름)는 뺀다.
+        starts_x = [round(line["chars"][0][0]) for _, _, line in lines if not WEEK_ROW.match(squeezed(_line_text(line["chars"])))]
+        label_x = max(set(starts_x), key=starts_x.count) if starts_x else None
+        for row_top, row_bottom, line in lines:
+            text = _line_text(line["chars"])
+            kept = [c for c in line["chars"] if label_x is None or c[0] >= label_x - 0.5]
+            # '전체'는 분류 칸에 걸쳐 인쇄되므로 자르지 않는다.
+            whole = WEEK_ROW.match(squeezed(text)) or squeezed(text) in ("전체", "합계", "계")
+            label = no_hanja(text if whole or not kept else _line_text(kept))
+            for col, (column, left, right) in columns.items():
+                hits = [w for w in words if _inside(w["rect"], left, row_top, right, row_bottom)
+                        and abs((w["rect"][1] + w["rect"][3]) / 2 - line["y"]) <= 3]
+                if len(hits) != 1:
+                    continue
+                parsed = clean_number(hits[0]["text"])
+                if not parsed:
+                    continue
+                if col in samples:
+                    parsed["unit"] = "명"
+                if parsed["unit"] not in ("%", "명") or (parsed["unit"] == "%" and not 0 <= parsed["value"] <= 100):
+                    continue
+                # 표의 줄 경계가 겹쳐 같은 글자 줄이 두 번 잡히는 쪽(14쪽)이 있다. 같은 숫자는 한 번만 담는다.
+                key = (index, tuple(hits[0]["rect"]))
+                if key in seen:
+                    continue
+                seen.add(key)
+                values.append({
+                    **parsed, "context": f"{title} / {label} / {column}",
+                    "table_title": title, "row_label": label, "column_label": column,
+                    "page": page_number, "rect": hits[0]["rect"], "table_index": index,
+                    "source": "detected_table", "verified": False,
+                    "_period": period, "_trend": bool(WEEK_ROW.match(squeezed(label))),
+                })
+    return values
+
+
+def keep_current_period(values):
+    """갤럽 추이표(5월 3주, 6월 2주 …)는 지난 조사 값이다. 같은 문항의 교차표가 없을 때만
+    이번 조사 주차 줄을 '전체'로 남기고, 나머지 주차 줄은 버린다(지난 값과 이번 값이 섞이지 않게)."""
+    periods = [cell["_period"] for cell in values if "_period" in cell and not cell["_trend"]]
+    weeks = {m.group(0) for p in periods for m in [WEEK_ROW.search(re.sub(r"^\d{4}년", "", p))] if m}
+    # 같은 문항의 교차표에 '전체' 줄이 있으면 그 값이 이번 조사 값이고, 추이표 줄은 겹치므로 버린다.
+    crosstab_titles = {cell["table_title"] for cell in values
+                       if "_period" in cell and not cell["_trend"] and cell["row_label"] == "전체"}
+    kept = []
+    for cell in values:
+        if "_period" in cell:
+            trend = cell.pop("_trend")
+            cell.pop("_period")
+            if trend:
+                week = WEEK_ROW.match(squeezed(cell["row_label"])).group(0)
+                if len(weeks) != 1 or week not in weeks or cell["table_title"] in crosstab_titles:
+                    continue
+                cell["row_label"] = "전체"
+                cell["context"] = f"{cell['table_title']} / 전체 / {cell['column_label']}"
+        kept.append(cell)
+    values[:] = kept
+
+
 def resolve_continuations(values):
     """쪽을 넘어 머리글 없이 이어지는 표에 앞쪽 표의 제목과 칸 이름을 붙인다."""
     kept, last = [], None
@@ -302,6 +482,10 @@ def extract_range(raw, start, end):
                     section_title = printed_title
                     continue
                 if section_title and is_bar_chart(grid):
+                    continue
+                crosstab = period_crosstab(page, table, grid, words, index + 1, table_index)
+                if crosstab is not None:
+                    values.extend(crosstab)
                     continue
                 stacked = stacked_columns(grid)
                 if stacked:
@@ -433,6 +617,7 @@ def extract(raw, workers=None):
             parts = list(pool.map(_range_job, jobs))
         pages = [page for part_pages, _ in parts for page in part_pages]
         values = [cell for _, part_values in parts for cell in part_values]
+    keep_current_period(values)
     resolve_continuations(values)
     identify_tables(values)
     drop_repeated_tables(values)
