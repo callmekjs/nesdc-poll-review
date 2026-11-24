@@ -6,7 +6,8 @@ import { ownPollNames } from "./pollscope.mjs";
 
 // 2026-11-22 담당자 결정: 정답 PDF 칸 찾기 비교(84문항)에서 gpt-5-mini 80개·gpt-4.1-mini 63개 정답,
 // 가격은 검토 1건당 약 10원 대 7원이라 gpt-5-mini를 기본으로 쓴다(OPENAI_MODEL로 바꿀 수 있음).
-const PREFERRED_MODEL = process.env.OPENAI_MODEL || "gpt-5-mini";
+// 2026-11-24 담당자 결정: 실제 사용해 보니 gpt-5-mini 성능이 기대보다 낮아 기본 모델을 gpt-5로 바꿈.
+const PREFERRED_MODEL = process.env.OPENAI_MODEL || "gpt-5";
 const BASE = (process.env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
 
 // GPT-5·o 계열은 temperature를 받지 않고, 출력 한도에 '생각' 토큰까지 포함되므로 한도를 넉넉히 준다.

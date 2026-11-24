@@ -68,7 +68,7 @@ assert.equal(byId("number-4").aiCell, undefined);
 assert.ok(!findings.some(f => f.status === "수치 불일치"), "AI 결과로 빨강이 생기면 안 됨");
 assert.equal(stats.confirmed, 1);
 
-// 4) 요청 형식: gpt-5-mini 기본, temperature 없음, 표 값 미전송
+// 4) 요청 형식: gpt-5 기본, temperature 없음, 표 값 미전송
 process.env.OPENAI_API_KEY = "test-key";
 delete process.env.OPENAI_MODEL;
 const { confirmNumbersWithAi } = await import("../webservice/lib/ai.mjs");
@@ -88,7 +88,7 @@ try {
   fresh[0].article = { start: 9, end: 14, quote: "29.4%" };
   const result = await confirmNumbersWithAi(article, fresh, pdfs);
   assert.equal(result.state, "used");
-  assert.equal(result.model, "gpt-5-mini");
+  assert.equal(result.model, "gpt-5");
   assert.equal(sent.length, 1);
   assert.equal(sent[0].temperature, undefined);
   assert.ok(sent[0].max_completion_tokens >= 4000);
