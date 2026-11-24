@@ -668,7 +668,8 @@ function cellLabel(table, cell) {
 }
 
 const cellEvidence = cell => ({ role: "statistics", page: cell.page, rect: cell.rect, quote: cell.raw, method: "text",
-  table: cell.title, tableId: cell.tableId, row: cell.row_label || cell.row, column: cell.column_label || cell.column });
+  table: cell.title, tableId: cell.tableId, row: cell.row_label || cell.row, column: cell.column_label || cell.column,
+  ...(cell.source === "ai_page" ? { aiPage: true } : {}) });
 
 function evidenceCandidates(cells) {
   const pointers = new Map();
@@ -1270,14 +1271,20 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       : pick.rowSource === "default" ? " 하위집단 언급이 없어 전체(합계) 행과 비교했습니다." : "";
     const head = `기사 ${number.raw} ↔ 통계표 ${cell.raw} (${cellLabel(pick.table, cell)})`
       + (pick.tie ? " — 같은 행에서 ‘높다’와 ‘낮다’ 두 값 확인" : "");
-    const comparable = (cell.source === "detected_table" || !cell.source) && cell.rect;
+    // ai_page: AI가 쪽 그림을 읽고 프로그램이 글자 위치를 확인한 칸(lib/aipages.mjs). 값이 정확히 같을 때만 초록, 빨강 금지.
+    const aiPage = cell.source === "ai_page";
+    const comparable = (cell.source === "detected_table" || !cell.source || aiPage) && cell.rect;
     if (!comparable) return push({ pdf, comparisonReason: "cell_location_unverified", detail: `${head}. 표 구조를 확인하지 못한 값이라 직접 대조가 필요합니다.` });
 
     if (approximate) {
       return push({ pdf, comparisonReason: "approximate_expression", detail: `${head}. 기사에 어림값이나 범위가 쓰여 단일 값과 직접 대조하지 않았습니다.` });
     }
     const viaMeaning = pick.columnVia === "meaning";
-    if (diff <= tol && (!viaMeaning || diff < 1e-9)) {
+    // AI 칸은 표를 글(표 제목이 문장에 나옴)로 확정했거나 후보 표가 하나뿐일 때만 초록으로 본다. 두 표에 같은 이름의
+    // 칸이 있으면(긍정 이유·부정 이유의 '경제/민생') 값이 우연히 같은 다른 표 칸에 붙을 수 있기 때문이다.
+    const aiTableSure = !aiPage || new Set(candidates.map(c => c.table)).size === 1
+      || (pick.inSentence && !candidates.some(c => c.inSentence && c.table !== pick.table));
+    if (diff <= tol && ((!viaMeaning && !aiPage) || diff < 1e-9) && aiTableSure) {
       if (!pick.tie && surveyScope === "own") resolved.push({ index: number.index, end: anchor.end, sentence: sentenceIndex, paragraph: sentence.paragraph, cell });
       const meaningNote = viaMeaning ? ` 기사의 '${pick.saidAs}' 표현을 같은 뜻의 '${cell.column_label || cell.column}' 칸으로 보았습니다.` : "";
       return push({ pdf, status: "충족·일치", expected: cell.raw, difference: diff, detail: `${head} — 일치.${meaningNote}${rowNote}` });
@@ -1319,7 +1326,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       const named = new Set([...m.rows, ...m.looseRows, ...m.columns].filter(x => x.start >= sStart && x.end <= sEnd).map(x => x.key));
       return named.size && t.cells.some(c => c.unit === number.unit && Math.abs(c.value - number.value) <= tol && (named.has(c.row) || named.has(c.column)));
     })());
-    const confident = !otherPoll && !duplicateRow && !sameTableElsewhere.length && !altTable && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle && !crossTable && (pick.rowSource === "explicit"
+    const confident = !aiPage && !otherPoll && !duplicateRow && !sameTableElsewhere.length && !altTable && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle && !crossTable && (pick.rowSource === "explicit"
       || (pick.rowSource === "default" && !SUBGROUP_CUE.test(sentenceText) && !sameColumnElsewhere.length)
       || (pick.rowSource === "inherited" && !sameColumnElsewhere.length));
     if (diff >= ERROR_THRESHOLD && confident) {

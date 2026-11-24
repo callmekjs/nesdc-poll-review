@@ -23,7 +23,8 @@ export function buildAiTables(pdfs) {
   const tables = [];
   const byKey = new Map();
   for (const cell of pdfs?.statistics?.table_values || []) {
-    if (cell.unit !== "%" || !cell.rect || (cell.source && cell.source !== "detected_table")) continue;
+    // ai_page: AI가 쪽 그림을 읽고 프로그램이 위치를 확인한 칸(lib/aipages.mjs)도 고를 수 있게 한다.
+    if (cell.unit !== "%" || !cell.rect || (cell.source && cell.source !== "detected_table" && cell.source !== "ai_page")) continue;
     const row = clean(cell.row_label), column = clean(cell.column_label);
     if (!row || !column) continue;
     const key = cell.table_id || `${cell.page}:${cell.table_index}`;

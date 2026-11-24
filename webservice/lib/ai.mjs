@@ -280,3 +280,63 @@ export async function confirmNumbersWithAi(article, findings, pdfs) {
   const state = failed === batches.length ? "unavailable" : "used";
   return { state, model, asked: tasks.length, failed, usage, picks, tables, reason: state === "unavailable" ? lastError : undefined };
 }
+
+// 'AI 쪽 읽기'(2026-11-24, lib/aipages.mjs): 프로그램이 표로 못 읽은 결과통계표 쪽의 그림을 AI가 표로 옮겨 적는다.
+// AI 답은 그대로 쓰지 않고, 프로그램이 칸마다 PDF 글자 위치(줄 이름·머리글·값)를 확인한 것만 쓴다.
+export const PAGE_READ_VERSION = "page-read-v2";
+const PAGE_SYSTEM = "선거 여론조사 결과통계표 한 쪽의 그림을 받습니다. 그림 속 숫자 표를 모두 JSON으로 옮겨 적으세요. "
+  + "표는 보통 하나 이상 있습니다. 교차표(줄=응답자 집단, 칸=응답 항목)와 목록형 표(줄=응답 항목, 칸=비율 하나) 모두 적습니다. "
+  + "좌우나 위아래로 나란히 놓인 표는 각각 따로 적습니다. "
+  + "title: 표 위나 머리에 인쇄된 문항 제목. columns: 값이 들어 있는 칸의 머리글을 인쇄된 글자 그대로(두 줄이면 이어 붙임). "
+  + "rows[].label: 줄 이름을 인쇄된 글자 그대로. 줄 이름 앞의 '지역별'·'연령별' 같은 분류 이름은 빼고 집단 이름만 적습니다. "
+  + "rows[].values: columns 순서대로 인쇄된 숫자 그대로(% 기호가 있으면 함께). 빈칸은 빈 문자열. 계산·추측 금지. "
+  + "사례수·가중값 같은 사람 수 칸은 columns에서 빼고, '5월 3주'처럼 지난 기간 추이 줄은 rows에서 뺍니다. "
+  + "percent: 값이 비율(%)인 표면 true. 막대그래프·꺾은선그래프만 있고 숫자 표가 없을 때만 tables를 비웁니다.";
+const PAGE_SCHEMA = { type: "object", additionalProperties: false, required: ["tables"], properties: {
+  tables: { type: "array", items: { type: "object", additionalProperties: false, required: ["title", "percent", "columns", "rows"], properties: {
+    title: { type: "string" }, percent: { type: "boolean" }, columns: { type: "array", items: { type: "string" } },
+    rows: { type: "array", items: { type: "object", additionalProperties: false, required: ["label", "values"], properties: {
+      label: { type: "string" }, values: { type: "array", items: { type: "string" } },
+    } } },
+  } } },
+} };
+
+// images: [{page, images: [png(base64) 전체, 조각…]}] → { state, model, pages: [{page, state, tables}], usage }
+export async function readTablePagesWithAi(images) {
+  const model = PREFERRED_MODEL;
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!images?.length) return { state: "skipped", model, pages: [] };
+  if (process.env.NESDC_AI_PAGE_READ === "0") return { state: "off", model, pages: [] };
+  if (!apiKey) return { state: "unavailable", model, pages: [], reason: "OPENAI_API_KEY 환경 변수가 설정되지 않았습니다." };
+  const usage = { prompt: 0, completion: 0 };
+  let lastError = "";
+  const pages = await Promise.all(images.map(async image => {
+    try {
+      const response = await fetch(`${BASE}/chat/completions`, {
+        method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({ model, ...completionOptions(model, 5000),
+          messages: [{ role: "system", content: PAGE_SYSTEM }, { role: "user", content: [
+            { type: "text", text: `결과통계표 ${image.page}쪽입니다. 첫 그림은 쪽 전체, 다음 ${image.images.length - 1}장은 같은 쪽을 겹치게 나눠 확대한 조각`
+              + "(왼쪽 위, 오른쪽 위, 왼쪽 아래, 오른쪽 아래)입니다. 숫자는 확대 조각에서 읽고, 표 구조는 전체 그림으로 맞추세요. 이 쪽의 숫자 표를 모두 옮겨 적으세요." },
+            ...image.images.map(png => ({ type: "image_url", image_url: { url: `data:image/png;base64,${png}`, detail: "high" } })),
+          ] }],
+          response_format: { type: "json_schema", json_schema: { name: "page_tables", strict: true, schema: PAGE_SCHEMA } } }),
+        signal: AbortSignal.timeout(240000),
+      });
+      if (!response.ok) {
+        lastError = `OpenAI HTTP ${response.status}${response.status === 401 ? " (API 키 확인)" : ""}`;
+        return { page: image.page, state: "failed" };
+      }
+      const data = await response.json();
+      usage.prompt += data.usage?.prompt_tokens || 0; usage.completion += data.usage?.completion_tokens || 0;
+      const parsed = JSON.parse(data.choices?.[0]?.message?.content || "{}");
+      if (!Array.isArray(parsed.tables)) return { page: image.page, state: "failed" };
+      return { page: image.page, state: "ok", tables: parsed.tables };
+    } catch (error) {
+      lastError = String(error.message || error);
+      return { page: image.page, state: "failed" };
+    }
+  }));
+  const allFailed = pages.every(page => page.state !== "ok");
+  return { state: allFailed ? "unavailable" : "used", model, pages, usage, reason: allFailed ? lastError : undefined };
+}

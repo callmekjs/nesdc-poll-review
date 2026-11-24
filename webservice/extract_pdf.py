@@ -601,6 +601,38 @@ def identify_tables(values):
         previous = (page, identifier, title, columns, totals)
 
 
+def _png(page, clip, longest):
+    zoom = longest / max(clip.width, clip.height)
+    pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=clip, alpha=False)
+    return base64.b64encode(pix.tobytes("png")).decode("ascii")
+
+
+def render_pages(raw, numbers):
+    """AI가 볼 쪽 그림(PNG). 쪽 번호는 1부터. AI는 그림 한 장을 짧은 변 약 768점으로 줄여 보므로, 글자가 빽빽한
+    표는 쪽 전체 한 장만으로는 숫자가 뭉개진다. 그래서 글자가 있는 영역 전체 1장 + 겹치게 나눈 4조각(왼쪽 위·오른쪽 위·
+    왼쪽 아래·오른쪽 아래)을 함께 보낸다(2026-11-24)."""
+    out = []
+    with fitz.open(stream=raw, filetype="pdf") as doc:
+        for number in numbers:
+            if not 1 <= number <= doc.page_count:
+                continue
+            page = doc[number - 1]
+            words = page.get_text("words")
+            box = fitz.Rect(page.rect)
+            if words:
+                box = fitz.Rect(min(w[0] for w in words), min(w[1] for w in words), max(w[2] for w in words), max(w[3] for w in words))
+                box = (box + (-8, -8, 8, 8)) & page.rect
+            images = [_png(page, box, 2000)]
+            w, h, pad = box.width / 2, box.height / 2, 0.12
+            for row in range(2):
+                for col in range(2):
+                    tile = fitz.Rect(box.x0 + col * w - pad * w, box.y0 + row * h - pad * h,
+                                     box.x0 + (col + 1) * w + pad * w, box.y0 + (row + 1) * h + pad * h) & box
+                    images.append(_png(page, tile, 1600))
+            out.append({"page": number, "images": images})
+    return {"images": out}
+
+
 def extract(raw, workers=None):
     """쪽 묶음을 병렬로 추출한 뒤, 페이지 순서대로 이어지는 표의 위치를 정한다."""
     with fitz.open(stream=raw, filetype="pdf") as doc:
@@ -628,7 +660,11 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     try:
         payload = json.load(sys.stdin)
-        print(json.dumps(extract(base64.b64decode(payload["base64"], validate=True)), ensure_ascii=False))
+        raw = base64.b64decode(payload["base64"], validate=True)
+        if payload.get("render"):
+            print(json.dumps(render_pages(raw, [int(n) for n in payload["render"]][:8]), ensure_ascii=False))
+        else:
+            print(json.dumps(extract(raw), ensure_ascii=False))
     except Exception as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False))
         sys.exit(1)

@@ -12,7 +12,8 @@ import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
 import { NOISE_SELECTORS, readArticleInPage } from "./lib/articletext.mjs";
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
-import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, readImagesWithAi } from "./lib/ai.mjs";
+import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION } from "./lib/ai.mjs";
+import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
 import { applyImageReadings } from "./lib/aiimages.mjs";
 import { IMAGE_LIMITS, collectArticleImages, enlargeForAi, imageType, loadImagesInPage, watchImageResponses } from "./lib/articleimages.mjs";
@@ -91,7 +92,7 @@ async function pdfExtract(file) {
   if (extractCache.size > 30) extractCache.delete(extractCache.keys().next().value);
   return structuredClone(result);
 }
-function pdfExtractRaw(file) {
+function pdfExtractRaw(file, extra = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.env.PYTHON || "python", [join(root, "extract_pdf.py")],
       { windowsHide: true, env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
@@ -111,7 +112,7 @@ function pdfExtractRaw(file) {
         else resolve(parsed);
       } catch (error) { reject(new Error(`PDF 추출 실패: ${stderr || error.message}`)); }
     });
-    child.stdin.end(JSON.stringify({ base64: file.raw.toString("base64") }));
+    child.stdin.end(JSON.stringify({ base64: file.raw.toString("base64"), ...extra }));
   });
 }
 
@@ -234,7 +235,15 @@ const PDF_ROLES = ["registration", "questionnaire", "statistics"];
 const isPdf = file => file.raw.subarray(0, 5).equals(Buffer.from("%PDF-"));
 
 // 조사 하나를 판정한다. 다른 조사의 PDF는 넘기지 않고, AI에는 이 조사 구간의 기사 글만 보낸다.
-async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, profile, siblings, kind, wirelessPercentage, priorCases, timed }) {
+// 결과통계표에서 프로그램이 못 읽은 쪽을 AI가 그림으로 읽는다(lib/aipages.mjs). AI 답은 PDF·모델·지시문 판마다 저장해
+// 같은 PDF를 다시 검토할 때는 AI를 다시 부르지 않는다.
+function aiPageCache(file) {
+  const model = process.env.OPENAI_MODEL || "gpt-5";
+  const path = page => join(extractCacheDir, `${file.sha256}-aipage-${page}-${model.replace(/[^\w.-]/g, "_")}-${PAGE_READ_VERSION}.json`);
+  return { get: async page => JSON.parse(await readFile(path(page), "utf8")), set: (page, tables) => writeFile(path(page), JSON.stringify(tables)) };
+}
+
+async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, profile, siblings, kind, wirelessPercentage, priorCases, timed }) {
   const article = { ...baseArticle, ...(baseArticle.images ? { images: structuredClone(baseArticle.images) } : {}) };
   const spans = surveySpans(article.text, profile, siblings);
   const aiArticle = { ...article, text: spans.ownText };
@@ -243,6 +252,14 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, profile, sibling
     others: spans.others.map(other => ({ method: other.modes.join("·"), sample: other.sample })),
   } : null;
   const findings = await timed("compare", () => reviewSources({ article, pdfs, kind, siblings, wirelessPercentage }));
+  // 회색 숫자가 남았고 결과통계표에 못 읽은 쪽이 있으면, AI가 그 쪽을 읽고 프로그램이 위치를 확인한 칸으로 한 번 더 판정한다.
+  // 처음 판정에서 회색이던 숫자가 그 칸과 값이 정확히 같을 때만 초록으로 바꾼다(다른 판정은 그대로).
+  const pageRead = pdfs.statistics && statisticsFile ? await timed("aipages", () => addAiPageCells({
+    statistics: pdfs.statistics, findings, articleText: article.text,
+    render: async pages => (await pdfExtractRaw(statisticsFile, { render: pages })).images,
+    readPages: readTablePagesWithAi, cache: aiPageCache(statisticsFile),
+    rerun: tableValues => reviewSources({ article, pdfs: { ...pdfs, statistics: { ...pdfs.statistics, table_values: tableValues } }, kind, siblings, wirelessPercentage }),
+  }).catch(error => ({ state: "unavailable", reason: String(error.message || error), pages: [], cells: 0, adopted: 0 }))) : null;
   const ai = await timed("ai", async () => {
     const numericExamples = process.env.NESDC_AI_NUMBER_EVIDENCE === "1" && process.env.OPENAI_API_KEY ? verifiedNumericExamples() : [];
     const [suggestion, numeric, confirm, imageRead] = await Promise.all([
@@ -264,6 +281,7 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, profile, sibling
       suggestion.state = "used";
     }
     applyAiSuggestions(findings, suggestion, aiArticle, pdfs);
+    if (pageRead) suggestion.pageRead = pageRead;
     return suggestion;
   });
   return { article, findings, ai };
@@ -317,7 +335,7 @@ app.post("/api/reviews", async (req, res) => {
     if (imageFiles.length) article.images = imageFiles.map(({ raw, aiRaw, ...meta }) => meta);
     article.captured_at = new Date().toISOString();
     const priorCases = verifiedPriorCases(article.text);
-    const reviewed = await mapLimit(surveyPdfs, 2, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, profile: profiles[k],
+    const reviewed = await mapLimit(surveyPdfs, 2, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, statisticsFile: surveyFiles[k].statistics, profile: profiles[k],
       siblings: profiles.filter((_, other) => other !== k), kind, wirelessPercentage, priorCases, timed }));
     const ids = surveyFiles.map(() => randomUUID());
     // 조사마다 검토 기록을 따로 만들어 수정 의견·완료 표시·정확도를 그대로 쓴다. 묶음 정보로 탭을 만든다.
