@@ -57,4 +57,38 @@ const numberAt = (findings, text, quote, after) => findings.find(f => f.id.start
   assert.equal(stats.unanchored, 1);
 }
 
+// 4) 뜻 단어가 숫자 '뒤'에 붙은 경우("진보층의 66%의 지지도", "응답자의 40%가 긍정적으로 평가", "10%는 의견을 유보").
+//    같은 뜻 단어장 연결이므로 값이 똑같을 때만 초록, 다르면 회색(빨강 금지).
+{
+  const findings = judge(kyeonggi);
+  for (const [quote, after, row] of [["66%", "진보층의", "진보"], ["16%", "보수층은", "보수"]]) {
+    const f = numberAt(findings, kyeonggi, quote, after);
+    assert.equal(f.status, "충족·일치", `${quote} → ${f.detail}`);
+    assert.equal(f.pdf.row, row); assert.equal(f.pdf.column, "잘하고있다");
+  }
+  assert.equal(findings.filter(f => f.status === "수치 불일치").length, 0, "경기일보는 실제 오류가 없다");
+  // '지지' 한 단어("과반 이상의 지지")는 연결하지 않는다.
+  assert.notEqual(numberAt(findings, kyeonggi, "51%", "40대(").status, "충족·일치");
+
+  const news = judge(news00);
+  for (const [quote, after, column] of [["40%", "응답자의", "잘하고있다"], ["10%", "49%였으며", "의견유보"]]) {
+    const f = numberAt(news, news00, quote, after);
+    assert.equal(f.status, "충족·일치", `${quote} → ${f.detail}`);
+    assert.equal(f.pdf.row, "전체"); assert.equal(f.pdf.column, column);
+  }
+  assert.equal(news.filter(f => f.status === "수치 불일치").length, 0, "공공뉴스는 실제 오류가 없다");
+  const newsGreen = news.filter(f => f.id.startsWith("number-") && f.status === "충족·일치").length;
+  // 11쪽 이유 표는 운영에서 AI 쪽 읽기로만 읽혀 여기엔 없으므로 운영(25)보다 적다.
+  assert.ok(newsGreen >= 16, `사진 출처 수정 + 뒤 뜻 단어: 초록 ${newsGreen}`);
+
+  // 값이 다르면 회색(빨강 금지)
+  for (const [text, quote] of [["이념 성향 별로는 진보층의 61%의 지지도를 보였다.", "61%"], ["응답자의 43%가 긍정적으로 평가했다.", "43%"]]) {
+    const f = judge(text).find(x => x.article?.quote === quote);
+    assert.equal(f.status, "추가 확인 필요", text);
+  }
+  // 숫자와 뜻 단어 사이에 다른 숫자가 끼면 연결하지 않는다.
+  const between = "응답은 40%, 49%의 긍정 평가로 나뉘었다.";
+  assert.notEqual(judge(between).find(x => x.article?.quote === "40%")?.pdf?.column, "잘하고있다");
+}
+
 console.log("feedback 2026-11-25 regression passed");

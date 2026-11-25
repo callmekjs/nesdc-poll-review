@@ -288,7 +288,7 @@ const SAME_MEANING = [
   ] },
   // 한국갤럽처럼 평가 칸 이름이 '잘하고 있다'·'잘못하고 있다'인 표(2026-11-24 17369). 기사는 "긍정 평가·지지율"로 쓴다.
   { title: /평가|국정|직무|시정|운영/, sides: [
-    { column: /^잘(?:하고있다|한다|함)$/, words: ["긍정평가", "긍정적으로평가", "긍정적평가", "긍정률", "국정지지율", "국정지지도", "대통령지지율", "지지율"] },
+    { column: /^잘(?:하고있다|한다|함)$/, words: ["긍정평가", "긍정적으로평가", "긍정적평가", "긍정률", "국정지지율", "국정지지도", "대통령지지율", "지지율", "지지도"] },
     { column: /^잘못(?:하고있다|한다|함)$/, words: ["부정평가", "부정적으로평가", "부정적인평가", "부정적평가", "부정률"] },
   ] },
   { title: /평가|국정|직무|시정|운영/, sides: [
@@ -1142,7 +1142,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         && !/각각\s*$/.test(articleText.slice(sentence.start, number.index))) {
         const said = mentions.get(table).meanings.filter(m => m.start >= sStart && m.end <= nPos && nPos - m.end <= 30
           && !realBetween.some(p => p >= m.end && p < nPos)).at(-1);
-        if (said) { column = said; columnVia = "meaning"; }
+        // 앞에 없으면 숫자 '바로 뒤'에 조사만 끼고 붙은 뜻 단어("66%의 지지도", "40%가 긍정적으로 평가", "10%는 의견을 유보")
+        // — 2026-11-25 경기일보·공공뉴스. 숫자와 단어 사이에 다른 숫자가 끼면 위 정규식에서 걸러진다. 같은 'meaning' 연결이라
+        // 값이 똑같을 때만 초록, 다르면 회색이다(빨강 금지).
+        const saidAfter = !said && mentions.get(table).meanings.find(m => m.start >= nEnd && m.end <= sEnd
+          && /^[)\]'"’”]*(?:의|가|는|은|이|로|으로|를|을)?$/.test(compact.slice(nEnd, m.start)));
+        if (said || saidAfter) { column = said || saidAfter; columnVia = "meaning"; }
       }
       // "60.6%는 '낮다'(매우 44.9%)"의 44.9%는 '매우 낮다' 칸이다. 표에 그 칸이 없으면 이 표와 비교하지 않는다(2026-11-22).
       const intensity = compact.slice(Math.max(0, nPos - 6), nPos).match(/(매우|대체로|다소|약간|전혀|별로|아주)$/)?.[1];
