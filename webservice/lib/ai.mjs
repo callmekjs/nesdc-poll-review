@@ -175,6 +175,7 @@ export async function suggestNumericEvidence(article, findings, verifiedExamples
 // NESDC_AI_NUMBER_CONFIRM=0이면 끈다.
 const CONFIRM_SYSTEM = "여론조사 보도 기사의 지정된 수치(target)가 결과통계표의 어느 칸인지 찾으세요. tables에는 표 제목·행(집단) 이름·열(응답) 이름만 있고 값은 없습니다. "
   + "각 항목마다 table_id, row, column을 tables에 적힌 이름 그대로 고르세요. 집단 언급이 없으면 '전체' 행입니다. "
+  + "기사 문장에 정당 이름이 없으면 정당 지지도 표의 정당 칸을 고르지 마세요. "
   + "지난 조사 값, 지난 조사 대비 증감, 다른 조사 값이거나 어느 칸인지 하나로 좁힐 수 없으면 table_id를 -1로 하세요.";
 const CONFIRM_SCHEMA = { type: "object", additionalProperties: false, required: ["answers"], properties: { answers: { type: "array", items: {
   type: "object", additionalProperties: false, required: ["id", "table_id", "row", "column"],

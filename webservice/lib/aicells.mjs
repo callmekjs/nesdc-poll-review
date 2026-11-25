@@ -10,6 +10,8 @@ const ELIGIBLE_REASONS = new Set([
 ]);
 export const AI_CONFIRM_LIMIT = 60;
 
+import { columnForms, segments, squeeze } from "./numbers.mjs";
+
 const clean = value => String(value ?? "").replace(/\s+/g, " ").trim();
 
 export function aiConfirmTargets(findings) {
@@ -46,9 +48,22 @@ const cellKey = pdf => pdf && `${pdf.page}/${(pdf.rect || []).join(",")}`;
 // AI는 앞 200자·뒤 150자를 보므로, 그 안의 같은 값 숫자를 따라 고를 수 있다(앞 숫자를 잘못 복사한 기사 오류와 같은 모양).
 const NEARBY = 300;
 
+// 정당 지지도 표의 정당 칸인데 그 정당 이름(줄임말 포함)이 같은 문장·앞 문장에 없으면 true (2026-11-25 경기일보).
+// "▲경기·인천(44%)의 지지율"을 AI가 정당 지지도 표 '인천/경기 / 더불어민주당'(44%)에 맞춰 우연히 값이 같아 거짓 초록이 됐다.
+const NOT_PARTY = /무당|없|모름|기타|이외|무응답|합계|전체|사례수|유보/;
+function unanchoredParty(table, column, finding, sentences, articleText) {
+  if (!articleText || !/정당/.test(table.title) || NOT_PARTY.test(column)) return false;
+  const at = sentences.findIndex(s => finding.article.start >= s.start && finding.article.start < s.end);
+  if (at < 0) return false;
+  const near = squeeze(articleText.slice(sentences[Math.max(0, at - 1)].start, sentences[at].end));
+  return !columnForms(squeeze(column)).some(form => near.includes(form));
+}
+
 // AI가 고른 칸을 검증해 적용한다. picks: [{id, table_id, row, column}]
-export function applyAiCellPicks(findings, picks, tables) {
-  const stats = { confirmed: 0, mismatched: 0, unusable: 0, duplicate: 0 };
+// articleText를 주면 정당 칸 이름 확인(unanchoredParty)도 한다.
+export function applyAiCellPicks(findings, picks, tables, articleText = "") {
+  const stats = { confirmed: 0, mismatched: 0, unusable: 0, duplicate: 0, unanchored: 0 };
+  const sentences = articleText ? segments(articleText) : [];
   const eligible = new Set(aiConfirmTargets(findings).map(f => f.id));
   const resolved = [];
   for (const pick of picks || []) {
@@ -63,6 +78,10 @@ export function applyAiCellPicks(findings, picks, tables) {
     // 같은 이름의 행·열이 한 표에 여러 번 있고 값이 다르면 어느 칸인지 정할 수 없다.
     if (values.length !== 1) { stats.unusable++; continue; }
     const cell = cells[0];
+    if (unanchoredParty(table, column, finding, sentences, articleText)) {
+      finding.detail += ` AI가 고른 정당 칸(${table.title} / ${row} / ${column})이 기사 문장에 나오지 않아 직접 확인이 필요합니다.`;
+      stats.unanchored++; continue;
+    }
     const pdf = { role: "statistics", page: cell.page, rect: cell.rect, quote: cell.raw, method: "text",
       table: table.title, tableId: table.key, row, column };
     resolved.push({ finding, cell, pdf, where: `${table.title} / ${row} / ${column}, ${cell.page}쪽`,

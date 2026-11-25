@@ -43,6 +43,29 @@ assert.ok(!tables[0].columns.includes("사례수"), "사례수(명) 열은 제�
   assert.equal(finding.pdf.table, "질문 A");
 }
 
+// 2-1) 정당 지지도 표의 정당 칸은 그 정당 이름(줄임말 포함)이 같은 문장이나 앞 문장에 있을 때만 초록(2026-11-25 경기일보).
+//      "▲경기·인천(41.2%)의 지지율"처럼 정당 이름이 없는 문장을 AI가 정당 칸에 맞추면 값이 우연히 같아도 거짓 초록이다.
+{
+  const at = (text, quote) => ({ ...gray("number-0", quote), article: { start: text.indexOf(quote), end: text.indexOf(quote) + quote.length, quote } });
+  const party = tables.findIndex(t => t.title === "정당 지지도");
+  const pick = [{ id: "number-0", table_id: party, row: "전체", column: "더불어민주당" }];
+  const noName = "권역별로 살펴보면 ▲경기·인천(41.2%) ▲서울(34%)의 지지율을 보였다.";
+  const f1 = at(noName, "41.2%");
+  const s1 = applyAiCellPicks([f1], pick, tables, noName);
+  assert.equal(f1.status, "추가 확인 필요");
+  assert.equal(s1.unanchored, 1);
+  assert.match(f1.detail, /정당 칸.*기사 문장에 나오지 않아/);
+  for (const text of ["정당 지지도는 민주당과 국민의힘이 각각 41.2%, 28%를 기록했다.", "민주당이 앞섰다. 지지율은 41.2%였다."]) {
+    const f2 = at(text, "41.2%");
+    applyAiCellPicks([f2], pick, tables, text);
+    assert.equal(f2.status, "충족·일치", text);
+  }
+  // 기사 글을 넘기지 않으면 예전과 같다(이 조건을 쓰지 않음).
+  const f3 = at(noName, "41.2%");
+  applyAiCellPicks([f3], pick, tables);
+  assert.equal(f3.status, "충족·일치");
+}
+
 // 3) 검증: 값이 같을 때만 초록
 const stats = applyAiCellPicks(findings, [
   { id: "number-0", table_id: 0, row: "전체", column: "이대통령" },          // 29.4 = 29.4 → 초록

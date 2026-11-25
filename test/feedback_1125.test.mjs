@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { pollScope } from "../webservice/lib/pollscope.mjs";
 import { segments } from "../webservice/lib/numbers.mjs";
 import { reviewSources } from "../webservice/lib/review.mjs";
+import { buildAiTables, applyAiCellPicks } from "../webservice/lib/aicells.mjs";
+import { spawnSync } from "node:child_process";
 
 const FIX = join(import.meta.dirname, "fixtures", "17369");
 const own = ["한국갤럽조사연구소", "한국갤럽자체조사", "한국갤럽홈페이지"];
@@ -32,5 +34,27 @@ const dateOf = text => reviewSources({ article: { text }, pdfs: regOnly, kind: "
 assert.equal(dateOf(kyeonggi.replace("17∼19일", "17~19일")).status, "충족·일치", "기준: ~ 표기");
 assert.equal(dateOf(kyeonggi).status, "충족·일치", dateOf(kyeonggi).detail);
 assert.equal(dateOf(kyeonggi.replace("17∼19일", "17〜19일")).status, "충족·일치");
+
+// 결과통계표(17369_3.pdf)를 읽는다.
+const extracted = spawnSync(process.env.PYTHON || "python", [join(import.meta.dirname, "..", "webservice", "extract_pdf.py")], {
+  input: JSON.stringify({ base64: readFileSync(join(FIX, "17369_3.pdf")).toString("base64") }), encoding: "utf8", maxBuffer: 100 * 1024 * 1024,
+});
+assert.equal(extracted.status, 0, extracted.stderr);
+const pdfs = { registration, questionnaire: { pages: [] }, statistics: JSON.parse(extracted.stdout) };
+const judge = text => reviewSources({ article: { text }, pdfs, kind: "citation" });
+const numberAt = (findings, text, quote, after) => findings.find(f => f.id.startsWith("number-") && f.article.start === text.indexOf(quote, text.indexOf(after)));
+
+// 3) 운영에서 AI가 "▲경기·인천(44%)…의 지지율"을 13쪽 정당 지지도 '인천/경기 / 더불어민주당'(44%)에 맞춰 거짓 초록이 됐다.
+{
+  const findings = judge(kyeonggi);
+  const target = numberAt(findings, kyeonggi, "44%", "▲경기·인천");
+  assert.equal(target.status, "추가 확인 필요");
+  const tables = buildAiTables(pdfs);
+  const party = tables.findIndex(t => t.page === 13 && /정당/.test(t.title) && t.rows.includes("인천/경기"));
+  assert.ok(party >= 0, "13쪽 정당 지지도 표");
+  const stats = applyAiCellPicks(findings, [{ id: target.id, table_id: party, row: "인천/경기", column: "더불어민주당" }], tables, kyeonggi);
+  assert.equal(target.status, "추가 확인 필요");
+  assert.equal(stats.unanchored, 1);
+}
 
 console.log("feedback 2026-11-25 regression passed");

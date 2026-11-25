@@ -83,7 +83,7 @@ const COLUMN_ALIASES = {
 
 const STRENGTH_PREFIX = /^(?:매우|대체로|다소|약간|전혀|별로|조금|아주|정말|어느정도|그다지|비교적)/;
 
-function columnForms(column) {
+export function columnForms(column) {
   const base = column.replace(/\(.*?\)/g, "").replace(/[+]/g, "");
   const forms = new Set([column, base]);
   const responseLabel = column.replace(/[()+]/g, "");
