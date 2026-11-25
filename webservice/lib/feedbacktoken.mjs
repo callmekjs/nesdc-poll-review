@@ -4,7 +4,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 
 export const FEEDBACK_TOKEN_HASHES = [
-  "4e58523f52330a5663ab4254d02b082dfe36a1522e1db6bd2d715a8da2a54f8a", // 2026-11-25 담당자 PC(C:NESDC_projecteedback-inbox.token)
+  "4e58523f52330a5663ab4254d02b082dfe36a1522e1db6bd2d715a8da2a54f8a", // 2026-11-25 담당자 PC(feedback-inbox/.token)
 ];
 
 // 열쇠로 열 수 있는 곳: 새 의견 수 보기, 새 의견 꾸러미 받기(server.mjs에서 '새 의견만'으로 고정)
