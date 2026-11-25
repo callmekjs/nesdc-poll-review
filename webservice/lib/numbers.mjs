@@ -900,7 +900,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
   const ownNames = ownPollNames(pdfs);
   sentences.forEach((s, k) => {
     const text = articleText.slice(s.start, s.end);
-    for (const m of text.matchAll(/(?:\d{1,2}\s*월\s*)?\d{1,2}\s*(?:일?\s*[~～\-–]|일\s*(?:부터|에서))\s*(?:\d{1,2}\s*월\s*)?\d{1,2}\s*일|\d{1,2}\s*월\s*\d{1,2}\s*일/g)) {
+    for (const m of text.matchAll(/(?:\d{1,2}\s*월\s*)?\d{1,2}\s*(?:일?\s*[~～∼〜\-–]|일\s*(?:부터|에서))\s*(?:\d{1,2}\s*월\s*)?\d{1,2}\s*일|\d{1,2}\s*월\s*\d{1,2}\s*일/g)) {
       const around = text.slice(m.index + m[0].length, m.index + m[0].length + 60);
       if (!/조사|실시|진행|물었|물은|대상/.test(around) || /발표|공표|보도|공개/.test(around.slice(0, 12))) continue;
       const check = compareSurveyDate(m[0].replace(/일\s*에서/, "일부터"), pdfs);
@@ -1440,7 +1440,7 @@ function datesFrom(text) {
   if (!days.size) {
     for (const m of text.matchAll(/(20\d{2})\s*년/g)) years.add(Number(m[1]));
     for (const m of text.matchAll(/(\d{1,2})\s*월/g)) months.add(Number(m[1]));
-    for (const m of text.matchAll(/(\d{1,2})\s*(?:일?\s*[~～\-–]|일\s*부터)\s*(?:\d{1,2}\s*월\s*)?(\d{1,2})\s*일/g)) {
+    for (const m of text.matchAll(/(\d{1,2})\s*(?:일?\s*[~～∼〜\-–]|일\s*부터)\s*(?:\d{1,2}\s*월\s*)?(\d{1,2})\s*일/g)) {
       const [a, b] = [Number(m[1]), Number(m[2])];
       if (b >= a && b - a <= 7) for (let d = a; d <= b; d++) days.add(d);
     }

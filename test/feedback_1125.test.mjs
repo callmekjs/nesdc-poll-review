@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pollScope } from "../webservice/lib/pollscope.mjs";
 import { segments } from "../webservice/lib/numbers.mjs";
+import { reviewSources } from "../webservice/lib/review.mjs";
 
 const FIX = join(import.meta.dirname, "fixtures", "17369");
 const own = ["한국갤럽조사연구소", "한국갤럽자체조사", "한국갤럽홈페이지"];
@@ -22,5 +23,14 @@ for (const credit of ["<사진=연합뉴스>", "<사진제공=청와대>", "<사
 const mixed = "한국갤럽 조사에서 40%였다. <아시아경제>가 의뢰한 조사에서는 35%였다.";
 assert.equal(scopeOf(mixed).multi, true);
 assert.equal(scopeOf(mixed).at(mixed.indexOf("35%")), "other");
+
+// 2) 조사일자 "17∼19일"의 ∼(U+223C)도 날짜 범위 표시다(경기일보 20261120580112).
+const registration = JSON.parse(readFileSync(join(FIX, "registration.json"), "utf8"));
+const kyeonggi = readFileSync(join(FIX, "kyeonggi_article.txt"), "utf8");
+const regOnly = { registration, questionnaire: { pages: [] }, statistics: { pages: [], table_values: [] } };
+const dateOf = text => reviewSources({ article: { text }, pdfs: regOnly, kind: "citation" }).find(f => f.id === "check-date");
+assert.equal(dateOf(kyeonggi.replace("17∼19일", "17~19일")).status, "충족·일치", "기준: ~ 표기");
+assert.equal(dateOf(kyeonggi).status, "충족·일치", dateOf(kyeonggi).detail);
+assert.equal(dateOf(kyeonggi.replace("17∼19일", "17〜19일")).status, "충족·일치");
 
 console.log("feedback 2026-11-25 regression passed");
