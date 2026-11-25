@@ -3,7 +3,9 @@
 // 열쇠를 바꾸거나 끊으려면 아래 목록을 고쳐 배포한다. 시험·임시용으로는 환경변수 FEEDBACK_TOKEN_SHA256(쉼표 목록)도 받는다.
 import { createHash, timingSafeEqual } from "node:crypto";
 
-export const FEEDBACK_TOKEN_HASHES = [];
+export const FEEDBACK_TOKEN_HASHES = [
+  "4e58523f52330a5663ab4254d02b082dfe36a1522e1db6bd2d715a8da2a54f8a", // 2026-11-25 담당자 PC(C:NESDC_projecteedback-inbox.token)
+];
 
 // 열쇠로 열 수 있는 곳: 새 의견 수 보기, 새 의견 꾸러미 받기(server.mjs에서 '새 의견만'으로 고정)
 const ROUTES = new Set(["GET /api/notes/counts", "POST /api/feedback-bundle"]);
