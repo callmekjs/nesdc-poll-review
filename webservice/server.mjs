@@ -20,6 +20,7 @@ import { applyImageReadings } from "./lib/aiimages.mjs";
 import { IMAGE_LIMITS, collectArticleImages, enlargeForAi, imageType, loadImagesInPage, watchImageResponses } from "./lib/articleimages.mjs";
 import { verifiedNumericLocation } from "./lib/numeric_examples.mjs";
 import { createLogin, passwordProblem } from "./lib/auth.mjs";
+import { feedbackAgent } from "./lib/feedbacktoken.mjs";
 import { surveyProfile, surveySpans } from "./lib/surveys.mjs";
 import { SURVEY_LIMITS, surveyProblems } from "./public/surveygroups.mjs";
 import { noteContext, cleanNoteText, bundleEntries } from "./lib/feedbackbundle.mjs";
@@ -68,7 +69,11 @@ if (process.env.APP_PASSWORD) {
   app.get("/login", login.showLogin);
   app.post("/login", express.urlencoded({ extended: false, limit: "4kb" }), login.submitLogin);
   app.post("/logout", login.logout);
-  app.use(login.guard);
+  // 의견 전용 열쇠를 가진 자동 확인 작업은 '새 의견 수'와 '새 의견 꾸러미'만 로그인 없이 쓴다(lib/feedbacktoken.mjs).
+  app.use((req, res, next) => {
+    if (feedbackAgent(req)) { req.feedbackAgent = true; return next(); }
+    return login.guard(req, res, next);
+  });
   app.get("/api/session", (_req, res) => res.json({ login: true }));
 }
 app.use(express.json({ limit: "65mb" }));
@@ -487,7 +492,7 @@ async function reviewFiles(id) {
   return files;
 }
 app.post("/api/feedback-bundle", async (req, res) => {
-  const scope = req.body?.scope === "all" ? "all" : "new";
+  const scope = req.body?.scope === "all" && !req.feedbackAgent ? "all" : "new";
   const notes = db.prepare(scope === "new" ? "SELECT * FROM notes WHERE exported_at IS NULL ORDER BY created_at" : "SELECT * FROM notes ORDER BY created_at").all().map(noteRow);
   const corrections = db.prepare("SELECT * FROM feedback ORDER BY created_at").all();
   const ids = new Set(notes.map(n => n.review_id));
