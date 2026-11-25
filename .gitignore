@@ -8,3 +8,4 @@ webservice/__pycache__/
 examples/*.findings.json
 examples/*.findings.csv
 .env
+feedback-inbox/

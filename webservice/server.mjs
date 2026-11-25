@@ -5,7 +5,7 @@ import { guardedGoto } from "./lib/urlguard.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { spawn } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
-import { mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdir, writeFile, readFile, readdir, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
@@ -22,6 +22,8 @@ import { verifiedNumericLocation } from "./lib/numeric_examples.mjs";
 import { createLogin, passwordProblem } from "./lib/auth.mjs";
 import { surveyProfile, surveySpans } from "./lib/surveys.mjs";
 import { SURVEY_LIMITS, surveyProblems } from "./public/surveygroups.mjs";
+import { noteContext, cleanNoteText, bundleEntries } from "./lib/feedbackbundle.mjs";
+import { makeZip } from "./lib/zip.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const dataDir = process.env.NESDC_DATA_DIR || join(root, "data");
@@ -44,6 +46,13 @@ db.exec(`PRAGMA journal_mode=WAL;
 if (!db.prepare("PRAGMA table_info(reviews)").all().some(row => row.name === "completed_at")) db.exec("ALTER TABLE reviews ADD COLUMN completed_at TEXT");
 // 도구가 아예 표시하지 못한 수치·항목 수(담당자 입력) — 정확도의 분모·오답에 더한다.
 if (!db.prepare("PRAGMA table_info(reviews)").all().some(row => row.name === "missed_count")) db.exec("ALTER TABLE reviews ADD COLUMN missed_count INTEGER DEFAULT 0");
+// 담당자 의견(2026-11-25): 화면 어디서나 자유롭게 적는 글. Claude가 꾸러미로 내려받아 읽고 프로그램을 고친다.
+// exported_at: 마지막으로 꾸러미에 담겨 내려받은 때 — "새 의견만" 내려받기에 쓴다.
+db.exec(`CREATE TABLE IF NOT EXISTS notes (
+    id TEXT PRIMARY KEY, review_id TEXT NOT NULL, created_at TEXT NOT NULL, text TEXT NOT NULL,
+    context_json TEXT NOT NULL DEFAULT '{}', exported_at TEXT,
+    FOREIGN KEY(review_id) REFERENCES reviews(id)
+  );`);
 for (const column of ["wrong_location", "corrected_location"]) {
   if (!db.prepare("PRAGMA table_info(feedback)").all().some(row => row.name === column)) db.exec(`ALTER TABLE feedback ADD COLUMN ${column} TEXT`);
 }
@@ -385,7 +394,8 @@ app.get("/api/reviews", (_req, res) => {
 app.get("/api/reviews/:id", (req, res) => {
   const row = db.prepare("SELECT result_json, completed_at, missed_count FROM reviews WHERE id=?").get(req.params.id);
   if (!row) return res.status(404).json({ error: "검토 이력이 없습니다." });
-  res.json({ ...JSON.parse(row.result_json), completed_at: row.completed_at || null, missed_count: row.missed_count || 0, feedback: db.prepare("SELECT * FROM feedback WHERE review_id=? ORDER BY created_at DESC").all(req.params.id) });
+  res.json({ ...JSON.parse(row.result_json), completed_at: row.completed_at || null, missed_count: row.missed_count || 0, feedback: db.prepare("SELECT * FROM feedback WHERE review_id=? ORDER BY created_at DESC").all(req.params.id),
+    notes: reviewNotes(req.params.id) });
 });
 app.get("/api/reviews/:id/files/:role", async (req, res) => {
   if (!/^[0-9a-f-]{36}$/.test(req.params.id) || !["registration", "questionnaire", "statistics", "articlePdf"].includes(req.params.role)) return res.sendStatus(404);
@@ -440,6 +450,73 @@ app.post("/api/reviews/:id/complete", (req, res) => {
   if (!Number.isInteger(missed) || missed < 0 || missed > 1000) return res.status(400).json({ error: "표시 못한 개수는 0 이상의 정수로 적어 주세요." });
   db.prepare("UPDATE reviews SET completed_at=?, missed_count=? WHERE id=?").run(completedAt, completedAt ? missed : 0, req.params.id);
   res.json({ id: req.params.id, completed_at: completedAt, missed_count: completedAt ? missed : 0 });
+});
+const noteRow = row => ({ id: row.id, review_id: row.review_id, created_at: row.created_at, text: row.text, context: JSON.parse(row.context_json || "{}"), exported_at: row.exported_at || null });
+function reviewNotes(id) { return db.prepare("SELECT * FROM notes WHERE review_id=? ORDER BY created_at DESC").all(id).map(noteRow); }
+function noteCounts() { return db.prepare("SELECT COUNT(*) AS total, COALESCE(SUM(exported_at IS NULL), 0) AS fresh FROM notes").get(); }
+app.post("/api/reviews/:id/notes", (req, res) => {
+  const row = db.prepare("SELECT result_json FROM reviews WHERE id=?").get(req.params.id);
+  if (!row) return res.status(404).json({ error: "검토 이력이 없습니다." });
+  try {
+    const text = cleanNoteText(req.body?.text);
+    const findingId = typeof req.body?.finding_id === "string" ? req.body.finding_id : null;
+    const note = { id: randomUUID(), review_id: req.params.id, created_at: new Date().toISOString(), text,
+      context: noteContext(JSON.parse(row.result_json), findingId, req.body?.view), exported_at: null };
+    db.prepare("INSERT INTO notes (id, review_id, created_at, text, context_json) VALUES (?, ?, ?, ?, ?)").run(note.id, note.review_id, note.created_at, note.text, JSON.stringify(note.context));
+    res.json({ note, counts: noteCounts() });
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+app.delete("/api/reviews/:id/notes/:noteId", (req, res) => {
+  const done = db.prepare("DELETE FROM notes WHERE id=? AND review_id=?").run(req.params.noteId, req.params.id);
+  if (!done.changes) return res.status(404).json({ error: "의견을 찾지 못했습니다." });
+  res.json({ counts: noteCounts() });
+});
+app.get("/api/notes/counts", (_req, res) => res.json(noteCounts()));
+// 의견 꾸러미 내려받기: scope "new"는 아직 안 내려받은 의견이 있는 사례만, "all"은 의견·담당자 수정이 있는 모든 사례.
+// 같은 기사의 다른 조사(묶음)도 함께 넣어 기사 전체를 재현할 수 있게 한다.
+const BUNDLE_FILE = { registration: "registration.pdf", questionnaire: "questionnaire.pdf", statistics: "statistics.pdf", articlePdf: "article.pdf", articleHtml: "article.html" };
+async function reviewFiles(id) {
+  const names = await readdir(join(dataDir, id)).catch(() => []);
+  const files = [];
+  for (const name of names.sort()) {
+    const raw = await readFile(join(dataDir, id, name)).catch(() => null);
+    if (!raw) continue;
+    if (BUNDLE_FILE[name]) files.push({ name: BUNDLE_FILE[name], data: raw });
+    else if (/^image-\d$/.test(name)) { const type = imageType(raw); if (type) files.push({ name: `${name}.${type.split("/")[1].replace("jpeg", "jpg")}`, data: raw }); }
+  }
+  return files;
+}
+app.post("/api/feedback-bundle", async (req, res) => {
+  const scope = req.body?.scope === "all" ? "all" : "new";
+  const notes = db.prepare(scope === "new" ? "SELECT * FROM notes WHERE exported_at IS NULL ORDER BY created_at" : "SELECT * FROM notes ORDER BY created_at").all().map(noteRow);
+  const corrections = db.prepare("SELECT * FROM feedback ORDER BY created_at").all();
+  const ids = new Set(notes.map(n => n.review_id));
+  if (scope === "all") for (const fix of corrections) ids.add(fix.review_id);
+  if (!ids.size) return res.status(404).json({ error: scope === "new" ? "새로 쓴 의견이 없습니다." : "내려받을 의견이 없습니다." });
+  const getReview = db.prepare("SELECT id, created_at, registration_number, article_url, model, completed_at, missed_count, result_json FROM reviews WHERE id=?");
+  const rows = new Map();
+  for (const id of ids) {
+    const row = getReview.get(id);
+    if (!row) continue;
+    rows.set(id, row);
+    for (const member of JSON.parse(row.result_json).group?.members || []) if (!rows.has(member.id)) { const sib = getReview.get(member.id); if (sib) rows.set(member.id, sib); }
+  }
+  try {
+    const cases = [];
+    for (const row of rows.values()) {
+      const { result_json, ...review } = row;
+      const result = JSON.parse(result_json);
+      const siblings = (result.group?.members || []).filter(m => m.id !== review.id).map(m => rows.get(m.id)).filter(Boolean);
+      cases.push({ review, result, siblings, notes: notes.filter(n => n.review_id === review.id),
+        corrections: corrections.filter(c => c.review_id === review.id), files: await reviewFiles(review.id) });
+    }
+    const exportedAt = new Date().toISOString();
+    const zip = makeZip(bundleEntries({ exportedAt, scope, cases }));
+    const mark = db.prepare("UPDATE notes SET exported_at=? WHERE id=?");
+    for (const note of notes) mark.run(exportedAt, note.id);
+    const stamp = exportedAt.slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
+    res.set("Content-Disposition", `attachment; filename="feedback-${stamp}.zip"`).type("application/zip").send(zip);
+  } catch (error) { console.error("[feedback-bundle]", error); res.status(500).json({ error: "꾸러미를 만들지 못했습니다." }); }
 });
 app.get("/api/accuracy", (_req, res) => {
   const reviews = db.prepare("SELECT id, created_at, registration_number, article_url, completed_at, missed_count, result_json FROM reviews ORDER BY created_at DESC").all()
