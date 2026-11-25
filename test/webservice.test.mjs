@@ -19,9 +19,16 @@ assert.equal(findings.find(f => f.article?.quote === "41.5%").status, "충족·�
 const changed = reviewSources({ article: { text: article.text.replace("41.5%", "45.5%") }, pdfs, kind: "initial" });
 assert.equal(changed.find(f => f.article?.quote === "45.5%").status, "수치 불일치");
 
-// ±4 미만 차이는 "확인 필요"로만(단정 아님) — 2026-11-20 요청으로 복원
+// 기사 숫자는 PDF와 완벽히 일치해야 한다 — 칸이 확실하면 1.5 차이도 빨강(2026-11-25 사용자 정정, ±4 규칙 삭제)
 const small = reviewSources({ article: { text: article.text.replace("41.5%", "43.0%") }, pdfs, kind: "initial" });
-assert.equal(small.find(f => f.article?.quote === "43.0%").status, "추가 확인 필요");
+assert.equal(small.find(f => f.article?.quote === "43.0%").status, "수치 불일치");
+// PDF가 기사보다 덜 자세히 적혀 있으면(PDF 42%, 기사 41.6%) PDF 반올림 안의 차이는 빨강으로 단정하지 않는다.
+const coarse = structuredClone(pdfs);
+coarse.statistics.table_values[0] = { ...coarse.statistics.table_values[0], value: 42, raw: "42%" };
+const coarseFinding = reviewSources({ article: { text: article.text.replace("41.5%", "41.6%") }, pdfs: coarse, kind: "initial" }).find(f => f.article?.quote === "41.6%");
+assert.equal(coarseFinding.status, "추가 확인 필요");
+assert.match(coarseFinding.detail, /덜 자세히/);
+assert.equal(reviewSources({ article: { text: article.text.replace("41.5%", "43.6%") }, pdfs: coarse, kind: "initial" }).find(f => f.article?.quote === "43.6%").status, "수치 불일치");
 const ambiguous = structuredClone(pdfs);
 ambiguous.statistics.table_values.push({ value: 49.5, raw: "49.5%", unit: "%", context: "정당 지지도 / 국민의힘", page: 1, rect: [50, 20, 70, 40], source: "detected_table" });
 assert.equal(reviewSources({ article, pdfs: ambiguous, kind: "initial" }).find(f => f.article?.quote === "41.5%").status, "추가 확인 필요");

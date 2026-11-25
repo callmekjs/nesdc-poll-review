@@ -106,7 +106,7 @@ const mutate = (pairs) => pairs.reduce((t, [a, b]) => { assert.ok(t.includes(a),
   const { byQuote, findings } = run(mutate([
     ["남성은 국민의힘 45.7%", "남성은 국민의힘 41.7%"],            // 차이 4.0 → 빨강
     ["국민의힘은 44.7%, 민주당은 35.3%", "국민의힘은 35.3%, 민주당은 44.7%"], // 두 정당 값 뒤바뀜
-    ["조국혁신당도 14.7%", "조국혁신당도 16.7%"],                  // 차이 2 → ±4 미만, 회색
+    ["조국혁신당도 14.7%", "조국혁신당도 16.7%"],                  // 차이 2 → 완벽 일치가 아니므로 빨강(2026-11-25)
     ["격차는 9.4%p", "격차는 8.4%p"],                                // 격차 불일치 → 회색(단정 안 함)
     ["응답률은 3.3%", "응답률은 3.8%"],                              // 등록현황과 다름 → 빨강
     ["±3.1%p", "±3.5%p"],
@@ -116,7 +116,7 @@ const mutate = (pairs) => pairs.reduce((t, [a, b]) => { assert.ok(t.includes(a),
   assert.equal(byQuote("41.7%")[0].status, "수치 불일치");
   assert.equal(byQuote("35.3%")[0].status, "수치 불일치");
   assert.match(byQuote("35.3%")[0].detail, /뒤바뀌었을 수 있음/);
-  assert.equal(byQuote("16.7%")[0].status, "추가 확인 필요");
+  assert.equal(byQuote("16.7%")[0].status, "수치 불일치");
   assert.equal(byQuote("8.4%p")[0].status, "추가 확인 필요");
   assert.equal(byQuote("3.8%")[0].status, "수치 불일치");
   assert.equal(byQuote("3.5%p")[0].status, "수치 불일치");

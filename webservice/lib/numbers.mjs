@@ -14,8 +14,8 @@ import { extractNumbersFromText } from "../../engine/rules.mjs";
 import { ownPollNames, pollScope } from "./pollscope.mjs";
 
 export const TOTAL_ROW_LABELS = ["전체", "합계", "계", "총계", "Total", "TOTAL"];
-// 실무자 요청(2026-11-19): 반올림 오차는 무시, ±4 이상 차이만 빨강. 결과표 수치에만 적용한다.
-export const ERROR_THRESHOLD = 4;
+// 2026-11-25 사용자 정정: "±4 이상 차이만 빨강"은 조사완료 응답자 특성 규칙이지 기사 대조 규칙이 아니다.
+// 기사 숫자와 PDF 숫자는 완벽히 일치해야 한다. 반올림 표기 차이만 허용하고, 칸을 확신하면 1 차이도 빨강이다.
 
 const SKIP_CHAR = /[\s·・ㆍ/]/;
 const DASH_CHAR = /[～∼〜–—\-]/; // "18∼29세"(연합뉴스)처럼 물결표 모양이 다른 글자도 같은 범위 표시다
@@ -648,6 +648,22 @@ function methodologyField(text, sentence, number, numbers, multiSurvey = false) 
   return between.length > 2 ? null : best.field;
 }
 
+// "무당층은 26%였다"의 '층은'처럼, 비교하는 칸(열) 이름 자체가 하위집단 표현으로 잡히지 않게 그 이름을 지운다.
+function withoutLabels(text, labels) {
+  let out = text;
+  for (const label of labels) {
+    const name = String(label || "").replace(/\s+/g, "").replace(/[\u4e00-\u9fff]+$/, "");
+    if (name.length >= 2) out = out.split(name).join(" ");
+  }
+  return out;
+}
+
+// 표 칸의 반올림 범위(칸에 적힌 소수 자릿수 기준). "42%"는 41.5~42.5를 뜻한다.
+function cellTolerance(cell) {
+  const decimals = (String(cell.raw ?? "").match(/\.(\d+)/)?.[1] || "").length;
+  return 0.5 * 10 ** (-decimals) + 1e-9;
+}
+
 function tolerance(number) {
   if (number.unit === "명") return 0;
   const decimals = (number.raw.match(/\.(\d+)/)?.[1] || "").length;
@@ -897,6 +913,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     }
   });
   const resolved = []; // %p(격차) 확인용: 표 칸과 연결된 % 수치들
+  const confirmLater = []; // 이웃 수치로 표·행이 확인되면 빨강으로 바꿀 후보(아래 '우연한 같은 값' 참고)
   const results = [];
   const related = relatedRanges(articleText);
 
@@ -1329,14 +1346,23 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const confident = !aiPage && !otherPoll && !duplicateRow && !sameTableElsewhere.length && !altTable && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle && !crossTable && (pick.rowSource === "explicit"
       || (pick.rowSource === "default" && !SUBGROUP_CUE.test(sentenceText) && !sameColumnElsewhere.length)
       || (pick.rowSource === "inherited" && !sameColumnElsewhere.length));
-    if (diff >= ERROR_THRESHOLD && confident) {
-      const sameRow = pick.table.cells.filter(c => c.row === cell.row && c.column !== cell.column && c.unit === number.unit && Math.abs(c.value - number.value) <= tol);
-      return push({ pdf, status: "수치 불일치", expected: cell.raw, difference: diff,
-        detail: `${head} — 차이 ${Number(diff.toFixed(3))}${number.unit}.${rowNote}` +
-          (sameRow.length ? ` 참고: 기사 값은 같은 행의 '${sameRow[0].column_label || sameRow[0].column}' 칸 값(${sameRow[0].raw})과 같습니다(항목이 뒤바뀌었을 수 있음).` : "") });
-    }
+    // PDF가 기사보다 덜 자세히 적혀 있으면(기사 41.5% ↔ PDF 42%) PDF 반올림 안의 차이는 단정하지 않는다.
+    const withinPdfRounding = diff <= cellTolerance(cell);
+    const sameRow = pick.table.cells.filter(c => c.row === cell.row && c.column !== cell.column && c.unit === number.unit && Math.abs(c.value - number.value) <= tol);
+    const mismatch = { pdf, status: "수치 불일치", expected: cell.raw, difference: diff,
+      detail: `${head} — 차이 ${Number(diff.toFixed(3))}${number.unit}.${rowNote}` +
+        (sameRow.length ? ` 참고: 기사 값은 같은 행의 '${sameRow[0].column_label || sameRow[0].column}' 칸 값(${sameRow[0].raw})과 같습니다(항목이 뒤바뀌었을 수 있음).` : "") };
+    if (confident && !withinPdfRounding) return push(mismatch);
+    // 2026-11-25 연합인포맥스(17369): "이어 개혁신당 3%, 조국혁신당 2%, 진보당 1% 순이었다. 무당층은 26%였다."
+    // 갤럽처럼 정수로 적힌 표는 기사 값(26%)이 다른 줄·다른 표에도 우연히 있는 일이 흔하다. 그 '우연한 같은 값'만이
+    // 의심 이유이고, 같은 문장이나 바로 앞 문장의 다른 수치가 같은 표·같은 행 칸과 정확히 일치했다면(진보당 1%)
+    // 표와 행이 확인된 것으로 보고 빨강으로 한다. 다른 조사 인용·다른 응답 이름·다른 문항 제목 같은 의심은 그대로 회색.
+    const coincidenceOnly = !confident && !withinPdfRounding && !aiPage && !otherPoll && !duplicateRow && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle
+      && (pick.rowSource === "explicit" || pick.rowSource === "inherited"
+        || (pick.rowSource === "default" && !SUBGROUP_CUE.test(withoutLabels(sentenceText, [cell.column, cell.column_label]))));
+    if (coincidenceOnly) confirmLater.push({ at: results.length, index: number.index, sentence: sentenceIndex, paragraph: sentence.paragraph, cell, mismatch });
     const why = viaMeaning ? `기사의 '${pick.saidAs}' 표현을 같은 뜻의 칸으로 보고 비교했지만 값이 정확히 같지 않아 판단하지 않았습니다.`
-      : diff < ERROR_THRESHOLD ? `반올림 범위는 넘지만 ±${ERROR_THRESHOLD} 미만이라 오류로 단정하지 않았습니다.`
+      : confident && withinPdfRounding ? `PDF 값(${cell.raw})이 기사보다 덜 자세히 적혀 있어 반올림 차이일 수 있습니다.`
       : altTable ? `다른 표(${altTable.table.title})의 같은 이름 칸 값과 같아, 표를 잘못 골랐을 수 있습니다.`
       : otherLabel ? `숫자 바로 뒤에 다른 응답 이름('${otherLabel}')이 있어 비교한 칸이 맞는지 확실하지 않습니다.`
       : mentionedRowMatch ? `기사 값이 문장에 나온 다른 집단(${mentionedRowMatch.row_label || mentionedRowMatch.row}) 값과 같아, 행 연결이 틀렸을 수 있습니다.`
@@ -1349,9 +1375,18 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       : ["listed", "far", "default-doubt", "loose"].includes(pick.rowSource) ? "어느 집단(행)의 수치인지 확실하지 않아 오류로 단정하지 않았습니다."
       : sameColumnElsewhere.length ? `기사 값이 같은 열의 다른 행(${sameColumnElsewhere[0].row_label || sameColumnElsewhere[0].row}) 값과 같아, 행 연결이 틀렸을 수 있습니다.`
       : "문장에 하위집단 표현이 있어 비교한 행이 맞는지 확실하지 않습니다.";
-    return push({ pdf, expected: cell.raw, difference: diff, comparisonReason: diff < ERROR_THRESHOLD && confident ? "below_mismatch_threshold" : "cell_connection_uncertain",
+    return push({ pdf, expected: cell.raw, difference: diff, comparisonReason: confident ? "pdf_rounding" : "cell_connection_uncertain",
       detail: `${head} — 차이 ${Number(diff.toFixed(3))}${number.unit}. ${why}${rowNote}` });
   });
+  for (const later of confirmLater) {
+    const by = resolved.find(r => r.index !== later.index && r.paragraph === later.paragraph
+      && (r.sentence === later.sentence || r.sentence === later.sentence - 1)
+      && r.cell.tableId === later.cell.tableId && r.cell.row === later.cell.row);
+    if (!by) continue;
+    const neighbor = articleText.slice(by.index, by.end);
+    results[later.at] = { ...results[later.at], ...later.mismatch, comparisonReason: undefined,
+      detail: `${later.mismatch.detail} 같은 문장·앞 문장의 ${neighbor}가 같은 표·같은 행 칸(${by.cell.column_label || by.cell.column} ${by.cell.raw})과 정확히 일치해 이 표로 확정했습니다.` };
+  }
   // 여러 조사를 함께 다룬 기사: 이번 조사 문장(own)이 아닌 곳의 수치는 빨간색으로 단정하지 않고,
   // 다른 조사 문장(other)의 우연한 일치도 초록으로 두지 않는다(lib/pollscope.mjs).
   const scope = pollScope(articleText, sentences, ownPollNames(pdfs));

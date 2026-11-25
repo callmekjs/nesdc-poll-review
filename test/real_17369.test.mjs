@@ -82,4 +82,28 @@ for (const [text, quote] of [
 ]) assert.notEqual(judge(text, quote).status, GREEN, text);
 // 증감 값이 아닌 다른 숫자가 사이에 끼면 같은 뜻 단어로 연결하지 않는다.
 assert.notEqual(judge("긍정 평가는 서울 34%, 전국 40%였다.", "40%")?.pdf?.row, "서울");
+// 5) 기사 숫자는 PDF와 완벽히 일치해야 한다(2026-11-25 사용자 정정: ±4 규칙은 조사완료 응답자 특성용).
+// 연합인포맥스 기사(idxno=4445718)의 실제 오류 3건: 무당층 26%(실제 28%), 개혁신당·조국혁신당 3%/2% 뒤바뀜(실제 2%/3%).
+// 정수 표라 26%·2%가 다른 줄·다른 표에도 우연히 있지만, 같은 문장·앞 문장의 진보당 1%가 같은 표·같은 행과 정확히 맞아 표가 확정된다.
+{
+  const text = "정당 지지도는 민주당과 국민의힘이 각각 36%, 28%를 기록했다.\n\n민주당은 전주 대비 3%p 하락했고, 국민의힘은 2%p 상승했다.\n\n"
+    + "이어 개혁신당 3%, 조국혁신당 2%, 진보당 1% 순이었다. 무당층은 26%였다.";
+  const findings = reviewSources({ article: { text }, pdfs, kind: "initial" });
+  const at = (quote, from = 0) => findings.find(f => f.article?.quote === quote && f.article.start === text.indexOf(quote, from));
+  const list = text.indexOf("이어 개혁신당");
+  for (const [quote, column, expected] of [["3%", "개혁신당", "2%"], ["2%", "조국혁신당", "3%"], ["26%", "무당층", "28%"]]) {
+    const f = at(quote, list);
+    assert.equal(f.status, "수치 불일치", `${quote} → ${f.detail}`);
+    assert.equal(f.pdf.column, column);
+    assert.equal(f.expected, expected);
+  }
+  assert.match(at("3%", list).detail, /뒤바뀌었을 수 있음/);
+  assert.equal(at("1%", list).status, GREEN);
+  // 바로잡은 기사는 모두 초록
+  const fixed = reviewSources({ article: { text: text.replace("개혁신당 3%, 조국혁신당 2%", "개혁신당 2%, 조국혁신당 3%").replace("26%", "28%") }, pdfs, kind: "initial" });
+  assert.equal(fixed.filter(f => f.status === "수치 불일치").length, 0);
+  // 이웃 수치가 없으면(무당층 문장만 따로) 우연히 같은 값 때문에 표를 확정하지 못해 회색으로 둔다.
+  const alone = reviewSources({ article: { text: "무당층은 26%였다." }, pdfs, kind: "initial" }).find(f => f.article?.quote === "26%");
+  assert.notEqual(alone.status, "수치 불일치");
+}
 console.log("17369 Gallup crosstab regression passed");
