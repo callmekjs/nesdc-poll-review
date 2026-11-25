@@ -37,6 +37,32 @@ if (!browser) {
     </main>`);
     const allResearch = await page.evaluate(readArticleInPage, { selectors: [], noise: NOISE_SELECTORS });
     assert.equal(allResearch.trim(), "조사 결과 54.6%가 승리 가능성이 낮다고 답했다.");
+    // 알려진 본문 위치도 <article>·<main>도 없는 신문사 화면(2026-11-25 국제신문): 예전에는 페이지 전체를 읽어
+    // 메뉴·관련기사 제목(다른 조사 수치)·많이 본 뉴스·하단 안내까지 기사 본문으로 대조했다.
+    await page.setContent(`<html><body>
+      <div id="wrap">
+        <div class="gnb"><ul>${["정치", "경제", "사회", "국제", "스포츠", "연예", "오피니언", "부산", "경남", "포토"].map(m => `<li><a href="#">${m}</a></li>`).join("")}</ul></div>
+        <div class="cont_left">
+          <div class="news_title"><h1>이 대통령 지지율 40%</h1></div>
+          <div class="news_article">
+            이재명 대통령의 직무 수행 긍정 평가는 40%로 집계됐다는 조사 결과가 나왔다.<br><br>
+            <b>정당 지지도</b>는 민주당 36%, 국민의힘 28%였고 지지하는 정당이 없는 무당층은 28%였다.<br><br>
+            이번 조사는 전화조사원 인터뷰로 진행됐으며 응답률은 10.1%였다.
+          </div>
+          <div class="list_box"><h3>이 시각 주요뉴스</h3><ul>
+            <li><a href="#">[여론조사] 37.3% 정권 심판… 민주 35.6% 국힘 42.5% 접전 양상 계속</a></li>
+            <li><a href="#">부산 시민 절반 이상 신공항 조기 개항 원해… 찬성 54.1% 반대 30.2%</a></li>
+          </ul></div>
+        </div>
+        <div class="cont_right"><h3>많이 본 뉴스</h3><ol>
+          <li><a href="#">지역 경제 전망 조사에서 낙관 22.4% 비관 61.0%로 나타나</a></li>
+          <li><a href="#">오늘의 날씨 맑음, 낮 최고 기온 18도까지 오를 전망</a></li></ol></div>
+        <div class="foot">국제신문 부산광역시 연제구 … 무단 전재 및 재배포 금지 Copyright 국제신문</div>
+      </div></body></html>`);
+    const kookje = await page.evaluate(readArticleInPage, { selectors: [], noise: NOISE_SELECTORS });
+    assert.match(kookje, /무당층은 28%였다/);
+    assert.match(kookje, /응답률은 10\.1%였다/);
+    for (const gone of ["35.6%", "54.1%", "많이 본 뉴스", "61.0%", "주요뉴스", "스포츠", "Copyright", "연제구"]) assert.ok(!kookje.includes(gone), `${gone} 은(는) 본문이 아님`);
     console.log("articletext tests passed");
   } finally { await browser.close(); }
 }
