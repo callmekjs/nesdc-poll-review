@@ -11,6 +11,8 @@ export const NOISE_SELECTORS = [
   "#btn-en-article", ".eng-language-switcher",                    // 영문 기사 보기
   ".article-copy", "[class*='copyright' i]",                      // 저작권자 ©… 무단전재
   ".ad-template", "[class*='ad-view' i]", "[id^='AD' i][id*='manager' i]",
+  "aside", "nav", "footer", ".foot", "[id~='comments' i]", "[class~='comments' i]",
+  "[class~='comment-area' i]", "[class~='list_box' i]",
 ];
 
 /**
@@ -19,6 +21,11 @@ export const NOISE_SELECTORS = [
  * 계산하므로, 그림을 찾아도 본문 글자와 기존 수치 대조 위치는 바뀌지 않는다(2026-11-23).
  */
 export function readArticleInPage({ selectors, noise, images }) {
+  const removeNoise = area => {
+    for (const sel of noise) {
+      try { area.querySelectorAll(sel).forEach(el => el.remove()); } catch { /* 지원하지 않는 선택자는 건너뜀 */ }
+    }
+  };
   let root = selectors.map(sel => document.querySelector(sel)).find(Boolean);
   if (!root) {
     const candidates = [...document.querySelectorAll("article"), document.querySelector("main")].filter(Boolean);
@@ -27,19 +34,26 @@ export function readArticleInPage({ selectors, noise, images }) {
   // 알려진 위치도 <article>·<main>도 없으면(2026-11-25 국제신문) 페이지 전체 대신, 링크·목록·메뉴가 아닌 긴 글 덩어리가
   // 가장 많이 모인 요소를 본문으로 고른다. 메뉴·관련기사·많이 본 뉴스는 대부분 링크나 목록이라 점수에 들지 않는다.
   if (!root) {
+    removeNoise(document.body);
     const score = new Map();
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const text = node.textContent.trim();
       const el = node.parentElement;
       if (text.length < 20 || !el || el.closest("a,li,nav,header,footer,aside,h1,h2,h3,h4,script,style,noscript,form,button")) continue;
-      const block = el.closest("p")?.parentElement || el.closest("div,section,td,body");
-      if (block) score.set(block, (score.get(block) || 0) + text.length);
+      if (!el.getClientRects().length || getComputedStyle(el).visibility !== "visible") continue;
+      let block = el.closest("p")?.parentElement || el.closest("div,section,td,body");
+      // 본문이 형제 div나 여러 문단 묶음으로 나뉜 경우 공통 컨테이너에 점수를 더한다.
+      for (; block && document.body.contains(block); block = block.parentElement) {
+        if (block.matches("div,section,td,body")) score.set(block, (score.get(block) || 0) + text.length);
+      }
     }
-    root = [...score].sort((a, b) => b[1] - a[1])[0]?.[0] || document.body;
-  }
-  for (const sel of noise) {
-    try { root.querySelectorAll(sel).forEach(el => el.remove()); } catch { /* 지원하지 않는 선택자는 건너뜀 */ }
+    root = [...score].map(([block, prose]) => {
+      const extra = Math.max(0, block.innerText.trim().length - prose);
+      return { block, weight: prose - extra };
+    }).sort((a, b) => b.weight - a.weight || (a.block.contains(b.block) ? 1 : b.block.contains(a.block) ? -1 : 0))[0]?.block || document.body;
+  } else {
+    removeNoise(root);
   }
   if (!images) return root.innerText || "";
 

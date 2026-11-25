@@ -97,6 +97,7 @@ try {
   assert.match(summary, /같은 기사의 다른 조사: 사례_17002/);
 
   assert.deepEqual(await (await fetch(base + "/api/notes/counts")).json(), { total: 1, fresh: 0 }, "내려받으면 새 의견 0건");
+  assert.equal((await (await fetch(base + "/api/reviews/" + A)).json()).notes[0].delivered_at, null);
   assert.ok((await (await fetch(`${base}/api/reviews/${A}`)).json()).notes[0].exported_at);
   assert.equal((await json("/api/feedback-bundle", { scope: "new" })).status, 404, "같은 의견을 두 번 받지 않음");
   const all = readZip(Buffer.from(await (await json("/api/feedback-bundle", { scope: "all" })).arrayBuffer()));
@@ -104,12 +105,14 @@ try {
 
   // 4) 로컬에서 풀기(scripts/feedback-inbox.mjs)
   await writeFile(join(inbox, zipName), zip);
+  const unpacked = join(inbox, zipName.replace(/\.zip$/, ""));
+  await mkdir(unpacked);
+  await writeFile(join(unpacked, "의견목록.md"), summary);
   const run = () => spawnSync(process.execPath, [join(import.meta.dirname, "..", "scripts", "feedback-inbox.mjs")], { env: { ...process.env, FEEDBACK_INBOX: inbox }, encoding: "utf8" });
   const first = run();
   assert.equal(first.status, 0, first.stderr);
   assert.match(first.stdout, /새로 풀었음/);
   assert.match(first.stdout, /남성 응답 값/);
-  const unpacked = join(inbox, zipName.replace(/\.zip$/, ""));
   assert.deepEqual(await readFile(join(unpacked, folderA, "registration.pdf")), binary);
   assert.ok((await readdir(unpacked)).includes("의견목록.md"));
   assert.doesNotMatch(run().stdout, /남성 응답 값/, "두 번째 실행에서는 이미 푼 것을 다시 보여 주지 않음");

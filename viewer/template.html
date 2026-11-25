@@ -690,7 +690,7 @@
         (t.columns || []).forEach((c) => {
           const v = r.values ? r.values[c.id] : undefined;
           if (v !== undefined && v !== null) {
-            out.push({ value: v, unit: "%", context: `${t.table_title || "표"} / ${r.label || ""} / ${c.label || c.id}` });
+            out.push({ value: v, unit: "%", decimals: t.decimals, context: `${t.table_title || "표"} / ${r.label || ""} / ${c.label || c.id}` });
           }
         });
         if (r.n_completed !== undefined && r.n_completed !== null) {

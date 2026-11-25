@@ -5,6 +5,7 @@
 **/__pycache__
 webservice/data
 webservice/test_data
+feedback-inbox
 tmp
 out
 test

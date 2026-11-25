@@ -53,34 +53,35 @@ function sampleWords(sample) {
 function findMarkers(text, surveys) {
   const markers = [];
   const add = (regex, owner) => { for (const m of text.matchAll(regex)) markers.push({ at: m.index, end: m.index + m[0].length, owner }); };
-  const useNames = surveys.every(survey => survey.names);
+  const useNames = surveys.filter(survey => survey.names).length > 1;
   surveys.forEach((survey, owner) => {
     const others = surveys.filter((_, k) => k !== owner);
     if (survey.modes.length === 1 && !others.some(other => other.modes.includes(survey.modes[0]))) add(MODE_WORDS[survey.modes[0]], owner);
     if (survey.sample && !others.some(other => other.sample === survey.sample)) add(sampleWords(survey.sample), owner);
-    if (useNames) for (const name of survey.names) {
-      if (name.length >= 2 && !others.some(other => other.names.some(o => o.includes(name) || name.includes(o)))) add(new RegExp(looseName(name), "g"), owner);
+    if (useNames) for (const name of survey.names || []) {
+      if (name.length >= 2 && !others.some(other => other.names?.some(o => o.includes(name) || name.includes(o)))) add(new RegExp(looseName(name), "g"), owner);
     }
   });
   return markers.sort((a, b) => a.at - b.at);
 }
 
-// 조사를 1개만 넣었을 때: 기사가 이번 조사와 다른 방법의 조사를 함께 소개하는지 본다.
-function impliedOthers(text, own, sentences) {
-  if (own.modes.length !== 1) return [];
+// 기사에 소개되었지만 PDF가 없는 조사도 구분한다.
+function impliedOthers(text, surveys, sentences) {
+  const modes = new Set(surveys.flatMap(survey => survey.modes));
+  const samples = new Set(surveys.map(survey => survey.sample));
   const sentenceAt = index => sentences.find(s => index >= s.start && index < s.end);
   const introduced = mode => [...text.matchAll(MODE_WORDS[mode])].filter(m => INTRO_AFTER.test(text.slice(m.index + m[0].length, m.index + m[0].length + 24)));
-  if (!introduced(own.modes[0]).length) return [];
+  if (![...modes].some(mode => introduced(mode).length)) return [];
   const others = [];
   for (const mode of Object.keys(MODE_WORDS)) {
-    if (mode === own.modes[0]) continue;
+    if (modes.has(mode)) continue;
     const found = introduced(mode).some(m => {
       const s = sentenceAt(m.index);
       if (!s) return false;
       const sentence = text.slice(s.start, s.end);
       if (PRIOR_CUE.test(sentence)) return false;
       const counts = [...sentence.matchAll(/(?<![\d,])(\d{1,3}(?:,\d{3})+|\d{3,6})\s*명/g)].map(c => Number(c[1].replace(/,/g, "")));
-      return counts.some(count => count >= 100 && count !== own.sample) || TOGETHER_CUE.test(sentence);
+      return counts.some(count => count >= 100 && !samples.has(count)) || TOGETHER_CUE.test(sentence);
     });
     if (found) others.push({ number: null, modes: [mode], sample: null, names: null });
   }
@@ -173,7 +174,7 @@ const INACTIVE = text => ({ active: false, single: null, at: () => "own", ownTex
  */
 export function surveySpans(text, own, siblings = []) {
   const sentences = segments(text);
-  const others = siblings.length ? siblings : impliedOthers(text, own, sentences);
+  const others = [...siblings, ...impliedOthers(text, [own, ...siblings], sentences)];
   if (!others.length) return INACTIVE(text);
   const surveys = [own, ...others];
   const identify = label => {

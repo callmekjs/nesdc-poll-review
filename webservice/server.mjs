@@ -48,12 +48,13 @@ if (!db.prepare("PRAGMA table_info(reviews)").all().some(row => row.name === "co
 // 도구가 아예 표시하지 못한 수치·항목 수(담당자 입력) — 정확도의 분모·오답에 더한다.
 if (!db.prepare("PRAGMA table_info(reviews)").all().some(row => row.name === "missed_count")) db.exec("ALTER TABLE reviews ADD COLUMN missed_count INTEGER DEFAULT 0");
 // 담당자 의견(2026-11-25): 화면 어디서나 자유롭게 적는 글. Claude가 꾸러미로 내려받아 읽고 프로그램을 고친다.
-// exported_at: 마지막으로 꾸러미에 담겨 내려받은 때 — "새 의견만" 내려받기에 쓴다.
+// exported_at은 수동 내려받기, delivered_at은 자동 수집기의 저장 확인 시각이다.
 db.exec(`CREATE TABLE IF NOT EXISTS notes (
     id TEXT PRIMARY KEY, review_id TEXT NOT NULL, created_at TEXT NOT NULL, text TEXT NOT NULL,
-    context_json TEXT NOT NULL DEFAULT '{}', exported_at TEXT,
+    context_json TEXT NOT NULL DEFAULT '{}', exported_at TEXT, delivered_at TEXT,
     FOREIGN KEY(review_id) REFERENCES reviews(id)
   );`);
+if (!db.prepare("PRAGMA table_info(notes)").all().some(row => row.name === "delivered_at")) db.exec("ALTER TABLE notes ADD COLUMN delivered_at TEXT");
 for (const column of ["wrong_location", "corrected_location"]) {
   if (!db.prepare("PRAGMA table_info(feedback)").all().some(row => row.name === column)) db.exec(`ALTER TABLE feedback ADD COLUMN ${column} TEXT`);
 }
@@ -61,17 +62,23 @@ for (const column of ["wrong_location", "corrected_location"]) {
 const app = express();
 const authProblem = passwordProblem();
 if (authProblem) { console.error(authProblem); process.exit(1); }
-app.get("/healthz", (_req, res) => res.type("text/plain").send("ok"));
+const RULE_VERSION = "review-2";
+app.get("/healthz", (_req, res) => res.set({
+  "X-NESDC-Rule-Version": RULE_VERSION,
+  "X-NESDC-Revision": process.env.RAILWAY_GIT_COMMIT_SHA || RULE_VERSION,
+  "Cache-Control": "no-store",
+}).type("text/plain").send("ok"));
 // 배포 서비스(Railway 등)의 프록시 뒤에서 실제 접속 주소를 알기 위함(로그인 실패 횟수 제한에 사용).
 if (process.env.NODE_ENV === "production") app.set("trust proxy", 1);
+app.use((req, _res, next) => { req.feedbackAgent = feedbackAgent(req); next(); });
 if (process.env.APP_PASSWORD) {
   const login = createLogin({ password: process.env.APP_PASSWORD, user: process.env.APP_USER || "nesdc" });
   app.get("/login", login.showLogin);
   app.post("/login", express.urlencoded({ extended: false, limit: "4kb" }), login.submitLogin);
   app.post("/logout", login.logout);
-  // 의견 전용 열쇠를 가진 자동 확인 작업은 '새 의견 수'와 '새 의견 꾸러미'만 로그인 없이 쓴다(lib/feedbacktoken.mjs).
+  // 의견 전용 열쇠는 수집 및 수신 확인 경로에서만 인정한다.
   app.use((req, res, next) => {
-    if (feedbackAgent(req)) { req.feedbackAgent = true; return next(); }
+    if (req.feedbackAgent) return next();
     return login.guard(req, res, next);
   });
   app.get("/api/session", (_req, res) => res.json({ login: true }));
@@ -382,7 +389,7 @@ app.post("/api/reviews", async (req, res) => {
       const insert = db.prepare("INSERT INTO reviews (id, created_at, registration_number, article_url, article_sha256, kind, model, rule_version, result_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
       db.exec("BEGIN");
       try {
-        for (const result of results) insert.run(result.id, result.created_at, result.registration_number, article.url || null, articleHash, kind, result.ai.model, "review-1", JSON.stringify(result));
+        for (const result of results) insert.run(result.id, result.created_at, result.registration_number, article.url || null, articleHash, kind, result.ai.model, RULE_VERSION, JSON.stringify(result));
         db.exec("COMMIT");
       } catch (error) { db.exec("ROLLBACK"); throw error; }
     } catch (error) {
@@ -456,9 +463,13 @@ app.post("/api/reviews/:id/complete", (req, res) => {
   db.prepare("UPDATE reviews SET completed_at=?, missed_count=? WHERE id=?").run(completedAt, completedAt ? missed : 0, req.params.id);
   res.json({ id: req.params.id, completed_at: completedAt, missed_count: completedAt ? missed : 0 });
 });
-const noteRow = row => ({ id: row.id, review_id: row.review_id, created_at: row.created_at, text: row.text, context: JSON.parse(row.context_json || "{}"), exported_at: row.exported_at || null });
+const noteRow = row => ({ id: row.id, review_id: row.review_id, created_at: row.created_at, text: row.text, context: JSON.parse(row.context_json || "{}"),
+  exported_at: row.exported_at || null, delivered_at: row.delivered_at || null });
 function reviewNotes(id) { return db.prepare("SELECT * FROM notes WHERE review_id=? ORDER BY created_at DESC").all(id).map(noteRow); }
-function noteCounts() { return db.prepare("SELECT COUNT(*) AS total, COALESCE(SUM(exported_at IS NULL), 0) AS fresh FROM notes").get(); }
+function noteCounts(agent = false) {
+  const pending = agent ? "delivered_at IS NULL" : "exported_at IS NULL AND delivered_at IS NULL";
+  return db.prepare("SELECT COUNT(*) AS total, COALESCE(SUM(" + pending + "), 0) AS fresh FROM notes").get();
+}
 app.post("/api/reviews/:id/notes", (req, res) => {
   const row = db.prepare("SELECT result_json FROM reviews WHERE id=?").get(req.params.id);
   if (!row) return res.status(404).json({ error: "검토 이력이 없습니다." });
@@ -466,7 +477,7 @@ app.post("/api/reviews/:id/notes", (req, res) => {
     const text = cleanNoteText(req.body?.text);
     const findingId = typeof req.body?.finding_id === "string" ? req.body.finding_id : null;
     const note = { id: randomUUID(), review_id: req.params.id, created_at: new Date().toISOString(), text,
-      context: noteContext(JSON.parse(row.result_json), findingId, req.body?.view), exported_at: null };
+      context: noteContext(JSON.parse(row.result_json), findingId, req.body?.view), exported_at: null, delivered_at: null };
     db.prepare("INSERT INTO notes (id, review_id, created_at, text, context_json) VALUES (?, ?, ?, ?, ?)").run(note.id, note.review_id, note.created_at, note.text, JSON.stringify(note.context));
     res.json({ note, counts: noteCounts() });
   } catch (error) { res.status(400).json({ error: error.message }); }
@@ -476,7 +487,25 @@ app.delete("/api/reviews/:id/notes/:noteId", (req, res) => {
   if (!done.changes) return res.status(404).json({ error: "의견을 찾지 못했습니다." });
   res.json({ counts: noteCounts() });
 });
-app.get("/api/notes/counts", (_req, res) => res.json(noteCounts()));
+app.get("/api/notes/counts", (req, res) => res.json(noteCounts(req.feedbackAgent)));
+app.post("/api/feedback-bundle/received", (req, res) => {
+  if (!req.feedbackAgent) return res.sendStatus(403);
+  const ids = req.body?.note_ids;
+  if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))) {
+    return res.status(400).json({ error: "의견 번호를 확인하세요." });
+  }
+  const mark = db.prepare("UPDATE notes SET delivered_at=? WHERE id=? AND delivered_at IS NULL");
+  const receivedAt = new Date().toISOString();
+  db.exec("BEGIN");
+  try {
+    for (const id of new Set(ids)) mark.run(receivedAt, id);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  res.json({ ok: true });
+});
 // 의견 꾸러미 내려받기: scope "new"는 아직 안 내려받은 의견이 있는 사례만, "all"은 의견·담당자 수정이 있는 모든 사례.
 // 같은 기사의 다른 조사(묶음)도 함께 넣어 기사 전체를 재현할 수 있게 한다.
 const BUNDLE_FILE = { registration: "registration.pdf", questionnaire: "questionnaire.pdf", statistics: "statistics.pdf", articlePdf: "article.pdf", articleHtml: "article.html" };
@@ -493,7 +522,9 @@ async function reviewFiles(id) {
 }
 app.post("/api/feedback-bundle", async (req, res) => {
   const scope = req.body?.scope === "all" && !req.feedbackAgent ? "all" : "new";
-  const notes = db.prepare(scope === "new" ? "SELECT * FROM notes WHERE exported_at IS NULL ORDER BY created_at" : "SELECT * FROM notes ORDER BY created_at").all().map(noteRow);
+  const where = scope === "all" ? "" : req.feedbackAgent ? "WHERE delivered_at IS NULL"
+    : "WHERE exported_at IS NULL AND delivered_at IS NULL";
+  const notes = db.prepare("SELECT * FROM notes " + where + " ORDER BY created_at").all().map(noteRow);
   const corrections = db.prepare("SELECT * FROM feedback ORDER BY created_at").all();
   const ids = new Set(notes.map(n => n.review_id));
   if (scope === "all") for (const fix of corrections) ids.add(fix.review_id);
@@ -517,8 +548,11 @@ app.post("/api/feedback-bundle", async (req, res) => {
     }
     const exportedAt = new Date().toISOString();
     const zip = makeZip(bundleEntries({ exportedAt, scope, cases }));
-    const mark = db.prepare("UPDATE notes SET exported_at=? WHERE id=?");
-    for (const note of notes) mark.run(exportedAt, note.id);
+    if (!req.feedbackAgent) {
+      const mark = db.prepare("UPDATE notes SET exported_at=COALESCE(exported_at, ?) WHERE id=?");
+      // 수동 내려받기 상태는 자동 수집 여부와 별도로 기록한다.
+      res.once("finish", () => { for (const note of notes) mark.run(exportedAt, note.id); });
+    }
     const stamp = exportedAt.slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
     res.set("Content-Disposition", `attachment; filename="feedback-${stamp}.zip"`).type("application/zip").send(zip);
   } catch (error) { console.error("[feedback-bundle]", error); res.status(500).json({ error: "꾸러미를 만들지 못했습니다." }); }

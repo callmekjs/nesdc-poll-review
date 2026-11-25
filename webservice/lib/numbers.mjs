@@ -10,7 +10,7 @@
 //   이어받고, 그것도 없으면 합계(전체) 행으로 본다.
 // - 응답률·표본오차·신뢰수준·무선 비율·표본 크기 같은 조사방법 수치는 결과표가 아니라
 //   등록현황(_1.pdf)과 비교한다.
-import { extractNumbersFromText } from "../../engine/rules.mjs";
+import { displayedDecimals, extractNumbersFromText, matchesDisplayedValue } from "../../engine/rules.mjs";
 import { ownPollNames, pollScope } from "./pollscope.mjs";
 
 export const TOTAL_ROW_LABELS = ["전체", "합계", "계", "총계", "Total", "TOTAL"];
@@ -398,7 +398,22 @@ export const NOT_COMPARABLE = "비해당";
 // 표 제목의 짧은 단어 중 여러 주제에 두루 쓰여 표를 가리키는 말로 볼 수 없는 것.
 const GENERIC_TITLE_WORDS = new Set(["찬반", "평가", "전망", "지지", "지지도", "정당", "차기", "후보", "대선", "총선", "조사", "여부", "의견", "인식", "이유", "방향", "결과", "투표", "선거", "적합도", "전대표", "대표", "의원", "현안", "정책", "필요성", "가능성", "선호도", "호감도"]);
 const INTENSIFIER = /(?:매우|대체로|다소|약간|전혀|별로|조금|아주|정말|어느정도|그다지|비교적)['"‘’“”]?$/;
-const NEGATED_AFTER = /^(?:하지않|하지아니|하지못|지않|지못|않|안함|안한|안해|안하|수없|수는없)/;
+const NEGATED_AFTER = /^(?:(?:하?지)(?:는|도|만)?(?:않|아니|못)|않|안함|안한|안해|안하|수없|수는없)/;
+const APPROVAL_TOPIC = /대통령[^.!?\n]{0,35}(?:직무|국정|지지[율도]|긍정|부정)|국정\s*(?:운영|수행|지지[율도])|직무\s*수행/g;
+const OTHER_SUPPORT_TOPIC = /정당\s*지지[율도]|후보(?:자)?\s*(?:의|는|가|를|도|지지[율도]|적합도|선호도)/g;
+const GENERIC_SUPPORT = /^(?:지지율|지지도)$/;
+const GROUP_LIST_AFTER = /^(?:\)[▲△■□◆◇●○•▶▷][^(]+?\(\d+(?:\.\d+)?%)+\)(?:의|로|으로)?$/;
+export function isPartyMention(compact, form, start) {
+  const tail = compact.slice(start + form.length);
+  if (SUPPORTER_SUFFIXES.some(suffix => tail.startsWith(suffix))) return false;
+  if (form === "민주") return /^(?:지지율(?:은|이)?)?\d+(?:\.\d+)?%/.test(tail);
+  return !/^[가-힣]/.test(tail) || /^(?:은|는|이|가|을|를|의|과|와|도|에|쪽|측|지지율|지지도)/.test(tail);
+}
+
+export function contradictsApproval(text) {
+  return text.search(OTHER_SUPPORT_TOPIC) >= 0
+    || /긍정(?:적(?:으로)?)?평가(?:를)?(?:하?지)(?:는|도|만)?(?:않|아니|못)/.test(squeeze(text));
+}
 const QUOTE_CHARS = "'\"‘’“”";
 // 응답 이름이 따옴표 속 더 긴 말의 일부인지("'유시민 등 강경파'", "'유시민 방향 동의'"). 따옴표 속 나머지 말이
 // 어미(다·한다·함 등)만이면 같은 응답의 다른 표기('매우 잘하고 있다')로 본다.
@@ -472,7 +487,7 @@ function tableMentions(table, compact, labelForms, globalForms) {
   for (const { form, key } of table.columnForms) {
     for (const start of findAll(compact, form)) {
       const end = start + form.length;
-      if (form === "민주" && key === "더불어민주당" && !/^(?:지지율(?:은|이)?)?\d+(?:\.\d+)?%/.test(compact.slice(end, end + 18))) continue;
+      if (form === "민주" && key === "더불어민주당" && !isPartyMention(compact, form, start)) continue;
       if (SUPPORTER_SUFFIXES.some(s => compact.startsWith(s, end))) continue; // "민주당 지지층"은 행
       // "신뢰하지 않는다"·"지지 안 해"는 '신뢰'·'지지' 칸이 아니라 그 반대(2026-11-21, 천지일보 3449950)
       if (NEGATED_AFTER.test(compact.slice(end, end + 6))) continue;
@@ -656,12 +671,6 @@ function withoutLabels(text, labels) {
     if (name.length >= 2) out = out.split(name).join(" ");
   }
   return out;
-}
-
-// 표 칸의 반올림 범위(칸에 적힌 소수 자릿수 기준). "42%"는 41.5~42.5를 뜻한다.
-function cellTolerance(cell) {
-  const decimals = (String(cell.raw ?? "").match(/\.(\d+)/)?.[1] || "").length;
-  return 0.5 * 10 ** (-decimals) + 1e-9;
 }
 
 function tolerance(number) {
@@ -886,6 +895,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     }
   }
   const contexts = questionContexts(tables, compact, map, sentences, reassignedTitles);
+  const approvalContexts = sentences.map(sentence => {
+    const topic = articleText.slice(Math.max(0, sentence.start - 900), sentence.end);
+    const lastApproval = [...topic.matchAll(APPROVAL_TOPIC)].at(-1)?.index ?? -1;
+    const lastOtherSupport = [...topic.matchAll(OTHER_SUPPORT_TOPIC)].at(-1)?.index ?? -1;
+    return lastApproval > lastOtherSupport && articleText.slice(sentence.start, sentence.end).search(OTHER_SUPPORT_TOPIC) < 0;
+  });
   const registration = registrationText(pdfs);
   const numbers = extractNumbersFromText(articleText).map(number => {
     const suffix = number.unit === "%" && articleText.slice(number.index + number.raw.length).match(/^\s*포인트(?:\s*\([pP]\))?/);
@@ -931,6 +946,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const sentence = sentences[sentenceIndex] || { start: 0, end: articleText.length, paragraph: 0 };
     const sentenceText = articleText.slice(sentence.start, sentence.end);
     const tol = tolerance(number);
+    const decimals = number.unit === "명" ? null : displayedDecimals(number.raw);
+    const matches = value => matchesDisplayedValue(value, number.value, decimals);
     const approximate = APPROX_AFTER.test(articleText.slice(anchor.end, anchor.end + 10)) ||
       APPROX_BEFORE.test(articleText.slice(Math.max(sentence.start, anchor.start - 6), anchor.start));
 
@@ -1051,6 +1068,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       && /^[가이은는]?['"‘’“”]$/.test(compact.slice(nEnd, c.start))).map(c => c.key)))];
     const candidates = [];
     const context = contexts[sentenceIndex];
+    const isApproval = approvalContexts[sentenceIndex];
     let ambiguousList = false;
     let cellsWithoutResponse = [];
     for (const table of tables) {
@@ -1140,13 +1158,20 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       // (칸 이름의 'aux' 연결과 같은 규칙, 2026-11-24 17369 연합뉴스 등 7개 기사).
       if (!column && !/^\s*동률/.test(articleText.slice(number.index + number.raw.length, sentence.end))
         && !/각각\s*$/.test(articleText.slice(sentence.start, number.index))) {
-        const said = mentions.get(table).meanings.filter(m => m.start >= sStart && m.end <= nPos && nPos - m.end <= 30
+        const meanings = mentions.get(table).meanings.filter(m => !GENERIC_SUPPORT.test(m.form) || isApproval);
+        const said = meanings.filter(m => m.start >= sStart && m.end <= nPos && nPos - m.end <= 30
           && !realBetween.some(p => p >= m.end && p < nPos)).at(-1);
         // 앞에 없으면 숫자 '바로 뒤'에 조사만 끼고 붙은 뜻 단어("66%의 지지도", "40%가 긍정적으로 평가", "10%는 의견을 유보")
         // — 2026-11-25 경기일보·공공뉴스. 숫자와 단어 사이에 다른 숫자가 끼면 위 정규식에서 걸러진다. 같은 'meaning' 연결이라
         // 값이 똑같을 때만 초록, 다르면 회색이다(빨강 금지).
-        const saidAfter = !said && mentions.get(table).meanings.find(m => m.start >= nEnd && m.end <= sEnd
-          && /^[)\]'"’”]*(?:의|가|는|은|이|로|으로|를|을)?$/.test(compact.slice(nEnd, m.start)));
+        const saidAfter = !said && meanings.find(m => {
+          if (m.start < nEnd || m.end > sEnd) return false;
+          const between = compact.slice(nEnd, m.start);
+          if (/^[)\]'"’”]*(?:의|가|는|은|이|로|으로|를|을)?$/.test(between)) return true;
+          return GENERIC_SUPPORT.test(m.form) && row && nPos - row.end === 1 && compact[row.end] === "("
+            && GROUP_LIST_AFTER.test(between)
+            && realBetween.filter(at => at > nPos && at < m.start).every(at => rows.some(r => r.end === at - 1 && compact[r.end] === "("));
+        });
         if (said || saidAfter) { column = said || saidAfter; columnVia = "meaning"; }
       }
       // "60.6%는 '낮다'(매우 44.9%)"의 44.9%는 '매우 낮다' 칸이다. 표에 그 칸이 없으면 이 표와 비교하지 않는다(2026-11-22).
@@ -1306,8 +1331,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // 칸이 있으면(긍정 이유·부정 이유의 '경제/민생') 값이 우연히 같은 다른 표 칸에 붙을 수 있기 때문이다.
     const aiTableSure = !aiPage || new Set(candidates.map(c => c.table)).size === 1
       || (pick.inSentence && !candidates.some(c => c.inSentence && c.table !== pick.table));
-    if (diff <= tol && ((!viaMeaning && !aiPage) || diff < 1e-9) && aiTableSure) {
-      if (!pick.tie && surveyScope === "own") resolved.push({ index: number.index, end: anchor.end, sentence: sentenceIndex, paragraph: sentence.paragraph, cell });
+    if ((viaMeaning || aiPage ? diff < 1e-9 : matches(cell.value)) && aiTableSure) {
+      if (!pick.tie && surveyScope === "own") resolved.push({ index: number.index, end: anchor.end, sentence: sentenceIndex, paragraph: sentence.paragraph, cell, exact: diff < 1e-9 });
       const meaningNote = viaMeaning ? ` 기사의 '${pick.saidAs}' 표현을 같은 뜻의 '${cell.column_label || cell.column}' 칸으로 보았습니다.` : "";
       return push({ pdf, status: "충족·일치", expected: cell.raw, difference: diff, detail: `${head} — 일치.${meaningNote}${rowNote}` });
     }
@@ -1317,19 +1342,19 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // 있는 "지난 지방선거"가 엉뚱한 숫자까지 막지 않도록).
     const nearText = articleText.slice(Math.max(sentence.start, number.index - 60), Math.min(sentence.end, number.index + number.raw.length + 20));
     const otherPoll = OTHER_POLL_CUE.test(nearText) || otherDateSentences.has(sentenceIndex);
-    const sameColumnElsewhere = pick.table.cells.filter(c => c.column === cell.column && c !== cell && c.unit === number.unit && Math.abs(c.value - number.value) <= tol);
+    const sameColumnElsewhere = pick.table.cells.filter(c => c.column === cell.column && c !== cell && c.unit === number.unit && matches(c.value));
     // 기사 값이 같은 표의 다른 칸에 그대로 있으면 행·열 연결이 틀렸을 가능성이 크다
     // (예: '민주당 지지층은 … 매우 잘함 58.6%'를 행을 못 읽어 전체 행과 비교, 2026-11-21 천지일보 3449949).
     // 행이 확실하지 않을 때(전체 행 기본값·앞 문장 이어받기)만 본다. 같은 행의 다른 칸과 같은 경우는
     // '항목 뒤바뀜' 오류일 수 있으므로 여기서 제외한다(빨강 유지).
     const sameTableElsewhere = pick.rowSource === "explicit" ? [] : pick.table.cells.filter(c => c.row !== cell.row && c.column !== cell.column
-      && c.unit === number.unit && Math.abs(c.value - number.value) <= tol);
+      && c.unit === number.unit && matches(c.value));
     const duplicateRow = pick.table.cells.some(c => c.column === cell.column && c.row.startsWith(`${cell.row}#`));
     // 2026-11-22 새 기사 46건 점검에서 나온 거짓 빨강 방지:
     // - 다른 표의 같은 이름 칸이 기사 값과 같으면 표를 잘못 골랐을 수 있다("보수 대권 지지는 연령별 ▲40대 …").
     // 문장 안에 표 제목이 나와 그 표를 고른 경우는 제외한다("장동혁 체제 … 낮다 60.6%"는 김민석 체제 표 값과 같아도 빨강).
     const altTable = candidates.find(c => c !== pick && c.table !== pick.table && (!pick.inSentence || c.inSentence)
-      && [...c.values].some(v => Math.abs(v - number.value) <= tol));
+      && [...c.values].some(matches));
     // - 숫자 바로 뒤 따옴표 속 응답 이름이 비교한 칸과 다르다("조국 73.8% '반대'").
     const otherLabel = labeledAfter.find(key => key !== cell.column);
     // - 기사에 이름이 나온 다른 행의 값과 같다("호남 … 국민의힘은 TK 급락(61.0→53.0%)").
@@ -1346,14 +1371,14 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const crossTable = pick.rowSource !== "explicit" && !pick.inSentence && tables.find(t => t !== pick.table && t.title !== pick.table.title && (() => {
       const m = mentions.get(t);
       const named = new Set([...m.rows, ...m.looseRows, ...m.columns].filter(x => x.start >= sStart && x.end <= sEnd).map(x => x.key));
-      return named.size && t.cells.some(c => c.unit === number.unit && Math.abs(c.value - number.value) <= tol && (named.has(c.row) || named.has(c.column)));
+      return named.size && t.cells.some(c => c.unit === number.unit && matches(c.value) && (named.has(c.row) || named.has(c.column)));
     })());
     const confident = !aiPage && !otherPoll && !duplicateRow && !sameTableElsewhere.length && !altTable && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle && !crossTable && (pick.rowSource === "explicit"
       || (pick.rowSource === "default" && !SUBGROUP_CUE.test(sentenceText) && !sameColumnElsewhere.length)
       || (pick.rowSource === "inherited" && !sameColumnElsewhere.length));
     // PDF가 기사보다 덜 자세히 적혀 있으면(기사 41.5% ↔ PDF 42%) PDF 반올림 안의 차이는 단정하지 않는다.
-    const withinPdfRounding = diff <= cellTolerance(cell);
-    const sameRow = pick.table.cells.filter(c => c.row === cell.row && c.column !== cell.column && c.unit === number.unit && Math.abs(c.value - number.value) <= tol);
+    const withinPdfRounding = matchesDisplayedValue(number.value, cell.value, decimals === null ? null : displayedDecimals(cell.raw));
+    const sameRow = pick.table.cells.filter(c => c.row === cell.row && c.column !== cell.column && c.unit === number.unit && matches(c.value));
     const mismatch = { pdf, status: "수치 불일치", expected: cell.raw, difference: diff,
       detail: `${head} — 차이 ${Number(diff.toFixed(3))}${number.unit}.${rowNote}` +
         (sameRow.length ? ` 참고: 기사 값은 같은 행의 '${sameRow[0].column_label || sameRow[0].column}' 칸 값(${sameRow[0].raw})과 같습니다(항목이 뒤바뀌었을 수 있음).` : "") };
@@ -1384,7 +1409,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       detail: `${head} — 차이 ${Number(diff.toFixed(3))}${number.unit}. ${why}${rowNote}` });
   });
   for (const later of confirmLater) {
-    const by = resolved.find(r => r.index !== later.index && r.paragraph === later.paragraph
+    const by = resolved.find(r => r.exact && r.index !== later.index && r.paragraph === later.paragraph
       && (r.sentence === later.sentence || r.sentence === later.sentence - 1)
       && r.cell.tableId === later.cell.tableId && r.cell.row === later.cell.row);
     if (!by) continue;
@@ -1440,22 +1465,52 @@ function withoutStatistics(finding) {
 // ---------------------------------------------------------------- 조사일자
 
 function datesFrom(text) {
-  const years = new Set(), months = new Set(), days = new Set();
-  for (const m of text.matchAll(/(20\d{2})-(\d{1,2})-(\d{1,2})/g)) { years.add(Number(m[1])); months.add(Number(m[2])); days.add(Number(m[3])); }
-  if (!days.size) {
-    for (const m of text.matchAll(/(20\d{2})\s*년/g)) years.add(Number(m[1]));
-    for (const m of text.matchAll(/(\d{1,2})\s*월/g)) months.add(Number(m[1]));
-    for (const m of text.matchAll(/(\d{1,2})\s*(?:일?\s*[~～∼〜\-–]|일\s*부터)\s*(?:\d{1,2}\s*월\s*)?(\d{1,2})\s*일/g)) {
-      const [a, b] = [Number(m[1]), Number(m[2])];
-      if (b >= a && b - a <= 7) for (let d = a; d <= b; d++) days.add(d);
+  const entries = new Map();
+  const add = (year, month, day) => {
+    if (day >= 1 && day <= 31 && (month === null || (month >= 1 && month <= 12))) {
+      entries.set([year, month, day].join("/"), { year, month, day });
     }
-    for (const m of text.matchAll(/(\d{1,2})\s*일(?![수시])/g)) days.add(Number(m[1]));
+  };
+  for (const m of text.matchAll(/(20\d{2})-(\d{1,2})-(\d{1,2})/g)) add(Number(m[1]), Number(m[2]), Number(m[3]));
+  if (!entries.size) {
+    const range = /(?:(20\d{2})\s*년\s*)?(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*(?:일?\s*[~～∼〜\-–]|일\s*(?:부터|에서))\s*(?:(20\d{2})\s*년\s*)?(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*일/g;
+    const rest = text.replace(range, (full, startYear, startMonth, startDay, endYear, endMonth, endDay) => {
+      const first = Number(startDay), last = Number(endDay);
+      const month = Number(startMonth || endMonth) || null;
+      const lastMonth = Number(endMonth) || month;
+      if (month === null) {
+        add(null, null, first);
+        for (let day = first + 1; day <= last; day++) add(null, null, day);
+        add(null, null, last);
+      } else {
+        const year = Number(startYear || endYear) || 2000;
+        const lastYear = Number(endYear) || year + (lastMonth < month ? 1 : 0);
+        const start = Date.UTC(year, month - 1, first), end = Date.UTC(lastYear, lastMonth - 1, last);
+        if (end >= start && end - start <= 366 * 86400000) {
+          for (let time = start; time <= end; time += 86400000) {
+            const date = new Date(time);
+            add(startYear || endYear ? date.getUTCFullYear() : null, date.getUTCMonth() + 1, date.getUTCDate());
+          }
+        }
+      }
+      return " ".repeat(full.length);
+    });
+    for (const m of rest.matchAll(/(?:(20\d{2})\s*년\s*)?(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*일(?![수시])/g)) {
+      add(Number(m[1]) || null, Number(m[2]) || null, Number(m[3]));
+    }
   }
-  return { years, months, days };
+  const dates = [...entries.values()];
+  return { dates, days: new Set(dates.map(d => d.day)) };
 }
 const sorted = set => [...set].sort((a, b) => a - b);
-function dateLabel({ years, months, days }) {
-  return `${years.size ? sorted(years).join("·") + "년 " : ""}${months.size ? sorted(months).join("·") + "월 " : ""}${sorted(days).join("·")}일`;
+function dateLabel({ dates }) {
+  const groups = new Map();
+  for (const { year, month, day } of dates) {
+    const prefix = (year ? year + "년 " : "") + (month ? month + "월 " : "");
+    if (!groups.has(prefix)) groups.set(prefix, new Set());
+    groups.get(prefix).add(day);
+  }
+  return [...groups].map(([prefix, days]) => prefix + sorted(days).join("·") + "일").join(", ");
 }
 
 // 기사의 조사일자 표현과 등록현황 "조사일시"를 비교한다. 비교할 수 없으면 null.
@@ -1474,9 +1529,12 @@ export function compareSurveyDate(articleQuote, pdfs) {
   const article = datesFrom(articleQuote);
   if (!registered.days.size || !article.days.size) return null;
   const sameDays = [...article.days].every(d => registered.days.has(d)) && [...registered.days].every(d => article.days.has(d));
-  const within = key => !article[key].size || !registered[key].size || [...article[key]].every(v => registered[key].has(v));
-  const sameMonths = within("months"), sameYears = within("years");
-  const reasons = [!sameYears && "연도", !sameMonths && "월", !sameDays && "일"].filter(Boolean);
-  return { ok: sameDays && sameMonths && sameYears, reasons, registered: sorted(registered.days), article: sorted(article.days),
+  const same = (a, b, fields) => fields.every(key => a[key] === null || b[key] === null || a[key] === b[key]);
+  const sameCalendar = fields => article.dates.every(a => registered.dates.some(b => same(a, b, fields)))
+    && registered.dates.every(b => article.dates.some(a => same(a, b, fields)));
+  const sameYears = sameCalendar(["year"]), sameMonths = sameCalendar(["month"]);
+  const sameDates = sameCalendar(["year", "month", "day"]);
+  const reasons = [!sameYears && "연도", !sameMonths && "월", (!sameDays || (sameYears && sameMonths && !sameDates)) && "일"].filter(Boolean);
+  return { ok: sameDates, reasons, registered: sorted(registered.days), article: sorted(article.days),
     articleLabel: dateLabel(article), registeredLabel: dateLabel(registered) };
 }

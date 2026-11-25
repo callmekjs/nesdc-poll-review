@@ -130,6 +130,14 @@ assert.equal(surveySpans("1000명을 ARS 조사와 전화면접 조사로 함께
 const redStatuses = new Set(["수치 불일치", "내용 불일치"]);
 const judged = (pdfs, siblings) => reviewSources({ article: { text: twoPolls }, pdfs, kind: "citation", siblings });
 const quoted = (list, value) => list.find(item => item.article?.quote === value);
+{
+  const text = "전화면접 조사에서 1005명을 대상으로 물었다. ARS 조사에서 1007명을 대상으로 물었다. 인터넷 조사에서는 전국 800명을 대상으로 조사했다.";
+  for (const siblings of [[], [catiProfile]]) {
+    const list = reviewSources({ article: { text }, pdfs: ars, kind: "citation", siblings });
+    assert.equal(quoted(list, "800명").status, "비해당");
+    assert.equal(quoted(list, "1007명").status, "충족·일치");
+  }
+}
 for (const [name, pdfs, siblings, ownSample, otherSample] of [
   ["두 조사 CATI", cati, [arsProfile], "1005명", "1007명"], ["두 조사 ARS", ars, [catiProfile], "1007명", "1005명"],
   ["ARS만", ars, [], "1007명", "1005명"], ["CATI만", cati, [], "1005명", "1007명"],

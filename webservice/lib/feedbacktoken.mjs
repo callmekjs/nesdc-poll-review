@@ -7,8 +7,8 @@ export const FEEDBACK_TOKEN_HASHES = [
   "4e58523f52330a5663ab4254d02b082dfe36a1522e1db6bd2d715a8da2a54f8a", // 2026-11-25 담당자 PC(feedback-inbox/.token)
 ];
 
-// 열쇠로 열 수 있는 곳: 새 의견 수 보기, 새 의견 꾸러미 받기(server.mjs에서 '새 의견만'으로 고정)
-const ROUTES = new Set(["GET /api/notes/counts", "POST /api/feedback-bundle"]);
+// 열쇠로 새 의견 수와 꾸러미를 받고, 저장한 의견을 확인한다.
+const ROUTES = new Set(["GET /api/notes/counts", "POST /api/feedback-bundle", "POST /api/feedback-bundle/received"]);
 
 export function allowedHashes() {
   const extra = String(process.env.FEEDBACK_TOKEN_SHA256 || "").split(",").map(s => s.trim().toLowerCase());

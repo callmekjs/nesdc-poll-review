@@ -318,9 +318,10 @@ test("extractNumbersFromText: 퍼센트와 사례수(명) 패턴을 추출", () 
 
 test("crossVerifyArticleNumbers: 결과표 값과 일치하면 정상", () => {
   const allValues = [{ value: 45.8, unit: "%", context: "고성군 더불어민주당" }];
-  const findings = crossVerifyArticleNumbers("고성군 지지율은 45.8%로 나타났다.", allValues);
+  const findings = crossVerifyArticleNumbers("고성군 더불어민주당 지지율은 45.8%로 나타났다.", allValues);
   assert.equal(findings.length, 1);
   assert.equal(findings[0].classification, Classification.NORMAL);
+  assert.equal(crossVerifyArticleNumbers("지지율은 45.8%였다.", allValues)[0].classification, Classification.NEEDS_REVIEW);
 });
 
 test("crossVerifyArticleNumbers: 결과표에 없는 수치는 '추가 확인 필요'(오류 확인 아님)", () => {
@@ -374,8 +375,7 @@ test("crossVerifyArticleNumbers: 실제 17358 사례 — %p 증감값은 결과�
   assert.equal(findings[0].unit, "%p");
 });
 
-test("crossVerifyArticleNumbers: 같은 항목인데 ±4 이상 차이나면 '오류 확인'(빨간색)", () => {
-  // 실무자 요청(2026-11-19): "0.01 같은 라운딩 에러는 무시하고, ±4 이상이면 빨간색으로"
+test("crossVerifyArticleNumbers: 같은 항목의 큰 차이는 오류 확인", () => {
   const allValues = [{ value: 20.0, unit: "%", context: "정당 지지도 / 전체 / 더불어민주당" }];
   const findings = crossVerifyArticleNumbers("더불어민주당 지지율은 24.5%로 나타났다.", allValues);
   assert.equal(findings.length, 1);
@@ -383,19 +383,18 @@ test("crossVerifyArticleNumbers: 같은 항목인데 ±4 이상 차이나면 '�
   assert.equal(findings[0].difference, 4.5);
 });
 
-test("crossVerifyArticleNumbers: 같은 항목이고 차이가 0.01 수준(반올림)이면 정상, 빨간색 아님", () => {
-  const allValues = [{ value: 20.0, unit: "%", context: "정당 지지도 / 전체 / 더불어민주당" }];
-  const findings = crossVerifyArticleNumbers("더불어민주당 지지율은 20.01%로 나타났다.", allValues);
-  assert.equal(findings.length, 1);
-  assert.equal(findings[0].classification, Classification.NORMAL);
+test("crossVerifyArticleNumbers: 41.5%를 반올림하면 42%에만 일치", () => {
+  const allValues = [{ value: 41.5, unit: "%", context: "정당 지지도 / 전체 / 더불어민주당" }];
+  assert.equal(crossVerifyArticleNumbers("더불어민주당 지지율은 42%였다.", allValues)[0].classification, Classification.NORMAL);
+  assert.equal(crossVerifyArticleNumbers("더불어민주당 지지율은 41%였다.", allValues)[0].classification, Classification.ERROR_CONFIRMED);
 });
 
-test("crossVerifyArticleNumbers: 같은 항목이고 차이가 반올림 범위는 넘지만 4 미만이면 '추가 확인 필요'(오류 확인 아님)", () => {
+test("crossVerifyArticleNumbers: 같은 항목은 4%p 미만의 차이도 확인", () => {
   const allValues = [{ value: 20.0, unit: "%", context: "정당 지지도 / 전체 / 더불어민주당" }];
   const findings = crossVerifyArticleNumbers("더불어민주당 지지율은 21.5%로 나타났다.", allValues);
   assert.equal(findings.length, 1);
-  assert.equal(findings[0].classification, Classification.NEEDS_REVIEW);
-  assert.notEqual(findings[0].classification, Classification.ERROR_CONFIRMED);
+  assert.equal(findings[0].classification, Classification.ERROR_CONFIRMED);
+  assert.equal(crossVerifyArticleNumbers("더불어민주당 지지율은 20.01%였다.", allValues)[0].classification, Classification.NEEDS_REVIEW);
 });
 
 test("crossVerifyArticleNumbers: 줄임말(민주당 vs 더불어민주당)도 문맥 매칭이 됨", () => {

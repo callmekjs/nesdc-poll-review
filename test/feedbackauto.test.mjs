@@ -1,7 +1,7 @@
 // 의견 자동 확인(2026-11-25): 의견 전용 열쇠와 가져오기 프로그램(scripts/fetch-feedback.mjs).
-// 열쇠로는 '새 의견 수 보기'와 '새 의견 꾸러미 받기'만 열리고, 나머지는 로그인이 필요해야 한다.
+// 열쇠는 새 의견 수, 꾸러미 받기, 수신 확인에만 쓸 수 있다.
 import assert from "node:assert/strict";
-import { mkdtemp, rm, readdir, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, rm, readdir, writeFile, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomBytes, createHash } from "node:crypto";
@@ -40,7 +40,7 @@ try {
   for (let k = 0; k < 100 && !log.includes("검토 웹서비스"); k++) await new Promise(r => setTimeout(r, 100));
   assert.ok(log.includes("검토 웹서비스"), "서버가 켜지지 않음: " + log);
 
-  // 1) 열쇠로 열리는 곳은 두 경로뿐
+  // 1) 의견 수집 외 접근은 차단한다.
   assert.deepEqual(await (await call("/api/notes/counts", { headers: bearer(token) })).json(), { total: 0, fresh: 0 });
   for (const [path, opts] of [["/api/reviews", {}], [`/api/reviews/${A}`, {}], [`/api/reviews/${A}/files/registration`, {}],
     [`/api/reviews/${A}/notes`, { method: "POST", body: { text: "열쇠로 쓰기" } }], ["/", {}]]) {
@@ -53,6 +53,12 @@ try {
   // 2) 담당자가 의견 2개를 남긴다(로그인)
   for (const text of ["첫 의견", "둘째 의견"]) assert.equal((await call(`/api/reviews/${A}/notes`, { method: "POST", headers: admin, body: { text } })).status, 200);
   assert.deepEqual(await (await call("/api/notes/counts", { headers: bearer(token) })).json(), { total: 2, fresh: 2 });
+  for (const headers of [admin, bearer(token)]) {
+    const zip = await call("/api/feedback-bundle", { method: "POST", headers, body: { scope: "new" } });
+    assert.equal(zip.status, 200);
+    await zip.arrayBuffer();
+    assert.deepEqual(await (await call("/api/notes/counts", { headers: bearer(token) })).json(), { total: 2, fresh: 2 });
+  }
 
   // 3) 열쇠로 꾸러미를 받으면 'all'을 달라고 해도 새 의견만 담긴다 — 가져오기 프로그램으로 확인
   const first = fetchScript();
@@ -61,10 +67,11 @@ try {
   assert.match(first.stdout, /첫 의견/);
   const zips = (await readdir(inbox)).filter(n => n.endsWith(".zip"));
   assert.equal(zips.length, 1);
-  assert.match(zips[0], /^auto-\d{8}-\d{4,6}\.zip$/);
+  assert.match(zips[0], /^auto-\d{8}-\d{6}-[0-9a-f]{8}\.zip$/);
   assert.deepEqual(await (await call("/api/notes/counts", { headers: admin })).json(), { total: 2, fresh: 0 }, "가져가면 전달됨으로 표시");
   const notes = (await (await call(`/api/reviews/${A}`, { headers: admin })).json()).notes;
-  assert.ok(notes.every(n => n.exported_at), "의견 목록에 전달 시각");
+  assert.ok(notes.every(n => n.delivered_at), "의견 목록에 전달 시각");
+  assert.equal((await call("/api/feedback-bundle/received", { method: "POST", headers: admin, body: { note_ids: [notes[0].id] } })).status, 403);
   // 열쇠로 scope:"all"을 요청해도 이미 전달된 의견은 다시 주지 않는다.
   assert.equal((await call("/api/feedback-bundle", { method: "POST", headers: bearer(token), body: { scope: "all" } })).status, 404);
 
@@ -74,6 +81,19 @@ try {
   assert.match(again.stdout, /새 의견이 없습니다/);
   assert.match(again.stdout, /NEW_NOTES=0\s*$/);
   assert.equal((await readdir(inbox)).filter(n => n.endsWith(".zip")).length, 1);
+
+  // ZIP 파일을 저장한 직후 종료되어도 다음 실행에서 기존 ZIP을 풀고 확인한다.
+  const saved = await call("/api/reviews/" + A + "/notes", { method: "POST", headers: admin, body: { text: "저장 직후 중단된 의견" } });
+  assert.equal(saved.status, 200);
+  const interrupted = await call("/api/feedback-bundle", { method: "POST", headers: bearer(token), body: { scope: "new" } });
+  const pendingName = "auto-20261125-204456-a1b2c3d4";
+  await writeFile(join(inbox, pendingName + ".zip"), Buffer.from(await interrupted.arrayBuffer()));
+  const resumed = fetchScript();
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.match(resumed.stdout, /저장 직후 중단된 의견/);
+  assert.match(resumed.stdout, /NEW_NOTES=1\s*$/);
+  assert.match(await readFile(join(inbox, pendingName, "의견목록.md"), "utf8"), /저장 직후 중단된 의견/);
+  assert.deepEqual(await (await call("/api/notes/counts", { headers: bearer(token) })).json(), { total: 3, fresh: 0 });
 
   // 5) 열쇠가 없거나 틀리거나 서버가 꺼져 있으면 한국어 안내와 실패 코드
   const noKey = fetchScript({ FEEDBACK_TOKEN: "", FEEDBACK_TOKEN_FILE: join(inbox, "없는파일") });

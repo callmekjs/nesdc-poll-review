@@ -63,6 +63,12 @@ if (!browser) {
     assert.match(kookje, /무당층은 28%였다/);
     assert.match(kookje, /응답률은 10\.1%였다/);
     for (const gone of ["35.6%", "54.1%", "많이 본 뉴스", "61.0%", "주요뉴스", "스포츠", "Copyright", "연제구"]) assert.ok(!kookje.includes(gone), `${gone} 은(는) 본문이 아님`);
+    await page.setContent("<header>메뉴</header><div><div>전국 성인 1000명을 대상으로 무선 전화면접 조사를 진행했다.</div>"
+      + "<div>긍정 평가 40%, 부정 평가 50%로 집계됐다.</div><div>표본오차는 ±3.1%p로 나타났다.</div>"
+      + "<section id='comments'>이전 조사 지지율 95.0%라는 독자 댓글입니다.</section></div>");
+    const separate = await page.evaluate(readArticleInPage, { selectors: [], noise: NOISE_SELECTORS });
+    for (const quote of ["1000명", "40%", "50%", "±3.1%p"]) assert.ok(separate.includes(quote), separate);
+    assert.ok(!separate.includes("95.0%"), separate);
     console.log("articletext tests passed");
   } finally { await browser.close(); }
 }

@@ -55,6 +55,11 @@ function run(text) {
   const numbers = findings.filter(f => f.id.startsWith("number-"));
   return { findings, numbers, byQuote: q => numbers.filter(f => f.article.quote === q) };
 }
+{
+  const statistics = { table_values: [cell("정당 지지도", "전체", "더불어민주당", 41.5)] };
+  assert.equal(compareNumbers("정당 지지도에서 더불어민주당은 42%였다.", { statistics })[0].status, "충족·일치");
+  assert.equal(compareNumbers("정당 지지도에서 더불어민주당은 41%였다.", { statistics })[0].status, "수치 불일치");
+}
 const mutate = (pairs) => pairs.reduce((t, [a, b]) => { assert.ok(t.includes(a), a); return t.replace(a, b); }, ARTICLE);
 
 {

@@ -14,6 +14,7 @@ const core = name => String(name || "").replace(CORPORATE, " ").replace(/[\s()·
 const squeeze = s => String(s || "").replace(/\s+/g, "");
 // 꺾쇠 안의 사진·그래픽·자료 출처 표기("사진제공=청와대", "사진출처: 뉴시스")
 const CREDIT = /^\s*(?:사진|그래픽|자료|출처|제공|캡처|영상|이미지)|[=:]/;
+const BRACKETS = /[<《〈]\s*([^<>《》〈〉\n]+?)\s*[>》〉]/g;
 
 // 선거여론조사 결과를 자주 공표하는 조사기관 이름(기사에 나오면 '다른 조사' 단서로 쓴다).
 // 이번 조사기관과 같은 이름은 자동으로 빠진다.
@@ -53,14 +54,15 @@ function isOwn(name, own) {
  */
 export function pollScope(text, sentences, own) {
   if (!own?.length) return { multi: false, at: () => "own", others: [] };
+  const body = text.replace(BRACKETS, (full, label) => CREDIT.test(label) ? " ".repeat(full.length) : full);
   const otherNamesIn = s => {
     const found = new Set();
     const sq = squeeze(s);
     for (const name of KNOWN_AGENCIES) if (sq.includes(name) && !isOwn(name, own)) found.add(name);
     // <아시아경제>, 《뉴스토마토》 같은 꺾쇠 매체명과 "○○ 의뢰"의 의뢰자
     // 단, <사진제공=청와대>·<사진=연합뉴스>·<그래픽=…> 같은 사진·자료 출처 표기는 매체명이 아니다(2026-11-25 공공뉴스).
-    for (const m of s.matchAll(/[<《〈]\s*([^<>《》〈〉\n]{2,15}?)\s*[>》〉]/g)) {
-      if (CREDIT.test(m[1])) continue;
+    for (const m of s.matchAll(BRACKETS)) {
+      if (m[1].length > 15) continue;
       const n = core(m[1]); if (n.length >= 2 && !isOwn(n, own)) found.add(n);
     }
     for (const m of s.matchAll(/([가-힣A-Za-z]{2,12})\s*(?:[>》〉]\s*)?의뢰/g)) { const n = core(m[1]); if (n.length >= 2 && !isOwn(n, own) && !/조사|여론|기관|업체|회사|언론사|매체|정당|후보/.test(n)) found.add(n); }
@@ -72,7 +74,7 @@ export function pollScope(text, sentences, own) {
   const allOthers = new Set();
   let state = "unknown";
   for (const sentence of sentences) {
-    const s = text.slice(sentence.start, sentence.end);
+    const s = body.slice(sentence.start, sentence.end);
     const others = otherNamesIn(s);
     others.forEach(n => allOthers.add(n));
     const mine = ownIn(s);

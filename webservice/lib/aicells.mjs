@@ -10,7 +10,8 @@ const ELIGIBLE_REASONS = new Set([
 ]);
 export const AI_CONFIRM_LIMIT = 60;
 
-import { columnForms, segments, squeeze } from "./numbers.mjs";
+import { matchesDisplayedValue } from "../../engine/rules.mjs";
+import { columnForms, contradictsApproval, isPartyMention, segments, squeeze } from "./numbers.mjs";
 
 const clean = value => String(value ?? "").replace(/\s+/g, " ").trim();
 
@@ -56,7 +57,12 @@ function unanchoredParty(table, column, finding, sentences, articleText) {
   const at = sentences.findIndex(s => finding.article.start >= s.start && finding.article.start < s.end);
   if (at < 0) return false;
   const near = squeeze(articleText.slice(sentences[Math.max(0, at - 1)].start, sentences[at].end));
-  return !columnForms(squeeze(column)).some(form => near.includes(form));
+  return !columnForms(squeeze(column)).some(form => {
+    for (let at = near.indexOf(form); at >= 0; at = near.indexOf(form, at + 1)) {
+      if (isPartyMention(near, form, at)) return true;
+    }
+    return false;
+  });
 }
 
 // AI가 고른 칸을 검증해 적용한다. picks: [{id, table_id, row, column}]
@@ -82,10 +88,16 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "") {
       finding.detail += ` AI가 고른 정당 칸(${table.title} / ${row} / ${column})이 기사 문장에 나오지 않아 직접 확인이 필요합니다.`;
       stats.unanchored++; continue;
     }
+    const sentence = sentences.find(s => finding.article.start >= s.start && finding.article.start < s.end);
+    if (sentence && /직무|국정/.test(table.title) && /^(?:긍정|잘하고|잘한다|잘함)/.test(squeeze(column))
+      && contradictsApproval(articleText.slice(sentence.start, sentence.end))) {
+      finding.detail += " 기사 문장의 대상이나 표현이 긍정 평가 칸과 달라 직접 확인이 필요합니다.";
+      stats.unanchored++; continue;
+    }
     const pdf = { role: "statistics", page: cell.page, rect: cell.rect, quote: cell.raw, method: "text",
       table: table.title, tableId: table.key, row, column };
     resolved.push({ finding, cell, pdf, where: `${table.title} / ${row} / ${column}, ${cell.page}쪽`,
-      same: Math.abs(cell.value - parseFloat(finding.article.quote)) <= 0.05 + 1e-9 });
+      same: matchesDisplayedValue(cell.value, parseFloat(finding.article.quote), null) });
   }
   // "장동혁 7.5% 조국 7.5%"처럼 같은 값이 나란히 있으면, AI가 두 숫자를 한 칸에 붙여도 값 비교로는
   // 걸러지지 않는다. 가까운 다른 숫자(규칙 초록 또는 다른 AI 답)가 이미 같은 칸을 쓰면 초록으로 두지 않는다.
