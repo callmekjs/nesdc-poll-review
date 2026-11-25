@@ -1,0 +1,26 @@
+// 2026-11-25 운영 의견 3건(경기일보·공공뉴스·국제신문) 회귀 테스트.
+// 기사 글은 운영 기록에 저장된 본문을 그대로 옮겨 둔 것이다(뉴스 사이트에 다시 접속하지 않는다).
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { pollScope } from "../webservice/lib/pollscope.mjs";
+import { segments } from "../webservice/lib/numbers.mjs";
+
+const FIX = join(import.meta.dirname, "fixtures", "17369");
+const own = ["한국갤럽조사연구소", "한국갤럽자체조사", "한국갤럽홈페이지"];
+const scopeOf = text => pollScope(text, segments(text), own);
+
+// 1) 사진 출처 꺾쇠(<사진제공=청와대>)는 다른 매체·다른 조사 이름이 아니다.
+//    공공뉴스(idxno=108244)는 이 표기 하나 때문에 뒤 문장이 모두 '다른 조사'가 되어 숫자 38개가 회색이었다.
+const news00 = readFileSync(join(FIX, "00news_article.txt"), "utf8");
+assert.equal(scopeOf(news00).multi, false, "사진 출처만 있는 기사는 단일 조사 기사");
+for (const credit of ["<사진=연합뉴스>", "<사진제공=청와대>", "<사진출처: 뉴시스>", "<그래픽=김철수 기자>", "<자료제공=한국갤럽>"]) {
+  const text = `한국갤럽 조사에서 40%였다. ${credit}`;
+  assert.equal(scopeOf(text).multi, false, credit);
+}
+// 진짜 꺾쇠 매체명은 그대로 다른 조사로 본다.
+const mixed = "한국갤럽 조사에서 40%였다. <아시아경제>가 의뢰한 조사에서는 35%였다.";
+assert.equal(scopeOf(mixed).multi, true);
+assert.equal(scopeOf(mixed).at(mixed.indexOf("35%")), "other");
+
+console.log("feedback 2026-11-25 regression passed");

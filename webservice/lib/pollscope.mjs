@@ -12,6 +12,8 @@
 const CORPORATE = /\(\s*[주사재유]\s*\)|[㈜㈔㈕]|주식회사|사단법인|재단법인|유한회사|(?:^|\s)주\)/g;
 const core = name => String(name || "").replace(CORPORATE, " ").replace(/[\s()·,.'"‘’“”]/g, "");
 const squeeze = s => String(s || "").replace(/\s+/g, "");
+// 꺾쇠 안의 사진·그래픽·자료 출처 표기("사진제공=청와대", "사진출처: 뉴시스")
+const CREDIT = /^\s*(?:사진|그래픽|자료|출처|제공|캡처|영상|이미지)|[=:]/;
 
 // 선거여론조사 결과를 자주 공표하는 조사기관 이름(기사에 나오면 '다른 조사' 단서로 쓴다).
 // 이번 조사기관과 같은 이름은 자동으로 빠진다.
@@ -56,7 +58,11 @@ export function pollScope(text, sentences, own) {
     const sq = squeeze(s);
     for (const name of KNOWN_AGENCIES) if (sq.includes(name) && !isOwn(name, own)) found.add(name);
     // <아시아경제>, 《뉴스토마토》 같은 꺾쇠 매체명과 "○○ 의뢰"의 의뢰자
-    for (const m of s.matchAll(/[<《〈]\s*([^<>《》〈〉\n]{2,15}?)\s*[>》〉]/g)) { const n = core(m[1]); if (n.length >= 2 && !isOwn(n, own)) found.add(n); }
+    // 단, <사진제공=청와대>·<사진=연합뉴스>·<그래픽=…> 같은 사진·자료 출처 표기는 매체명이 아니다(2026-11-25 공공뉴스).
+    for (const m of s.matchAll(/[<《〈]\s*([^<>《》〈〉\n]{2,15}?)\s*[>》〉]/g)) {
+      if (CREDIT.test(m[1])) continue;
+      const n = core(m[1]); if (n.length >= 2 && !isOwn(n, own)) found.add(n);
+    }
     for (const m of s.matchAll(/([가-힣A-Za-z]{2,12})\s*(?:[>》〉]\s*)?의뢰/g)) { const n = core(m[1]); if (n.length >= 2 && !isOwn(n, own) && !/조사|여론|기관|업체|회사|언론사|매체|정당|후보/.test(n)) found.add(n); }
     // 이름 일부만 겹치는 경우(예: 'KSOI'가 '한국사회여론연구소(KSOI)' 안에) 정리
     return [...found].filter(n => ![...found].some(o => o !== n && o.includes(n)));
