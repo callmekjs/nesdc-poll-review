@@ -12,7 +12,8 @@ export function noteContext(result, findingId, view) {
   const finding = findingId ? result.findings?.find(f => f.id === findingId) : null;
   if (finding) context.finding = { id: finding.id, item: finding.item, status: finding.status, detail: finding.detail || "",
     article_quote: finding.article?.quote || null, pdf: finding.pdf ? { role: finding.pdf.role, page: finding.pdf.page, quote: finding.pdf.quote || null } : null,
-    ai_confirmed: Boolean(finding.aiConfirmed) };
+    ai_confirmed: Boolean(finding.aiConfirmed),
+    ...(finding.answer ? { answer: { quote: finding.answer.quote, snippet: finding.answer.snippet, title: finding.answer.title || "" } } : {}) };
   const page = Number(view?.page);
   if (VIEW_ROLES.includes(view?.role) && result.pdfs?.[view.role] && Number.isInteger(page) && page >= 1 && page <= (result.pdfs[view.role].pages?.length || 0))
     context.view = { role: view.role, page };
@@ -36,6 +37,7 @@ function where(context) {
     parts.push(`항목 "${f.item}" · 판정 ${f.status}${f.ai_confirmed ? "(AI 확인)" : ""} · id ${f.id}`);
     if (f.article_quote) parts.push(`기사 근거: "${f.article_quote}"`);
     if (f.pdf) parts.push(`PDF 근거: ${ROLE_NAMES[f.pdf.role] || f.pdf.role} ${f.pdf.page}쪽${f.pdf.quote ? ` "${f.pdf.quote}"` : ""}`);
+    if (f.answer) parts.push(`정답지 근거: 「${f.answer.title}」 ${f.answer.quote} ("${f.answer.snippet}")`);
   }
   if (context.view) parts.push(`보던 자료: ${ROLE_NAMES[context.view.role]} ${context.view.page}쪽`);
   return parts;
