@@ -329,6 +329,12 @@ function meaningForms(table, columns, taken) {
       for (const form of side.words) if (!taken.has(form)) out.push({ form, key: keys[i][0] });
     });
   }
+  // "23%는 의견을 유보했다"(2026-11-27 갤럽 684호 매경): '의견유보' 칸이 없는 문항은 '모름/응답거절' 칸이 그 응답이다.
+  // 어느 문항인지는 칸 이름이 아니라 앞 문장의 문항 제목으로 정한다(아래 표 고르기의 제목 위치 비교).
+  if (!columns.some(c => /^의견유보$/.test(c))) {
+    const unsure = columns.filter(c => /^모름[/·]?(?:응답거절|무응답)$/.test(c));
+    if (unsure.length === 1) for (const form of ["의견을유보", "판단을유보", "평가를유보", "답을유보"]) if (!taken.has(form)) out.push({ form, key: unsure[0], fallback: true });
+  }
   // 결과표가 "★무당층"(지지정당 없음+모름 합계)처럼 ★을 붙여 따로 둔 칸.
   for (const column of columns) {
     const form = column.match(/^★(.{2,})$/)?.[1];
@@ -340,13 +346,13 @@ function meaningForms(table, columns, taken) {
 // 단어장 표현이 기사에 나온 자리. "매우 잘한다"(강도 칸), "잘하는 편"(세부 칸), "동의하지 않는다"(반대)는 뺀다.
 function meaningMentions(table, compact) {
   const found = [];
-  for (const { form, key } of table.meaningForms) {
+  for (const { form, key, fallback } of table.meaningForms) {
     for (const start of findAll(compact, form)) {
       const end = start + form.length;
       if (INTENSIFIER.test(compact.slice(Math.max(0, start - 6), start))) continue;
       const after = compact.slice(end, end + 6);
       if (after.startsWith("편") || NEGATED_AFTER.test(after)) continue;
-      found.push({ start, end, key, form });
+      found.push({ start, end, key, form, ...(fallback ? { fallback } : {}) });
     }
   }
   return dropContained(found).sort((a, b) => a.start - b.start);
@@ -692,6 +698,22 @@ const APPROX_AFTER = /^\s*(?:를|을|이|가|에)?\s*(?:웃돌|넘|상회|밑돌
 const APPROX_BEFORE = /(?:약|대략|거의)\s*$/;
 const CHANGE_CUE = /하락|상승|증가|감소|올랐|내렸|떨어|늘었|줄었|오른|내린|반등|급등|급락/;
 
+const REASON_CONTINUE = /뒤를\s*이|뒤따|이어|순으로|순이었|순이다|다음으로/;
+// 평가 이유 목록의 긍정/부정 방향(2026-11-27). 숫자 앞(같은 문장)의 가장 가까운 표현, 없으면 같은 문단 앞 문장의
+// 마지막 표현으로 정한다. 따옴표 안의 항목 이름('전반적으로 잘한다')은 방향 표현으로 보지 않는다. 모르면 null.
+const POLARITY_CUE = /긍정|잘하고\s*있|잘한다고|잘하는\s*이유|부정|잘못하고\s*있|잘못한다고|잘못하는\s*이유/g;
+const withoutQuotes = text => text.replace(/[‘'“"][^‘’'“”"\n]{0,30}[’'”"]/g, m => " ".repeat(m.length));
+const cuePolarity = text => { const last = [...withoutQuotes(text).matchAll(POLARITY_CUE)].at(-1)?.[0]; return last ? (/긍정|잘하/.test(last) ? "긍정" : "부정") : null; };
+export const titlePolarity = title => /긍정/.test(title || "") ? "긍정" : /부정/.test(title || "") ? "부정" : null;
+export function reasonPolarity(articleText, sentences, index) {
+  const at = sentences.findIndex(s => index >= s.start && index < s.end);
+  if (at < 0) return null;
+  const own = cuePolarity(articleText.slice(sentences[at].start, index));
+  if (own) return own;
+  const previous = sentences[at - 1];
+  return previous && previous.paragraph === sentences[at].paragraph ? cuePolarity(articleText.slice(previous.start, previous.end)) : null;
+}
+
 function cellLabel(table, cell) {
   return `${table.title || "표"} / ${cell.row_label || cell.row} / ${cell.column_label || cell.column}, ${cell.page}쪽`;
 }
@@ -931,6 +953,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       if (!own || check.reasons.includes("월") || check.reasons.includes("연도") || gap > 3) { otherDateSentences.add(k); break; }
     }
   });
+  const ownDates = registeredDates(pdfs);
   const resolved = []; // %p(격차) 확인용: 표 칸과 연결된 % 수치들
   const confirmLater = []; // 이웃 수치로 표·행이 확인되면 빨강으로 바꿀 후보(아래 '우연한 같은 값' 참고)
   const results = [];
@@ -1077,9 +1100,16 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     let cellsWithoutResponse = [];
     // 평가 이유 목록 표(갤럽 '긍정/부정 평가 이유', 2026-11-27)는 문장에 이유를 말하는 표현이 있을 때만 후보로 본다.
     // 없으면 "'잘못한다'는 국민의힘 지지층(87%)"이 이유 항목 '전반적으로 잘못한다'에 끌려간다(17369 회귀 점검).
-    const reasonSentence = /이유|꼽|선택|들었/.test(articleText.slice(sentence.start, sentence.end));
+    // "‘경제·민생’(10%), ‘전반적으로 잘한다’(7%)가 뒤를 이었다"처럼 앞 문장의 이유 목록을 이어 가는 문장도 이유 문장이다(연합뉴스).
+    const previousSentence = sentences[sentenceIndex - 1]?.paragraph === sentence.paragraph ? sentences[sentenceIndex - 1] : null;
+    const nearStart = toCompact(map, previousSentence ? previousSentence.start : sentence.start);
+    const reasonSentence = /이유|꼽|선택|들었/.test(sentenceText)
+      || (previousSentence && /이유/.test(articleText.slice(previousSentence.start, previousSentence.end)) && REASON_CONTINUE.test(sentenceText));
+    // 이유 목록은 긍정·부정 두 표에 같은 항목 이름이 있으므로, 숫자 값이 아니라 문맥의 긍정/부정 방향으로 표를 정한다.
+    const polarity = reasonSentence ? reasonPolarity(articleText, sentences, number.index) : null;
     for (const table of tables) {
       if (/이유/.test(table.title || "") && !reasonSentence) continue;
+      if (polarity && /이유/.test(table.title || "") && titlePolarity(table.title) && titlePolarity(table.title) !== polarity) continue;
       // "%" 칸이라도 100을 넘는 값(예: 표본설계 표의 232,283)은 비율이 아니므로 비교하지 않는다(2026-11-21).
       const cells = table.cells.filter(c => c.unit === number.unit && !(c.unit === "%" && c.value > 100));
       if (!cells.length) continue;
@@ -1248,7 +1278,13 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       const fromPos = rowSource === "explicit" || rowSource === "listed" ? row.end : sStart;
       // 숫자에서 8글자 안쪽에 붙은 이름만 본다("장동혁 체제 국민의힘 총선 승리 가능성 낮다 60.6%"의 국민의힘은 집단이 아님).
       const otherLoose = looseRows.filter(r => r.start >= fromPos && r.end <= nPos && nPos - r.end <= 8 && r.key !== rowKey && !(row && r.start >= row.start && r.end <= row.end));
-      if (otherLoose.length && !ordered && !response && rowSource !== "listed") rowSource = rowSource === "explicit" ? "listed" : rowSource === "default" ? "default-doubt" : "far";
+      // "30대의 부정평가는 73.5% … 18~20대 역시 부정평가가 71.3%"처럼 이 문장에 붙은 집단 이름은 앞 문장에서 이어받은 행보다
+      // 우선한다. 숫자 값과 상관없이 정한다(2026-11-27 숫자 바꿔 보기 점검: 숫자를 바꾸면 근거가 '30대'로 넘어갔다). 맞을 때만 초록.
+      const inheritedRow = rowSource === "inherited" || rowSource === "far";
+      const hereLoose = inheritedRow && !tie && !ordered && !response && otherLoose.length
+        && cells.some(c => c.column === column.key && c.row === otherLoose.at(-1).key) ? otherLoose.at(-1) : null;
+      if (hereLoose) { rowKey = hereLoose.key; rowSource = "loose"; }
+      else if (otherLoose.length && !ordered && !response && rowSource !== "listed") rowSource = rowSource === "explicit" ? "listed" : rowSource === "default" ? "default-doubt" : "far";
       let matched = cells.filter(c => (tie ? ["높다", "낮다"].includes(c.column) : c.column === column.key)
         && (rowKey ? c.row === rowKey : TOTAL_ROW_LABELS.includes(c.row)));
       // 값이 안 맞으면 숫자에 가장 가까운 그 이름의 행을 시도한다(맞을 때만 초록).
@@ -1257,7 +1293,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         const plain = cells.filter(c => /^지지정당없/.test(c.column) && (rowKey ? c.row === rowKey : TOTAL_ROW_LABELS.includes(c.row)));
         if (plain.some(c => Math.abs(c.value - number.value) <= tol) && !matched.some(c => Math.abs(c.value - number.value) <= tol)) matched = plain;
       }
-      if (!tie && !ordered && !response && otherLoose.length && !matched.some(c => Math.abs(c.value - number.value) <= tol)) {
+      if (!hereLoose && !tie && !ordered && !response && otherLoose.length && !matched.some(c => Math.abs(c.value - number.value) <= tol)) {
         for (const r of [...otherLoose].reverse()) {
           const alt = cells.filter(c => c.column === column.key && c.row === r.key);
           if (alt.some(c => Math.abs(c.value - number.value) <= tol)) { matched = alt; rowKey = r.key; rowSource = "loose"; break; }
@@ -1273,10 +1309,13 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       candidates.push({
         table, rowSource, crossLabel, tie, columnVia, saidAs: column?.form, rowKey, cells: matched, values: new Set(matched.map(c => c.value)),
         columnGap: column ? (column.start >= nPos ? column.start - nEnd : nPos - column.end) : 99,
+        unsureFallback: Boolean(column?.fallback), titledNear: titles.some(t => t >= nearStart && t < nPos),
         inSentence: titles.some(t => t >= sStart && t < sEnd), lastBefore: Math.max(-1, ...titles.filter(t => t < nPos)),
       });
     }
     if (ambiguousList && !candidates.some(c => c.columnVia === "ordered")) return push({ comparisonReason: "ambiguous_group_list", detail: "‘각각’ 앞의 집단 수와 뒤의 수치 수가 달라 PDF 행을 확정하지 못했습니다." });
+    // '의견 유보' → '모름/응답거절' 연결은 같은 문장이나 바로 앞 문장에 그 문항 제목이 나온 표에서만 쓴다(직전 문항).
+    for (let i = candidates.length - 1; i >= 0; i--) if (candidates[i].unsureFallback && !candidates[i].titledNear) candidates.splice(i, 1);
     // 칸 이름이 그대로 나온 표가 하나라도 있으면 단어장으로 찾은 표는 쓰지 않는다.
     if (candidates.some(c => c.columnVia !== "meaning")) for (let i = candidates.length - 1; i >= 0; i--) if (candidates[i].columnVia === "meaning") candidates.splice(i, 1);
     let chosen = candidates;
@@ -1334,6 +1373,10 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
 
     if (approximate) {
       return push({ pdf, comparisonReason: "approximate_expression", detail: `${head}. 기사에 어림값이나 범위가 쓰여 단일 값과 직접 대조하지 않았습니다.` });
+    }
+    const otherPeriod = otherPeriodBefore(articleText.slice(sentence.start, number.index), ownDates);
+    if (otherPeriod) {
+      return push({ comparisonReason: "other_period", detail: `숫자 앞에 이번 조사와 다른 시점('${otherPeriod}')이 적혀 있어 그때의 결과로 보입니다. 이번 결과표 칸(${cellLabel(pick.table, cell)} ${cell.raw})과 비교하지 않았습니다. 직접 확인하세요.` });
     }
     // 2026-11-27 매경(17380): "부정 평가자는 그 이유로 … '부동산 정책'(14%)"의 14%를 앞 문단 흐름 때문에 직무 평가
     // '잘못하고 있다 50%'와 비교해 거짓 빨강이 났다. 문장에서 숫자 앞에 '이유'가 나오면 이유 목록의 숫자이므로,
@@ -1537,7 +1580,7 @@ function dateLabel({ dates }) {
 // 기사의 조사일자 표현과 등록현황 "조사일시"를 비교한다. 비교할 수 없으면 null.
 // 연·월은 기사에 적힌 경우에만 비교한다("지난 16~17일"처럼 일만 쓴 기사는 일만 비교).
 // 2026-11-21 외부 검토 지적: 이전에는 연도를 비교하지 않아 기사 2025년 11월 13일이 등록 2026-11-13과 "일치"였다.
-export function compareSurveyDate(articleQuote, pdfs) {
+function registeredDates(pdfs) {
   const text = registrationText(pdfs);
   const at = text.indexOf("조사일시");
   let region = text;
@@ -1546,7 +1589,25 @@ export function compareSurveyDate(articleQuote, pdfs) {
     const to = text.indexOf("조사일수", at);
     region = text.slice(from, to > at ? to : at + 120);
   }
-  const registered = datesFrom(region);
+  return datesFrom(region);
+}
+
+// "2024년 12월 조사에서 57%", "지난해 12월 조사에선 71%"처럼 숫자 바로 앞(같은 문장, 사이에 다른 % 수치 없음)에 이번 조사와
+// 다른 연·월의 조사가 적혀 있으면 그 시점의 값이다(2026-11-27). 이번 조사 칸과 같아도 초록으로 쓰지 않는다. 다르지 않거나 모르면 null.
+const PERIOD_BEFORE = /(?:(20\d{2})\s*년\s*|(올해|지난해|작년)\s*)?(\d{1,2})\s*월(?:\s*\d{1,2}\s*(?:[~～∼〜\-–]\s*\d{1,2}\s*)?일)?[^.%\d]{0,10}조사/g;
+export function otherPeriodBefore(text, registered) {
+  const own = registered.dates.find(d => d.month);
+  if (!own) return null;
+  const found = [...text.matchAll(PERIOD_BEFORE)].at(-1);
+  if (!found || /\d\s*%/.test(text.slice(found.index + found[0].length))) return null;
+  const month = Number(found[3]);
+  const year = found[1] ? Number(found[1]) : found[2] === "올해" ? own.year : found[2] ? own.year && own.year - 1 : null;
+  const otherYear = year && own.year && year !== own.year;
+  return otherYear || month !== own.month ? found[0].replace(/\s+/g, " ").trim() : null;
+}
+
+export function compareSurveyDate(articleQuote, pdfs) {
+  const registered = registeredDates(pdfs);
   const article = datesFrom(articleQuote);
   if (!registered.days.size || !article.days.size) return null;
   const sameDays = [...article.days].every(d => registered.days.has(d)) && [...registered.days].every(d => article.days.has(d));

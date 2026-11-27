@@ -11,7 +11,7 @@ const ELIGIBLE_REASONS = new Set([
 export const AI_CONFIRM_LIMIT = 60;
 
 import { matchesDisplayedValue } from "../../engine/rules.mjs";
-import { columnForms, contradictsApproval, isPartyMention, segments, squeeze } from "./numbers.mjs";
+import { columnForms, contradictsApproval, isPartyMention, reasonPolarity, segments, squeeze, titlePolarity } from "./numbers.mjs";
 
 const clean = value => String(value ?? "").replace(/\s+/g, " ").trim();
 
@@ -92,6 +92,14 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "") {
     if (sentence && /직무|국정/.test(table.title) && /^(?:긍정|잘하고|잘한다|잘함)/.test(squeeze(column))
       && contradictsApproval(articleText.slice(sentence.start, sentence.end))) {
       finding.detail += " 기사 문장의 대상이나 표현이 긍정 평가 칸과 달라 직접 확인이 필요합니다.";
+      stats.unanchored++; continue;
+    }
+    // 긍정/부정 평가 이유 표: 기사 문맥의 방향(긍정 평가자의 이유인지, 부정 평가자의 이유인지)과 다른 표를 고르면 값이
+    // 우연히 같아도 받지 않는다(2026-11-27 — 긍정 이유 '전반적으로 잘한다' 7%에 부정 이유 '모름/응답거절' 7%를 고른 경우).
+    const side = /이유/.test(table.title) && titlePolarity(table.title);
+    const said = side && articleText ? reasonPolarity(articleText, sentences, finding.article.start) : null;
+    if (said && said !== side) {
+      finding.detail += ` AI가 고른 칸(${table.title} / ${row} / ${column})은 ${side} 평가 이유인데, 기사 문맥은 ${said} 평가 이유라 받아들이지 않았습니다. 직접 확인하세요.`;
       stats.unanchored++; continue;
     }
     const pdf = { role: "statistics", page: cell.page, rect: cell.rect, quote: cell.raw, method: "text",

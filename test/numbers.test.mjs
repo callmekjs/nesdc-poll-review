@@ -309,3 +309,19 @@ const mutate = (pairs) => pairs.reduce((t, [a, b]) => { assert.ok(t.includes(a),
 }
 
 console.log("numbers tests passed");
+
+// 2026-11-27 '숫자 바꿔 보기' 점검(17368): "18~20대 역시 부정평가가 71.3%"의 행은 이 문장의 '18~20대'다. 숫자만 바꾸면
+// 앞 문장에서 이어받은 '30대' 행으로 근거가 넘어가던 문제(값으로 칸을 고름). 숫자가 달라도 근거 칸은 그대로여야 한다.
+{
+  const values = [["30대", 70.0, 73.5], ["만18~29세", 25.1, 71.3], ["전체", 40.2, 55.0]].flatMap(([row, good, bad]) =>
+    [cell("이재명 대통령 국정수행평가", row, "긍정평가", good, 7), cell("이재명 대통령 국정수행평가", row, "부정평가", bad, 7)]);
+  const own = { registration, questionnaire, statistics: { pages: [], table_values: values } };
+  const text = "연령별로 보면 30대의 부정평가는 73.5%로 전 연령대 가운데 가장 높았다. 18~20대 역시 부정평가가 71.3%를 기록했다.";
+  for (const [value, green] of [["71.3%", true], ["78.3%", false]]) {
+    const t = text.replace("71.3%", value);
+    const f = reviewSources({ article: { text: t }, pdfs: own, kind: "initial" }).find(x => x.article?.quote === value);
+    assert.equal(f.status === "충족·일치", green, `${value}: ${f.status} ${f.detail}`);
+    assert.equal(f.pdf?.row, "만18~29세", `${value}: ${f.pdf?.row} ${f.detail}`);
+    assert.notEqual(f.status, "수치 불일치", `${value}: ${f.detail}`);
+  }
+}

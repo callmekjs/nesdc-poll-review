@@ -11,6 +11,7 @@ import { reviewSources } from "../webservice/lib/review.mjs";
 import { trimArticleTail } from "../webservice/lib/articletext.mjs";
 import { ownPollNames, pollScope } from "../webservice/lib/pollscope.mjs";
 import { segments } from "../webservice/lib/numbers.mjs";
+import { buildAiTables, applyAiCellPicks } from "../webservice/lib/aicells.mjs";
 
 const FIX = join(import.meta.dirname, "fixtures", "17380");
 const raw = readFileSync(join(FIX, "17380_3.pdf"));
@@ -129,6 +130,87 @@ for (const text of [
 ]) {
   const red = review(text).filter(f => f.status === RED);
   assert.equal(red.length, 0, red.map(f => `${f.article.quote}: ${f.detail}`).join("\n"));
+}
+
+// 2026-11-27 외부 검토(GPT) 사례: 숫자 값이 아니라 기사 문맥으로 칸을 먼저 정한다. 판정과 함께 실제로 연결된 쪽·표·열까지 본다.
+{
+  const GREEN = "충족·일치";
+  const pick = (text, quote, after = "") => {
+    const start = text.indexOf(quote, text.indexOf(after));
+    return review(text).find(f => f.article?.quote === quote && f.article.start === start);
+  };
+  const where = f => f?.pdf ? `${f.pdf.page}쪽 ${f.pdf.table} / ${f.pdf.row} / ${f.pdf.column}` : "근거 없음";
+  const expectCell = (f, page, table, column, label) => {
+    assert.equal(f?.pdf?.page, page, `${label}: ${where(f)} ${f?.detail}`);
+    assert.match(f.pdf.table || "", table, `${label}: ${where(f)}`);
+    assert.equal(f.pdf.column, column, `${label}: ${where(f)}`);
+  };
+  const text = trimArticleTail(mk).text;
+  // 1) "23%는 의견을 유보했다"는 앞 문장의 한덕수 판결 문항의 '모름/응답거절'이다(대통령 직무 평가 '의견유보' 9%가 아니다).
+  for (const [quote, after, page, table] of [["23%", "한덕수 전 총리 ‘내란", 15, /한덕수/], ["12%", "물은 결과에서는", 15, /비상계엄/], ["23%", "35%가 ‘찬성’", 16, /조희대/]]) {
+    const f = pick(text, quote, after);
+    assert.equal(f?.status, GREEN, `${after} … ${quote}: ${where(f)} ${f?.detail}`);
+    expectCell(f, page, table, "모름/응답거절", `${after} … ${quote}`);
+  }
+  // 숫자만 9%로 바꿔도 근거 칸은 그대로(15쪽 23%)이고 초록이 아니다.
+  {
+    const changed = text.replace("23%는 의견을 유보했다", "9%는 의견을 유보했다");
+    const f = pick(changed, "9%", "한덕수 전 총리 ‘내란");
+    assert.notEqual(f?.status, GREEN, `${where(f)} ${f?.detail}`);
+    expectCell(f, 15, /한덕수/, "모름/응답거절", "23→9 바꾼 기사");
+    assert.equal(f.expected, "23%");
+  }
+  // 2) 같은 31%라도 항목이 다르면 근거 칸이 다르다.
+  for (const [quote, after, page, table, column] of [
+    ["31%", "57%가 ‘내란이다’", 15, /비상계엄/, "내란아니다"], ["31%", "‘잘된 판결’이라는", 15, /한덕수/, "잘된판결"],
+    ["57%", "물은 결과에서는", 15, /비상계엄/, "내란이다"], ["42%", "35%가 ‘찬성’", 16, /조희대/, "반대"],
+  ]) {
+    const f = pick(text, quote, after);
+    assert.equal(f?.status, GREEN, `${after} … ${quote}: ${f?.detail}`);
+    expectCell(f, page, table, column, `${after} … ${quote}`);
+  }
+  // 3) "…가 뒤를 이었다"는 앞 문장(긍정 평가 이유)을 이어받는다(연합뉴스).
+  const yh = "이 대통령 직무 긍정 평가자들은 그 이유로 ‘외교’(29%)를 가장 많이 꼽았다. ‘경제·민생’(10%), ‘전반적으로 잘한다’(7%)가 뒤를 이었다.";
+  for (const [quote, column] of [["10%", "경제/민생"], ["7%", "전반적으로잘한다"]]) {
+    const f = pick(yh, quote);
+    assert.equal(f?.status, GREEN, `${quote}: ${where(f)} ${f?.detail}`);
+    expectCell(f, 11, /긍정 평가 이유/, column, `연합 ${quote}`);
+  }
+  // 4) 한 문장에 긍정·부정 이유가 같이 나오면 각 숫자는 자기 앞의 긍정/부정 표를 쓴다. 값을 서로 바꾸면 초록도 빨강도 아니다.
+  const both = "긍정 평가 이유로는 경제/민생 10%, 부정 평가 이유로는 경제/민생 22%가 꼽혔다.";
+  const swapped = "긍정 평가 이유로는 경제/민생 22%, 부정 평가 이유로는 경제/민생 10%가 꼽혔다.";
+  for (const [t, quote, table, green] of [[both, "10%", /긍정 평가 이유/, true], [both, "22%", /부정 평가 이유/, true],
+    [swapped, "22%", /긍정 평가 이유/, false], [swapped, "10%", /부정 평가 이유/, false]]) {
+    const f = pick(t, quote);
+    if (green) assert.equal(f?.status, GREEN, `${t} ${quote}: ${where(f)} ${f?.detail}`);
+    else assert.ok(![GREEN, RED].includes(f?.status), `${t} ${quote}: ${f?.status} ${where(f)}`);
+    expectCell(f, 11, table, "경제/민생", `${t} ${quote}`);
+  }
+  // 5) 지난 조사(2024년 12월) 숫자를 이번 조사 칸으로 초록 처리하면 안 된다. 그 줄(71%)은 결과표에서 읽지 않으므로 회색이다.
+  for (const t of ["12·3 비상계엄을 내란으로 보는지 물은 결과, 2024년 12월 조사에서 57%가 ‘내란이다’라고 답했다.",
+    "2024년 12월 조사에서는 71%가 ‘내란이다’라고 답했다."]) {
+    const f = pick(t, t.match(/\d+%/)[0]);
+    assert.ok(![GREEN, RED].includes(f?.status), `${t}: ${f?.status} ${where(f)}`);
+  }
+}
+
+// AI 칸 선택 검증: 긍정 평가 이유를 말하는 문장의 숫자에 AI가 '부정 평가 이유' 표 칸을 고르면, 값이 같아도(7%) 받아들이지 않는다.
+{
+  const yh = "이 대통령 직무 긍정 평가자들은 그 이유로 ‘외교’(29%)를 가장 많이 꼽았다. ‘경제·민생’(10%), ‘전반적으로 잘한다’(7%)가 뒤를 이었다.";
+  const start = yh.indexOf("7%");
+  const finding = { id: "number-9", item: "기사 수치", status: "추가 확인 필요", comparisonReason: "unresolved_cell", detail: "회색",
+    article: { start, end: start + 2, quote: "7%" }, pdf: null };
+  const tables = buildAiTables(pdfs);
+  const negative = tables.find(t => t.page === 11 && /부정 평가 이유/.test(t.title));
+  const stats = applyAiCellPicks([finding], [{ id: "number-9", table_id: negative.id, row: "전체", column: "모름/응답거절" }], tables, yh);
+  assert.equal(finding.aiConfirmed, undefined, finding.detail);
+  assert.equal(finding.status, "추가 확인 필요");
+  assert.equal(stats.confirmed, 0);
+  // 같은 문맥에서 긍정 이유 표 칸을 고르면 받아들인다.
+  const positive = tables.find(t => t.page === 11 && /긍정 평가 이유/.test(t.title));
+  const ok = { ...finding, id: "number-8", detail: "회색" };
+  applyAiCellPicks([ok], [{ id: "number-8", table_id: positive.id, row: "전체", column: "전반적으로잘한다" }], tables, yh);
+  assert.equal(ok.aiConfirmed, true, ok.detail);
 }
 
 console.log("17380 Gallup 684 / mk article regression passed");
