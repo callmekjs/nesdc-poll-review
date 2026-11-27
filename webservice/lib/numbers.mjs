@@ -104,6 +104,9 @@ export function columnForms(column) {
   // 단, "매우잘못한다"의 뒷부분 "잘못한다"는 줄임말이 아니라 더 넓은 다른 응답(부정 평가 전체)이다(2026-11-23 거짓 빨강).
   if (base.length >= 4 && !STRENGTH_PREFIX.test(base)) for (let len = base.length - 1; len >= 3; len--) forms.add(base.slice(base.length - len));
   if (/없/.test(base)) ["없음", "없다"].forEach(f => forms.add(f));
+  // 결과표 "내란 아니다" ↔ 기사 "'내란이 아니다'"(2026-11-27 갤럽 17380): 표는 조사(이/가)를 빼고 적는다.
+  const notStem = base.match(/^(.+[가-힣])아니다$/)?.[1];
+  if (notStem && notStem.length >= 2) [`${notStem}이아니다`, `${notStem}가아니다`].forEach(f => forms.add(f));
   // "무당층"·"지지 정당이 없다"는 정당 지지 문항의 '없음'만 가리킨다("적합 후보 없음"에 붙이면 엉뚱한 표와 비교, 2026-11-22 17361)
   if (/없/.test(base) && (/정당|지지/.test(base) || base === "없음")) ["지지정당이없", "지지하는정당이없", "지지정당없", "무당층"].forEach(f => forms.add(f));
   if (/평가$/.test(base) && base.length > 3) forms.add(base.replace(/평가$/, ""));
@@ -1100,7 +1103,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       // "잘모르겠다"는 겹치는 두 표현("잘모르겠"·"모르겠다")으로 잡히므로 같은 응답 이름의 맨 앞 위치를 쓴다.
       const labelStart = nearest ? Math.min(nearest.start, ...columnsBefore.filter(c => c.key === nearest.key && c.start < nearest.start && c.end > nearest.start).map(c => c.start)) : 0;
       const ownedByPrevious = nearest && numberEnds.some(e => e <= labelStart && /^(?:[가이은는의도]|으로|로)?['"‘’“”]?$/.test(compact.slice(e, labelStart)));
-      const rightAfter = columns.find(c => c.start >= nEnd && c.start - nEnd <= 1 && /^[가이은는의]?$/.test(compact.slice(nEnd, c.start)));
+      // "57%가 '내란이다', 31%는 '내란이 아니다'"처럼 조사 뒤에 따옴표가 끼어도 바로 뒤 이름이다(2026-11-27 갤럽 17380 매경).
+      const rightAfter = columns.find(c => c.start >= nEnd && c.start - nEnd <= 2 && /^[가이은는의]?['"‘’“”]?$/.test(compact.slice(nEnd, c.start)));
       if (ownedByPrevious && rightAfter && rightAfter.key !== nearest.key) { nearest = null; column = rightAfter; columnVia = "after"; }
       // 단, "'긍정' 35.0% '부정' 61.9%"·"'매우 찬성한다'(23.4%)"·"'높다'(매우 13.2%)"처럼 이름 바로 뒤에 이 숫자가 오면 이 숫자의 응답이다.
       else if (ownedByPrevious && /['"‘’“”]$/.test(compact.slice(0, labelStart))

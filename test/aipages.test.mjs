@@ -17,6 +17,16 @@ const run = payload => {
   return JSON.parse(result.stdout);
 };
 const statistics = run({ base64: raw.toString("base64") });
+// 2026-11-27: 11쪽 이유 목록은 이제 프로그램이 직접 읽는다(extract_pdf.py reason_lists, 684호 17380). 직접 읽은 값이
+// AI 답과 같은지 본 뒤, 아래 AI 쪽 읽기 시험은 11쪽을 '프로그램이 못 읽은 쪽'으로 되돌려 그대로 진행한다.
+{
+  const direct = (side, column) => statistics.table_values.filter(c => c.page === 11 && c.table_title.includes(side) && c.column_label === column).map(c => [c.row_label, c.value]);
+  assert.deepEqual(direct("긍정", "외교"), [["전체", 24]]);
+  assert.deepEqual(direct("부정", "경제/민생"), [["전체", 18]]);
+  assert.deepEqual(direct("부정", "인사"), [["전체", 2]]);
+  assert.deepEqual(direct("긍정", "기타"), [["전체", 4]], "두 목록에 다 있는 '기타'도 위치로 구분한다");
+  statistics.table_values = statistics.table_values.filter(c => c.page !== 11);
+}
 const aiAnswer = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "17369", "aipage11.json"), "utf8"));
 const page11 = statistics.pages.find(p => p.number === 11);
 

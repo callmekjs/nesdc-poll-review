@@ -58,4 +58,52 @@ const RED = "수치 불일치";
   assert.equal(red.length, 0, red.map(f => `${f.article.quote}: ${f.detail}`).join("\n"));
 }
 
+// 결과표 읽기(의견 2): 이번 조사 줄(날짜)은 '전체'로, 지난 조사 줄은 빼고, 옆으로 붙은 표와 좌우 이유 목록을 나눈다.
+{
+  const values = statistics.table_values;
+  const find = (page, title, row, column) => values.filter(v => v.page === page && title.test(v.table_title) && v.row_label === row && v.column_label === column);
+  for (const [page, title, row, column, value] of [
+    [15, /비상계엄/, "전체", "내란이다", 57],
+    [15, /비상계엄/, "전체", "내란아니다", 31],
+    [15, /한덕수/, "전체", "잘된판결", 31],
+    [15, /한덕수/, "전체", "잘못된판결", 46],
+    [16, /조희대/, "전체", "찬성", 35],
+    [16, /조희대/, "전체", "반대", 42],
+    [16, /조희대/, "서울", "찬성", 36],
+    [16, /조희대/, "서울", "반대", 45],
+    [11, /긍정 평가 이유/, "전체", "외교", 29],
+    [11, /긍정 평가 이유/, "전체", "경제/민생", 10],
+    [11, /긍정 평가 이유/, "전체", "부동산정책", 1],
+    [11, /부정 평가 이유/, "전체", "경제/민생", 22],
+    [11, /부정 평가 이유/, "전체", "도덕성문제/본인재판회피", 16],
+    [11, /부정 평가 이유/, "전체", "부동산정책", 14],
+  ]) {
+    const cells = find(page, title, row, column);
+    assert.equal(cells.length, 1, `${page}쪽 ${title} / ${row} / ${column}: ${cells.length}개`);
+    assert.equal(cells[0].value, value, `${page}쪽 ${row} / ${column}`);
+    assert.ok(cells[0].rect?.[0] > 0, "칸 위치가 있어야 PDF에 네모를 그린다");
+  }
+  const pages1516 = values.filter(v => v.page === 15 || v.page === 16);
+  assert.ok(!pages1516.some(v => /^\d{4}년|^\d{1,2}월/.test(v.row_label)), "지난 조사·이번 조사 날짜 줄이 줄 이름으로 남으면 안 된다");
+  assert.ok(!values.some(v => v.page === 15 && v.row_label === "전체" && [71, 64].includes(v.value)), "지난 조사 값이 '전체'가 되면 안 된다");
+
+  // 잘린 매경 기사: 이번 조사 값은 초록, 지난 조사 값(71%·64%)은 초록도 빨강도 아니다.
+  const text = trimArticleTail(mk).text;
+  const findings = review(text);
+  const at = (quote, after) => findings.find(f => f.article?.quote === quote && f.article.start === text.indexOf(quote, text.indexOf(after)));
+  for (const [quote, after] of [
+    ["57%", "12·3 비상계엄 ‘내란이다’"], ["57%", "물은 결과에서는"], ["31%", "57%가 ‘내란이다’"],
+    ["46%", "‘잘못된 판결’이라는 응답이"], ["31%", "‘잘된 판결’이라는 응답이"], ["35%", "탄핵에 대해선"], ["42%", "35%가 ‘찬성’"],
+    ["29%", "‘외교’("], ["10%", "‘경제/민생’("], ["22%", "부정 평가자는"], ["16%", "‘도덕성 문제"], ["14%", "‘부동산 정책’("],
+  ]) {
+    const f = at(quote, after);
+    assert.equal(f?.status, "충족·일치", `${after} … ${quote}: ${f?.detail}`);
+  }
+  for (const [quote, after] of [["71%", "12월 10~12일 조사에서는"], ["64%", "올해 2월에는"]]) {
+    const f = at(quote, after);
+    assert.ok(!["충족·일치", RED].includes(f.status), `${quote}: ${f.status} ${f.detail}`);
+  }
+  assert.equal(findings.filter(f => f.status === RED).length, 0);
+}
+
 console.log("17380 Gallup 684 / mk article regression passed");
