@@ -15,6 +15,33 @@ export const NOISE_SELECTORS = [
   "[class~='comment-area' i]", "[class~='list_box' i]",
 ];
 
+// 기사 끝 뒤에 붙는 안내 줄(2026-11-27 매일경제 17380). 이 줄부터 'AI 해설'·추천기사·주요뉴스가 이어지고,
+// 그 안의 다른 조사기관 이름(NBS 등) 때문에 본문 숫자 전체가 '어느 조사인지 모름'이 되었다.
+// 줄 전체(공백 제외)가 이 문구와 같을 때만 본다(문장 속 문구는 자르지 않는다).
+export const TAIL_MARKERS = ["매일경제 AI 서비스", "AI 해설", "AI 해설 기사", "에디터 픽 추천기사", "매경에서 선정한 주요뉴스", "많이 본 뉴스", "나만의 AI 비서"];
+const TAIL_KEYS = new Set(TAIL_MARKERS.map(m => m.replace(/\s+/g, "")));
+
+/**
+ * 기사 글에서 끝 안내 줄부터 뒤를 잘라 낸다. 맨 위 버튼 글('AI 해설')을 본문 끝으로 오인하지 않도록,
+ * 그 줄 앞의 글이 공백 빼고 300자 이상이고 % 숫자를 하나 이상 담고 있을 때만 자른다.
+ * @param {string} text
+ * @returns {{text: string, cutAt: number|null}} cutAt: 원문에서 자른 위치(자르지 않았으면 null)
+ */
+export function trimArticleTail(text) {
+  const source = String(text ?? "");
+  for (let at = 0; at < source.length;) {
+    const end = source.indexOf("\n", at);
+    const lineEnd = end < 0 ? source.length : end;
+    if (TAIL_KEYS.has(source.slice(at, lineEnd).replace(/\s+/g, ""))) {
+      const before = source.slice(0, at);
+      if (before.replace(/\s+/g, "").length >= 300 && before.includes("%")) return { text: before.trimEnd(), cutAt: at };
+    }
+    if (end < 0) break;
+    at = end + 1;
+  }
+  return { text: source, cutAt: null };
+}
+
 /**
  * 브라우저(page.evaluate) 안에서 실행: 본문 요소를 고르고 잡음 요소를 지운 뒤 텍스트를 돌려준다.
  * images(크기 기준)를 주면 { text, images }를 돌려준다. 그림 위치(offset)는 공백을 뺀 글자 수로

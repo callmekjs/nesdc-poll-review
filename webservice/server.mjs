@@ -9,7 +9,7 @@ import { mkdir, writeFile, readFile, readdir, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
-import { NOISE_SELECTORS, readArticleInPage } from "./lib/articletext.mjs";
+import { NOISE_SELECTORS, readArticleInPage, trimArticleTail } from "./lib/articletext.mjs";
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
 import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
@@ -179,11 +179,11 @@ async function readSavedHtml(html) {
     const page = await context.newPage();
     await page.route("**/*", route => route.abort());
     await page.setContent(html, { waitUntil: "domcontentloaded", timeout: 15000 });
-    const text = (await page.evaluate(readArticleInPage, { selectors: ARTICLE_SELECTORS, noise: NOISE_SELECTORS })).trim();
+    const text = trimArticleTail((await page.evaluate(readArticleInPage, { selectors: ARTICLE_SELECTORS, noise: NOISE_SELECTORS })).trim()).text;
     if (text) return text;
   } catch (error) { console.error("[saved-html]", error.message); }
   finally { await context?.close().catch(() => {}); }
-  return htmlToText(html);
+  return trimArticleTail(htmlToText(html)).text;
 }
 
 async function captureUrl(url) {
@@ -205,7 +205,10 @@ async function captureUrl(url) {
     // 못 찾던 문제를 고침). 본문 안의 관련기사·저작권·광고는 지운다(lib/articletext.mjs).
     // 본문 그림도 함께 보존한다(2026-11-23). 그림 수집이 실패해도 글자 검토는 계속한다.
     await page.evaluate(loadImagesInPage, 2500).catch(() => {});
-    const { text, images: foundImages } = await page.evaluate(readArticleInPage, { selectors: ARTICLE_SELECTORS, noise: NOISE_SELECTORS, images: IMAGE_LIMITS });
+    const read = await page.evaluate(readArticleInPage, { selectors: ARTICLE_SELECTORS, noise: NOISE_SELECTORS, images: IMAGE_LIMITS });
+    // 기사 끝 뒤의 AI 해설·추천기사는 잘라 내고, 그 안에 있던 그림도 뺀다(2026-11-27 매경 17380).
+    const { text } = trimArticleTail(read.text);
+    const foundImages = read.images.filter(image => image.offset <= text.length);
     if (!text) throw new Error("기사 본문을 읽지 못했습니다. 저장한 기사 PDF 또는 HTML로 검토하세요.");
     const imageFiles = await collectArticleImages(foundImages, imageResponses).catch(() => []);
     for (const file of imageFiles) file.aiRaw = await enlargeForAi(context, file);
@@ -412,7 +415,7 @@ app.post("/api/reviews", async (req, res) => {
       if (articleUrl) return { ...(await captureUrl(articleUrl)), url: articleUrl, source: "url-copy" };
       if (articleUploads.articlePdf) {
         const extracted = await pdfExtract(articleUploads.articlePdf);
-        return { text: extracted.pages.map(p => p.text).join("\n"), title: articleUploads.articlePdf.name, source: "pdf", pages: extracted.pages };
+        return { text: trimArticleTail(extracted.pages.map(p => p.text).join("\n")).text, title: articleUploads.articlePdf.name, source: "pdf", pages: extracted.pages };
       }
       return { text: await readSavedHtml(articleUploads.articleHtml.raw.toString("utf8")), title: articleUploads.articleHtml.name, source: "html" };
     };
