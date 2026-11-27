@@ -211,7 +211,8 @@ async function captureUrl(url) {
     const foundImages = read.images.filter(image => image.offset <= text.length);
     if (!text) throw new Error("기사 본문을 읽지 못했습니다. 저장한 기사 PDF 또는 HTML로 검토하세요.");
     const imageFiles = await collectArticleImages(foundImages, imageResponses).catch(() => []);
-    for (const file of imageFiles) file.aiRaw = await enlargeForAi(context, file);
+    // 그림 확대는 그림마다 따로 빈 페이지에서 하므로 동시에 한다(2026-11-27 속도).
+    await Promise.all(imageFiles.map(async file => { file.aiRaw = await enlargeForAi(context, file); }));
     return {
       text, imageFiles, ...(await page.evaluate(() => ({ title: document.title || "",
         outlet: document.querySelector('meta[property="og:site_name"]')?.content || "",
@@ -340,11 +341,14 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     others: spans.others.map(other => ({ method: other.modes.join("·"), sample: other.sample })),
   } : null;
   const findings = await timed("compare", () => reviewSources({ article, pdfs, kind, siblings, wirelessPercentage }));
+  // 근거 찾기 AI(질문지·등록현황 구절)는 숫자 판정이나 AI 쪽 읽기 결과를 쓰지 않으므로 쪽 읽기와 동시에 시작한다(2026-11-27 속도).
+  // 칸 고르기·그림 숫자 AI는 쪽 읽기로 늘어난 칸을 함께 보므로 쪽 읽기가 끝난 뒤에 시작한다(판정이 바뀌지 않게).
+  const evidence = timed("ai_evidence", () => suggestEvidence(aiArticle, pdfs, findings, priorCases));
   // 회색 숫자가 남았고 결과통계표에 못 읽은 쪽이 있으면, AI가 그 쪽을 읽고 프로그램이 위치를 확인한 칸으로 한 번 더 판정한다.
   // 처음 판정에서 회색이던 숫자가 그 칸과 값이 정확히 같을 때만 초록으로 바꾼다(다른 판정은 그대로).
   const pageRead = pdfs.statistics && statisticsFile ? await timed("aipages", () => addAiPageCells({
     statistics: pdfs.statistics, findings, articleText: article.text,
-    render: async pages => (await pdfExtractRaw(statisticsFile, { render: pages })).images,
+    render: pages => timed("aipages_render", async () => (await pdfExtractRaw(statisticsFile, { render: pages })).images),
     readPages: readTablePagesWithAi, cache: aiPageCache(statisticsFile),
     rerun: tableValues => reviewSources({ article, pdfs: { ...pdfs, statistics: { ...pdfs.statistics, table_values: tableValues } }, kind, siblings, wirelessPercentage }),
   }).catch(error => ({ state: "unavailable", reason: String(error.message || error), pages: [], cells: 0, adopted: 0 }))) : null;
@@ -352,10 +356,11 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     const numericExamples = process.env.NESDC_AI_NUMBER_EVIDENCE === "1" && process.env.OPENAI_API_KEY ? verifiedNumericExamples() : [];
     // 결과통계표가 없으면 저장된 정답지와 회색 % 수치를 대조한다(정답지가 없으면 건너뜀).
     const answer = !pdfs.statistics && answerSheets.length ? tagAnswerSheets(answerSheets) : null;
+    // 작업별 시간(ai_*)도 남겨, 어느 AI 작업이 가장 오래 걸리는지 볼 수 있게 한다.
     const [suggestion, numeric, confirm, imageRead, answerPick] = await Promise.all([
-      suggestEvidence(aiArticle, pdfs, findings, priorCases), suggestNumericEvidence(aiArticle, findings, numericExamples),
-      confirmNumbersWithAi(aiArticle, findings, pdfs), readImagesWithAi(aiArticle, imageFiles, pdfs, surveyInfo),
-      answer ? matchAnswerSheet(article, answerTargets(findings), answer.tagged) : null,
+      evidence, timed("ai_numeric", () => suggestNumericEvidence(aiArticle, findings, numericExamples)),
+      timed("ai_confirm", () => confirmNumbersWithAi(aiArticle, findings, pdfs)), timed("ai_images", () => readImagesWithAi(aiArticle, imageFiles, pdfs, surveyInfo)),
+      answer ? timed("ai_answer", () => matchAnswerSheet(article, answerTargets(findings), answer.tagged)) : null,
     ]);
     if (answer) {
       const checked = applyAnswerPicks(findings, answerPick.picks, answerSheets, answer.numbers, article.text);
@@ -386,7 +391,17 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
 // 검토 화면의 'AI 모델' 선택 칸 목록.
 app.get("/api/models", (_req, res) => res.json({ default: defaultModel(), choices: MODEL_CHOICES, ai: Boolean(process.env.OPENAI_API_KEY) }));
 
+// 검토 진행 상황(2026-11-27): 화면이 보낸 진행 번호로 지금 하고 있는 단계와 걸린 시간을 알려 준다(1초마다 물어봄).
+const progress = new Map();
+app.get("/api/progress/:id", (req, res) => {
+  const entry = progress.get(req.params.id);
+  res.set("Cache-Control", "no-store").json(entry ? { elapsed: Math.round((performance.now() - entry.started) / 1000), active: [...entry.active.keys()] } : { unknown: true });
+});
+
 app.post("/api/reviews", async (req, res) => {
+  const progressId = typeof req.body?.progressId === "string" && /^[\w-]{8,64}$/.test(req.body.progressId) ? req.body.progressId : null;
+  const tracker = { started: performance.now(), active: new Map() };
+  if (progressId) { if (progress.size > 200) progress.clear(); progress.set(progressId, tracker); }
   try {
     const { kind = "initial", url, files = {}, surveys: requested, wirelessPercentage: rawWireless, model: requestedModel, answer: answerInput } = req.body || {};
     const aiModel = pickModel(requestedModel);
@@ -410,7 +425,15 @@ app.post("/api/reviews", async (req, res) => {
     // 단계별 시간(ms): 기사 수집과 PDF 추출은 동시에 진행한다(2026-11-22 속도 개선). 조사가 여럿이면 가장 오래 걸린 값을 쓴다.
     const started = performance.now();
     const timings = {};
-    const timed = async (name, work) => { const t = performance.now(); try { return await work(); } finally { timings[name] = Math.max(timings[name] || 0, Math.round(performance.now() - t)); } };
+    const timed = async (name, work) => {
+      const t = performance.now();
+      tracker.active.set(name, (tracker.active.get(name) || 0) + 1);
+      try { return await work(); } finally {
+        timings[name] = Math.max(timings[name] || 0, Math.round(performance.now() - t));
+        const left = tracker.active.get(name) - 1;
+        if (left > 0) tracker.active.set(name, left); else tracker.active.delete(name);
+      }
+    };
     const readArticle = async () => {
       if (articleUrl) return { ...(await captureUrl(articleUrl)), url: articleUrl, source: "url-copy" };
       if (articleUploads.articlePdf) {
@@ -487,6 +510,7 @@ app.post("/api/reviews", async (req, res) => {
     }
     res.json(results[0]);
   } catch (error) { res.status(400).json({ error: error.message }); }
+  finally { if (progressId) setTimeout(() => progress.delete(progressId), 60_000).unref(); }
 });
 
 app.get("/api/reviews", (_req, res) => {
