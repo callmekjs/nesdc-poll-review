@@ -27,14 +27,31 @@ const TAIL_KEYS = new Set(TAIL_MARKERS.map(m => m.replace(/\s+/g, "")));
  * @param {string} text
  * @returns {{text: string, cutAt: number|null}} cutAt: 원문에서 자른 위치(자르지 않았으면 null)
  */
+const isMarkerLine = line => TAIL_KEYS.has(line.replace(/\s+/g, ""));
+function nextMarker(source, from) {
+  for (let at = from < 0 ? source.length : from + 1; at < source.length;) {
+    const end = source.indexOf("\n", at);
+    const lineEnd = end < 0 ? source.length : end;
+    if (isMarkerLine(source.slice(at, lineEnd))) return at;
+    if (end < 0) break;
+    at = end + 1;
+  }
+  return source.length;
+}
+
 export function trimArticleTail(text) {
   const source = String(text ?? "");
   for (let at = 0; at < source.length;) {
     const end = source.indexOf("\n", at);
     const lineEnd = end < 0 ? source.length : end;
     if (TAIL_KEYS.has(source.slice(at, lineEnd).replace(/\s+/g, ""))) {
+      // 첫 안내 줄에서만 판단한다. 첫 줄이 기사 앞(버튼·AI 요약)이면 뒤에서 다시 찾지 않는다.
       const before = source.slice(0, at);
-      if (before.replace(/\s+/g, "").length >= 300 && before.includes("%")) return { text: before.trimEnd(), cutAt: at };
+      const enough = before.replace(/\s+/g, "").length >= 300 && before.includes("%");
+      // 이 안내 줄부터 다음 안내 줄(없으면 끝)까지에 법정 기재사항이 있으면 본문 중간에 낀 옆 칸 제목이므로
+      // 자르지 않는다. 그 뒤의 AI 해설은 표본오차를 다시 설명하기도 하므로 다음 안내 줄 전까지만 본다.
+      const disclosure = /표본\s*오차|응답률|여론조사\s*심의\s*위원회/.test(source.slice(at, nextMarker(source, end)));
+      return enough && !disclosure ? { text: before.trimEnd(), cutAt: at } : { text: source, cutAt: null };
     }
     if (end < 0) break;
     at = end + 1;

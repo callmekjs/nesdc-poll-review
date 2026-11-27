@@ -415,7 +415,8 @@ app.post("/api/reviews", async (req, res) => {
       if (articleUrl) return { ...(await captureUrl(articleUrl)), url: articleUrl, source: "url-copy" };
       if (articleUploads.articlePdf) {
         const extracted = await pdfExtract(articleUploads.articlePdf);
-        return { text: trimArticleTail(extracted.pages.map(p => p.text).join("\n")).text, title: articleUploads.articlePdf.name, source: "pdf", pages: extracted.pages };
+        // 기사 PDF는 자르지 않는다: 쪽 정보(pages)와 글 위치가 함께 쓰이고, 인쇄본은 옆 칸 제목이 본문 사이에 끼기 쉽다.
+        return { text: extracted.pages.map(p => p.text).join("\n"), title: articleUploads.articlePdf.name, source: "pdf", pages: extracted.pages };
       }
       return { text: await readSavedHtml(articleUploads.articleHtml.raw.toString("utf8")), title: articleUploads.articleHtml.name, source: "html" };
     };

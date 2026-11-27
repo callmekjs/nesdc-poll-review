@@ -53,6 +53,16 @@ const RED = "수치 불일치";
   assert.equal(inSentence.text.includes("에디터 픽"), false);
   // 문구가 없으면 그대로 둔다.
   assert.deepEqual(trimArticleTail("본문 40%였다."), { text: "본문 40%였다.", cutAt: null });
+  // 최종 검토 지적 2: 본문 앞에 AI 요약 덩어리가 있으면 첫 안내 줄에서만 판단하고, 그 뒤에서 다시 찾지 않는다.
+  // (요약 + Key Points가 300자를 넘고, 그 뒤 'AI 해설' 버튼 줄이 오고, 그 다음에 본문이 오는 모양)
+  const aiStart = mk.indexOf("나만의 AI 비서");
+  const aiBlock = mk.slice(aiStart, mk.indexOf("1. 사건 개요", aiStart));
+  const summaryFirst = "제목\n" + aiBlock + "AI 해설\n" + body;
+  assert.equal(trimArticleTail(summaryFirst).cutAt, null, "앞쪽 요약 때문에 본문을 잘라 버리면 안 된다");
+  // 최종 검토 지적 3: 잘라 낼 부분에 법정 기재사항(표본오차·응답률·심의위원회)이 있으면 본문 중간이므로 자르지 않는다.
+  const paras = body.trimEnd().split("\n\n");
+  const sidebar = [...paras.slice(0, -1), "많이 본 뉴스", paras.at(-1)].join("\n\n");
+  assert.equal(trimArticleTail(sidebar).cutAt, null, "본문 중간에 낀 옆 칸 제목에서 자르면 안 된다");
   // 잘린 전체 기사에서 수치 불일치(빨강)는 없다.
   const red = review(cut.text).filter(f => f.status === RED);
   assert.equal(red.length, 0, red.map(f => `${f.article.quote}: ${f.detail}`).join("\n"));
@@ -109,6 +119,16 @@ const RED = "수치 불일치";
     assert.ok(!["충족·일치", RED].includes(f.status), `${quote}: ${f.status} ${f.detail}`);
   }
   assert.equal(findings.filter(f => f.status === RED).length, 0);
+}
+
+// 최종 검토 지적 1: 부정 쪽을 '잘못하고 있다'로만 부르면 긍정 이유 목록과 비교되어 거짓 빨강이 났다.
+// 이유 목록 칸은 프로그램이 위치로 읽었어도 좌우 어느 목록인지 문장으로 확정하기 어렵다 → 맞으면 초록, 다르면 회색(빨강 금지).
+for (const text of [
+  "긍정 평가 이유로는 외교(29%)가 꼽혔다. 반면 직무를 잘못하고 있다고 본 사람들은 경제/민생(22%)과 부동산 정책(14%)을 이유로 들었다.",
+  "반면 잘못하고 있다는 응답자는 경제/민생(22%)을 이유로 꼽아 긍정 평가 이유와 대비됐다.",
+]) {
+  const red = review(text).filter(f => f.status === RED);
+  assert.equal(red.length, 0, red.map(f => `${f.article.quote}: ${f.detail}`).join("\n"));
 }
 
 console.log("17380 Gallup 684 / mk article regression passed");

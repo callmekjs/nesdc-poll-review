@@ -1343,11 +1343,15 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       return push({ comparisonReason: "reason_list", detail: "평가 이유를 나열한 문장이라 직무 평가 칸과 비교하지 않았습니다. 직접 대조하세요." });
     }
     const viaMeaning = pick.columnVia === "meaning";
+    // 2026-11-27 최종 검토: 이유 목록 표(갤럽 긍정·부정 평가 이유)는 좌우 두 표에 같은 항목 이름('경제/민생')이 있어
+    // 문장만으로 어느 목록인지 확정하기 어렵다. AI 칸처럼 값이 정확히 같고 표가 확실할 때만 초록, 그 밖은 회색(빨강 금지).
+    const reasonTable = /이유/.test(pick.table.title || cell.table_title || "");
+    const guarded = aiPage || reasonTable;
     // AI 칸은 표를 글(표 제목이 문장에 나옴)로 확정했거나 후보 표가 하나뿐일 때만 초록으로 본다. 두 표에 같은 이름의
     // 칸이 있으면(긍정 이유·부정 이유의 '경제/민생') 값이 우연히 같은 다른 표 칸에 붙을 수 있기 때문이다.
-    const aiTableSure = !aiPage || new Set(candidates.map(c => c.table)).size === 1
+    const aiTableSure = !guarded || new Set(candidates.map(c => c.table)).size === 1
       || (pick.inSentence && !candidates.some(c => c.inSentence && c.table !== pick.table));
-    if ((viaMeaning || aiPage ? diff < 1e-9 : matches(cell.value)) && aiTableSure) {
+    if ((viaMeaning || guarded ? diff < 1e-9 : matches(cell.value)) && aiTableSure) {
       if (!pick.tie && surveyScope === "own") resolved.push({ index: number.index, end: anchor.end, sentence: sentenceIndex, paragraph: sentence.paragraph, cell, exact: diff < 1e-9 });
       const meaningNote = viaMeaning ? ` 기사의 '${pick.saidAs}' 표현을 같은 뜻의 '${cell.column_label || cell.column}' 칸으로 보았습니다.` : "";
       return push({ pdf, status: "충족·일치", expected: cell.raw, difference: diff, detail: `${head} — 일치.${meaningNote}${rowNote}` });
@@ -1389,7 +1393,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       const named = new Set([...m.rows, ...m.looseRows, ...m.columns].filter(x => x.start >= sStart && x.end <= sEnd).map(x => x.key));
       return named.size && t.cells.some(c => c.unit === number.unit && matches(c.value) && (named.has(c.row) || named.has(c.column)));
     })());
-    const confident = !aiPage && !otherPoll && !duplicateRow && !sameTableElsewhere.length && !altTable && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle && !crossTable && (pick.rowSource === "explicit"
+    const confident = !guarded && !otherPoll && !duplicateRow && !sameTableElsewhere.length && !altTable && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle && !crossTable && (pick.rowSource === "explicit"
       || (pick.rowSource === "default" && !SUBGROUP_CUE.test(sentenceText) && !sameColumnElsewhere.length)
       || (pick.rowSource === "inherited" && !sameColumnElsewhere.length));
     // PDF가 기사보다 덜 자세히 적혀 있으면(기사 41.5% ↔ PDF 42%) PDF 반올림 안의 차이는 단정하지 않는다.
@@ -1403,11 +1407,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // 갤럽처럼 정수로 적힌 표는 기사 값(26%)이 다른 줄·다른 표에도 우연히 있는 일이 흔하다. 그 '우연한 같은 값'만이
     // 의심 이유이고, 같은 문장이나 바로 앞 문장의 다른 수치가 같은 표·같은 행 칸과 정확히 일치했다면(진보당 1%)
     // 표와 행이 확인된 것으로 보고 빨강으로 한다. 다른 조사 인용·다른 응답 이름·다른 문항 제목 같은 의심은 그대로 회색.
-    const coincidenceOnly = !confident && !withinPdfRounding && !aiPage && !otherPoll && !duplicateRow && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle
+    const coincidenceOnly = !confident && !withinPdfRounding && !guarded && !otherPoll && !duplicateRow && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle
       && (pick.rowSource === "explicit" || pick.rowSource === "inherited"
         || (pick.rowSource === "default" && !SUBGROUP_CUE.test(withoutLabels(sentenceText, [cell.column, cell.column_label]))));
     if (coincidenceOnly) confirmLater.push({ at: results.length, index: number.index, sentence: sentenceIndex, paragraph: sentence.paragraph, cell, mismatch });
-    const why = viaMeaning ? `기사의 '${pick.saidAs}' 표현을 같은 뜻의 칸으로 보고 비교했지만 값이 정확히 같지 않아 판단하지 않았습니다.`
+    const why = reasonTable && !aiPage ? "평가 이유 목록은 긍정·부정 두 목록에 같은 항목이 있어 어느 목록의 수치인지 확실하지 않아 오류로 단정하지 않았습니다."
+      : viaMeaning ? `기사의 '${pick.saidAs}' 표현을 같은 뜻의 칸으로 보고 비교했지만 값이 정확히 같지 않아 판단하지 않았습니다.`
       : confident && withinPdfRounding ? `PDF 값(${cell.raw})이 기사보다 덜 자세히 적혀 있어 반올림 차이일 수 있습니다.`
       : altTable ? `다른 표(${altTable.table.title})의 같은 이름 칸 값과 같아, 표를 잘못 골랐을 수 있습니다.`
       : otherLabel ? `숫자 바로 뒤에 다른 응답 이름('${otherLabel}')이 있어 비교한 칸이 맞는지 확실하지 않습니다.`
