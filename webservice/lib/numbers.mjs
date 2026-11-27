@@ -1326,6 +1326,13 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     if (approximate) {
       return push({ pdf, comparisonReason: "approximate_expression", detail: `${head}. 기사에 어림값이나 범위가 쓰여 단일 값과 직접 대조하지 않았습니다.` });
     }
+    // 2026-11-27 매경(17380): "부정 평가자는 그 이유로 … '부동산 정책'(14%)"의 14%를 앞 문단 흐름 때문에 직무 평가
+    // '잘못하고 있다 50%'와 비교해 거짓 빨강이 났다. 문장에서 숫자 앞에 '이유'가 나오면 이유 목록의 숫자이므로,
+    // 이유 표가 아닌 직무 평가 칸(잘하고/잘못하고 있다·긍정/부정)과는 맞다·틀리다를 말하지 않는다.
+    if (/이유/.test(articleText.slice(sentence.start, number.index)) && !/이유/.test(pick.table.title || cell.table_title || "")
+      && /^(?:잘하고있다|잘못하고있다|잘한다|잘못한다|긍정(?:평가)?|부정(?:평가)?)$/.test(squeeze(cell.column_label || cell.column || ""))) {
+      return push({ comparisonReason: "reason_list", detail: "평가 이유를 나열한 문장이라 직무 평가 칸과 비교하지 않았습니다. 직접 대조하세요." });
+    }
     const viaMeaning = pick.columnVia === "meaning";
     // AI 칸은 표를 글(표 제목이 문장에 나옴)로 확정했거나 후보 표가 하나뿐일 때만 초록으로 본다. 두 표에 같은 이름의
     // 칸이 있으면(긍정 이유·부정 이유의 '경제/민생') 값이 우연히 같은 다른 표 칸에 붙을 수 있기 때문이다.
