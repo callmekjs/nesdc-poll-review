@@ -81,7 +81,8 @@ const COLUMN_ALIASES = {
   기타정당: ["기타당", "그외정당", "그밖의정당"],
 };
 
-const STRENGTH_PREFIX = /^(?:매우|대체로|다소|약간|전혀|별로|조금|아주|정말|어느정도|그다지|비교적)/;
+// '전반적으로 잘못한다'(갤럽 평가 이유 항목, 2026-11-27)의 뒷부분 '잘못한다'도 줄임말이 아니라 부정 평가 전체를 가리킨다.
+const STRENGTH_PREFIX = /^(?:매우|대체로|다소|약간|전혀|별로|조금|아주|정말|어느정도|그다지|비교적|전반적으로)/;
 
 export function columnForms(column) {
   const base = column.replace(/\(.*?\)/g, "").replace(/[+]/g, "");
@@ -1074,7 +1075,11 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const isApproval = approvalContexts[sentenceIndex];
     let ambiguousList = false;
     let cellsWithoutResponse = [];
+    // 평가 이유 목록 표(갤럽 '긍정/부정 평가 이유', 2026-11-27)는 문장에 이유를 말하는 표현이 있을 때만 후보로 본다.
+    // 없으면 "'잘못한다'는 국민의힘 지지층(87%)"이 이유 항목 '전반적으로 잘못한다'에 끌려간다(17369 회귀 점검).
+    const reasonSentence = /이유|꼽|선택|들었/.test(articleText.slice(sentence.start, sentence.end));
     for (const table of tables) {
+      if (/이유/.test(table.title || "") && !reasonSentence) continue;
       // "%" 칸이라도 100을 넘는 값(예: 표본설계 표의 232,283)은 비율이 아니므로 비교하지 않는다(2026-11-21).
       const cells = table.cells.filter(c => c.unit === number.unit && !(c.unit === "%" && c.value > 100));
       if (!cells.length) continue;

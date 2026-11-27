@@ -318,6 +318,10 @@ def period_crosstab(page, table, grid, words, page_number, table_index):
         end = next((c for c in range(start + 1, nxt) if any(c < len(grid[r]) and PERIOD.search(squeezed(grid[r][c])) for r in header_rows)),
                    nxt - 1 if block + 1 < len(starts) else width)
         period = squeezed("".join(str(head[c] or "") for c in range(prev_end, start)))
+        # 월간 통합 쪽('2026년 7월(1~4주) 통합')은 지난 달들의 합산 값이다. 이 양식으로 읽으면 달마다 '전체' 줄이 생겨
+        # 이번 조사 값(41% 등)과 '어느 표인지 모름'이 되므로 예전 방식에 맡긴다(2026-11-27 회귀 점검).
+        if "통합" in period:
+            return None
         # 기간 머리글이 없으면(15쪽 왼쪽 문항) 집단 이름 칸에 추이 줄('2024년 12월 10~12일')이 있어야 이 양식으로 본다.
         if not PERIOD.search(period) and not any(TREND_ROW.match(squeezed(row[c])) for row in grid[top + 1:] for c in range(prev_end, min(start, len(row)))):
             return None

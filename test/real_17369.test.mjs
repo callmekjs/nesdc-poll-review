@@ -106,4 +106,14 @@ assert.notEqual(judge("긍정 평가는 서울 34%, 전국 40%였다.", "40%")?.
   const alone = reviewSources({ article: { text: "무당층은 26%였다." }, pdfs, kind: "initial" }).find(f => f.article?.quote === "26%");
   assert.notEqual(alone.status, "수치 불일치");
 }
+// 6) 2026-11-27: 11쪽 이유 목록을 프로그램이 읽게 된 뒤에도, 이유를 말하지 않는 문장의 '잘못한다'는 이유 항목
+// '전반적으로 잘못한다'가 아니라 직무 평가 칸이다(저장 검토 회귀 점검에서 66%·87%가 회색으로 바뀐 문제).
+{
+  const text = "이 대통령이 '잘하고 있다'라는 평가는 더불어민주당 지지층(77%)·성향 진보층(66%)에서, '잘못한다'는 국민의힘 지지층(87%)·보수층(79%)에 많았다.";
+  for (const [quote, column] of [["77%", "잘하고있다"], ["66%", "잘하고있다"], ["87%", "잘못하고있다"], ["79%", "잘못하고있다"]]) {
+    const found = judge(text, quote);
+    assert.equal(found.status, GREEN, `${quote} → ${found.detail}`);
+    assert.equal(found.pdf.column, column, quote);
+  }
+}
 console.log("17369 Gallup crosstab regression passed");

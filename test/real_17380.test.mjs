@@ -99,6 +99,11 @@ const RED = "수치 불일치";
     const f = at(quote, after);
     assert.equal(f?.status, "충족·일치", `${after} … ${quote}: ${f?.detail}`);
   }
+  // 월간 통합 쪽(20~37쪽)의 달별 '전체' 줄이 이번 조사 값과 겹쳐 '여러 표'가 되면 안 된다(회귀 점검에서 41%·37% 회색).
+  for (const [quote, after] of [["41%", "[속보] 이 대통령 지지율"], ["37%", "…민주"], ["50%", "부정 평가는"], ["26%", "무당층은"]]) {
+    const f = at(quote, after);
+    assert.equal(f?.status, "충족·일치", `${after} … ${quote}: ${f?.detail}`);
+  }
   for (const [quote, after] of [["71%", "12월 10~12일 조사에서는"], ["64%", "올해 2월에는"]]) {
     const f = at(quote, after);
     assert.ok(!["충족·일치", RED].includes(f.status), `${quote}: ${f.status} ${f.detail}`);
