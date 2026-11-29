@@ -39,7 +39,64 @@ function nextMarker(source, from) {
   return source.length;
 }
 
+// 기자 이름·메일 줄(2026-11-29 TV조선 17380): "최원희 기자 / 디지털뉴스부 / hee@chosun.com" 뒤에
+// 다른 기사 제목·영상 목록과 그 썸네일 7장이 이어져 AI가 쓸데없는 그림까지 읽었다. 메일 주소만 있는 짧은 줄을
+// 기사 끝으로 보고 그 줄까지만 남긴다. 사진 설명 끝의 사진기자 메일("…대통령 귀국 nkhwang@yna.co.kr")에서 본문 중간이
+// 잘리지 않도록, 같은 줄에 '기자' 같은 말이 있거나(이상준 기자 (bm2112@…)) 메일만 있는 줄이면 바로 앞 줄이 짧은 기자 줄일 때만 본다.
+const EMAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/;
+const REPORTER = /기자|특파원|에디터|논설위원|선임기자|객원기자/;
+const isEmailLine = line => line.trim().length <= 80 && EMAIL.test(line) && !/[.!?]["'”’]?\s*$/.test(line.replace(EMAIL, ""));
+function isBylineEmailLine(line, previous = "") {
+  if (!isEmailLine(line)) return false;
+  const rest = line.replace(EMAIL, "").replace(/[\s()[\]<>=|·,:/-]+/g, "");
+  if (REPORTER.test(rest)) return true;
+  return rest === "" && previous.trim().length <= 40 && REPORTER.test(previous);
+}
+const previousLine = (source, at) => {
+  const lines = source.slice(0, at).split("\n").map(line => line.trim()).filter(Boolean);
+  return lines.at(-1) || "";
+};
+const DISCLOSURE = /표본\s*오차|응답률|여론조사\s*심의\s*위원회/;
+
+/**
+ * 기자 메일 줄에서 기사를 끝낸다. 메일 줄 앞 글이 공백 빼고 300자 이상이고 %가 있어야 하며(맨 위 기자 줄 보호),
+ * 잘라 낼 뒤쪽에 법정 기재사항(표본오차·응답률·심의위원회)이 있으면 자르지 않는다(기자 줄 뒤에 조사 개요를 붙이는 기사 보호).
+ * 바로 이어지는 다른 기자 메일 줄은 함께 남긴다.
+ */
+export function trimAfterByline(text) {
+  const source = String(text ?? "");
+  for (let at = 0; at < source.length;) {
+    const end = source.indexOf("\n", at);
+    const lineEnd = end < 0 ? source.length : end;
+    if (isBylineEmailLine(source.slice(at, lineEnd), previousLine(source, at))) {
+      const before = source.slice(0, at);
+      if (before.replace(/\s+/g, "").length >= 300 && before.includes("%")) {
+        let cut = lineEnd;
+        for (let next = cut + 1; next < source.length;) {
+          const nextEnd = source.indexOf("\n", next) < 0 ? source.length : source.indexOf("\n", next);
+          const line = source.slice(next, nextEnd);
+          if (line.trim() && !(isEmailLine(line) && REPORTER.test(line))) break;
+          if (line.trim()) cut = nextEnd;
+          next = nextEnd + 1;
+        }
+        const rest = source.slice(cut);
+        if (!rest.trim() || DISCLOSURE.test(rest)) return { text: source, cutAt: null };
+        return { text: source.slice(0, cut).trimEnd(), cutAt: cut };
+      }
+    }
+    if (end < 0) break;
+    at = end + 1;
+  }
+  return { text: source, cutAt: null };
+}
+
 export function trimArticleTail(text) {
+  const marked = trimMarkerTail(text);
+  const byline = trimAfterByline(marked.text);
+  return byline.cutAt == null ? marked : byline;
+}
+
+function trimMarkerTail(text) {
   const source = String(text ?? "");
   for (let at = 0; at < source.length;) {
     const end = source.indexOf("\n", at);

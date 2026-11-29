@@ -69,6 +69,40 @@ const RED = "수치 불일치";
   assert.equal(red.length, 0, red.map(f => `${f.article.quote}: ${f.detail}`).join("\n"));
 }
 
+// 2026-11-29 담당자 요청(TV조선): 기자 메일 줄 "hee@chosun.com"까지만 기사로 가져온다.
+// 그 뒤 다른 기사 제목·영상 목록과 썸네일 7장(AI 토큰 낭비)이 붙어 왔다.
+{
+  const tv = readFileSync(join(FIX, "tvchosun_article.txt"), "utf8").replace(/\r\n/g, "\n");
+  const cut = trimArticleTail(tv);
+  assert.ok(cut.text.endsWith("최원희 기자디지털뉴스부\nhee@chosun.com"), cut.text.slice(-80));
+  for (const gone of ["음료수", "구독신청", "아르헨티나", "브라질 국채"]) assert.ok(!cut.text.includes(gone), gone);
+  for (const kept of ["41%", "응답자는 23%였다", "±3.1%포인트", "중앙선거여론조사심의위원회"]) assert.ok(cut.text.includes(kept), kept);
+  // 그림은 '글 길이 안'만 남기므로(server.mjs), 메일 줄 뒤 영상 썸네일(offset 902~)은 빠지고 본문 그림(176)은 남는다.
+  assert.ok(cut.text.length > 176 && cut.text.length < 902, `len ${cut.text.length}`);
+  // 잘린 기사에 빨강은 없다.
+  const red = review(cut.text).filter(f => f.status === RED);
+  assert.equal(red.length, 0, red.map(f => `${f.article.quote}: ${f.detail}`).join("\n"));
+  // 맨 위 기자 메일 줄(앞 글이 짧음)에서는 자르지 않는다.
+  const top = "제목 41%\n홍길동 기자 hong@example.com\n" + tv.slice(tv.indexOf("이재명 대통령의"), tv.indexOf("최원희 기자디지털뉴스부"));
+  assert.equal(trimArticleTail(top).cutAt, null);
+  // 메일 줄 뒤에 조사 개요(표본오차·응답률 등)가 이어지면 자르지 않는다.
+  const after = tv.slice(0, tv.indexOf("\"배송")) + "※ 이번 조사의 응답률은 10.9%다.\n";
+  assert.equal(trimArticleTail(after).cutAt, null);
+  // 문장 속 메일 주소(제보 안내 문장)는 기사 끝으로 보지 않는다.
+  const sentence = tv.replace("hee@chosun.com", "제보는 hee@chosun.com 으로 보내 주시기 바랍니다.");
+  assert.equal(trimArticleTail(sentence).cutAt, null);
+  // 본문 중간 사진 설명의 사진기자 메일에서는 자르지 않는다(기자 줄이 아님). 그 뒤 진짜 기자 메일 줄에서 자른다.
+  const body = tv.slice(0, tv.indexOf("정당 지지율은"));
+  for (const caption of ["정상회의 일정 마친 이재명 대통령 귀국 nkhwang@yna.co.kr", "사진=연합뉴스\nphoto@yna.co.kr"]) {
+    const mid = body + caption + "\n\n" + tv.slice(tv.indexOf("정당 지지율은"));
+    const midCut = trimArticleTail(mid);
+    assert.ok(midCut.text.includes("의견을 유보한 응답자는 23%였다") && midCut.text.endsWith("hee@chosun.com"), caption);
+  }
+  // "[중앙신문 = 이상준 기자 (bm2112@jasm.co.kr)]"처럼 기자 이름과 메일이 한 줄이면 그 줄까지 남긴다.
+  const oneLine = tv.replace("최원희 기자디지털뉴스부\nhee@chosun.com", "[중앙신문 = 이상준 기자 (bm2112@jasm.co.kr)]");
+  assert.ok(trimArticleTail(oneLine).text.endsWith("(bm2112@jasm.co.kr)]"));
+}
+
 // 결과표 읽기(의견 2): 이번 조사 줄(날짜)은 '전체'로, 지난 조사 줄은 빼고, 옆으로 붙은 표와 좌우 이유 목록을 나눈다.
 {
   const values = statistics.table_values;
