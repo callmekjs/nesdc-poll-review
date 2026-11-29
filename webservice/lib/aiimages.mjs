@@ -113,7 +113,9 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
       }
       findings.push(finding);
     });
-    if (!readings.length) image.note = "그림에서 대조할 % 숫자를 찾지 못했습니다.";
+    if (!readings.length) image.note = answer.glance === "no_numbers"
+      ? "숫자 그래프·표가 아닌 그림(사진 등)으로 보여 AI가 자세히 읽지 않았습니다. 숫자가 있다면 직접 확인하세요."
+      : "그림에서 대조할 % 숫자를 찾지 못했습니다.";
   }
   return { findings, stats };
 }

@@ -121,6 +121,13 @@ try {
   applyAiCellPicks(fresh, result.picks, result.tables);
   assert.equal(fresh[0].status, "충족·일치");
 
+  // 2026-11-29: 묶음마다 표 목록 전체를 다시 보내므로 15개씩 묶는다(숫자 20개 → 요청 2번).
+  sent.length = 0;
+  const many = Array.from({ length: 20 }, (_, i) => Object.assign(gray(`number-${i}`, "29.4%"), { article: { start: 9, end: 14, quote: "29.4%" } }));
+  await confirmNumbersWithAi(article, many, pdfs);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent.map(body => JSON.parse(body.messages[1].content).tasks.length), [15, 5]);
+
   process.env.NESDC_AI_NUMBER_CONFIRM = "0";
   assert.equal((await confirmNumbersWithAi(article, [gray("number-0", "29.4%")], pdfs)).state, "off");
 } finally {
