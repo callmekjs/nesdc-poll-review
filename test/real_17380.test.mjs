@@ -303,4 +303,18 @@ for (const text of [
   assert.equal(otherPeriodBefore("2025년 11월 4주 ", nov), "2025년 11월 4주");
 }
 
+// 2026-11-29 부산일보: "1%P 오른 50%"·"민주당은 1%P, 국민의힘은 2%P"·"±3.1%P"처럼 대문자 P로 쓴 증감·표본오차를
+// 일반 % 숫자로 읽어 회색 6개가 생기고, AI가 그 숫자를 찾으려고 상관없는 17쪽(주가지수)을 31초 동안 읽었다.
+{
+  const text = readFileSync(join(FIX, "busan_article.txt"), "utf8").replace(/\r\n/g, "\n");
+  const findings = review(text);
+  assert.equal(findings.filter(f => f.status === RED).length, 0, findings.filter(f => f.status === RED).map(f => f.detail).join("\n"));
+  const gray = findings.filter(f => f.id.startsWith("number") && f.status === "추가 확인 필요").map(f => f.article.quote);
+  assert.deepEqual(gray, ["40%대", "41%"], "범위 표현 두 개(40%대, 39∼41%)만 회색");
+  for (const q of ["1%P", "2%P"]) assert.ok(findings.some(f => f.article?.quote === q && f.status === "비해당"), q);
+  const fifty = findings.find(f => f.article?.quote === "50%" && f.article.start > text.indexOf("1%P 오른"));
+  assert.equal(fifty.status, "충족·일치", fifty.detail);
+  assert.deepEqual(pagesNeedingAi(statistics, findings, 4, text), []);
+}
+
 console.log("17380 Gallup 684 / mk article regression passed");

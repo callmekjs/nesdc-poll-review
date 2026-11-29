@@ -904,7 +904,7 @@ export function extractNumbersFromText(text) {
   // 참고: "대"는 한글이라 정규식 \b(단어 경계)가 뒤에 바로 붙는 다른 한글 앞에서는
   // 작동하지 않는다(\b는 기본적으로 ASCII 단어문자 기준이라, 한글-한글 사이는 "경계"로
   // 안 침). 그래서 "p"는 \b로, "대"는 \b 없이 그냥 바로 뒤에 오는지만 본다.
-  const pctRe = /(\d+(?:\.\d+)?)\s*%(p\b)?(대)?/g;
+  const pctRe = /(\d+(?:\.\d+)?)\s*%([pP]\b)?(대)?/g;
   let m;
   while ((m = pctRe.exec(t)) !== null) {
     const unit = m[2] ? "%p" : m[3] ? "%대" : "%";
