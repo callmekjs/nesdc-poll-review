@@ -12,11 +12,21 @@ const CHANGE = /^\(?[+\-−]\d+(?:\.\d+)?(?:%p?)?\)?$/;            // "(+5)", "-
 const PERIOD_LABEL = /^(?:\d{1,2}월\s*\d\s*주|\d{4}\s*년|\d{2,4}[.\/-]\d{1,2}(?:[.\/-]\d{1,2})?)/;
 // 표본·가중값·표준오차 표는 같은 추정치를 다시 싣거나 기사와 무관한 숫자라 보내지 않는다.
 // 지난 기간 추이(그래프·표)는 이번 조사 값이 아니라서 보내지 않는다(기사의 '지난주 대비' 숫자와 섞이지 않게).
-const SKIP_PAGE = /표준\s*오차|신뢰\s*구간|응답자\s*특성|표본\s*(?:구성|특성)|가중\s*값\s*배율|추이|역대|최근\s*\d+\s*(?:개월|주|년)/;
+// 2026-11-29 아이뉴스24(17380): 갤럽 '1월(2~5주) 통합'처럼 지난 달들을 합친 월별 통합 쪽 4개를 AI에게 보내 58초가 걸렸고
+// 바뀐 판정은 0개였다. 월별 통합 쪽도 이번 조사 값이 아니라서 보내지 않는다.
+const SKIP_PAGE = /표준\s*오차|신뢰\s*구간|응답자\s*특성|표본\s*(?:구성|특성)|가중\s*값\s*배율|추이|역대|최근\s*\d+\s*(?:개월|주|년)|\d{1,2}\s*월\s*\([^()]*주\s*\)\s*통합/;
 const JOSA = /(?:에서는|에서도|에서|으로는|으로|에게|에는|이라는|라는|이었다|였다|이다|이며|이고|은|는|이|가|을|를|의|도|로|와|과|만|층)$/;
 // 숫자 앞 글(40자)의 낱말 중 그 쪽에 인쇄된 낱말이 있는지. 숫자 값만 같은 엉뚱한 쪽을 고르지 않게 한다.
 function sharesWord(before, pageText) {
   return (before.match(/[가-힣A-Za-z]{2,}/g) || []).map(w => w.replace(JOSA, "")).some(w => w.length >= 2 && pageText.includes(w));
+}
+
+// 쪽의 머리(문항 제목·질문·열 머리글): 첫 '전체 1,000' 줄 앞까지. 기사 낱말은 여기서 찾는다(2026-11-29 아이뉴스24).
+// 쪽 전체에서 찾으면 교차표마다 있는 집단 이름('보수'·'부정'·'대통령 직무 긍정')이 맞아 '주가지수 전망' 같은 엉뚱한 쪽이 골라졌다.
+// '전체' 줄을 못 찾으면 예전처럼 쪽 전체에서 찾는다.
+export function pageHead(text) {
+  const row = String(text).match(/전\s*체\s*[\d,]{2,}/);
+  return row ? text.slice(0, row.index) : text;
 }
 
 const center = r => [(r[0] + r[2]) / 2, (r[1] + r[3]) / 2];
@@ -93,7 +103,7 @@ export function pagesNeedingAi(statistics, findings, limit = AI_PAGE_LIMIT(), ar
     .map(p => {
       const unread = unreadNumbers(p, cells);
       const values = new Set(unread.map(w => numberOf(w.text)));
-      const text = (p.text || "").replace(/\s+/g, "");
+      const text = pageHead(p.text || "").replace(/\s+/g, "");
       const hits = targets.filter(f => values.has(numberOf(f.article.quote)) && sharesWord(f.article.before || "", text)).length;
       return { page: p.number, hits, unread: unread.length };
     })

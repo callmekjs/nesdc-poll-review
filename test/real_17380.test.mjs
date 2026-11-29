@@ -10,7 +10,8 @@ import { spawnSync } from "node:child_process";
 import { reviewSources } from "../webservice/lib/review.mjs";
 import { trimArticleHead, trimArticleTail } from "../webservice/lib/articletext.mjs";
 import { ownPollNames, pollScope } from "../webservice/lib/pollscope.mjs";
-import { segments } from "../webservice/lib/numbers.mjs";
+import { segments, otherPeriodBefore } from "../webservice/lib/numbers.mjs";
+import { pagesNeedingAi } from "../webservice/lib/aipages.mjs";
 import { buildAiTables, applyAiCellPicks } from "../webservice/lib/aicells.mjs";
 
 const FIX = join(import.meta.dirname, "fixtures", "17380");
@@ -255,6 +256,36 @@ for (const text of [
   const ok = { ...finding, id: "number-8", detail: "회색" };
   applyAiCellPicks([ok], [{ id: "number-8", table_id: positive.id, row: "전체", column: "전반적으로잘한다" }], tables, yh);
   assert.equal(ok.aiConfirmed, true, ok.detail);
+}
+
+// 2026-11-29 아이뉴스24: "7주째 40% 초반대를 횡보"의 40%를 '초반대' 속 '반대'로 읽어 탄핵 '반대 42%'와 비교한 거짓 빨강,
+// "지난 10월 3주 39%"(지난 조사 값)와 "39%~41% 수준"(범위)이 AI 확인 대상으로 남아 엉뚱한 '월별 통합' 쪽 4개를 AI가 58초 동안 읽었다.
+{
+  const text = readFileSync(join(FIX, "inews24_article.txt"), "utf8").replace(/\r\n/g, "\n");
+  const findings = review(text);
+  assert.equal(findings.filter(f => f.status === RED).length, 0, findings.filter(f => f.status === RED).map(f => f.detail).join("\n"));
+  const at = (quote, from) => findings.find(f => f.article?.quote === quote && f.article.start >= text.indexOf(from));
+  assert.equal(at("40%", "40% 초반대").comparisonReason, "approximate_expression");
+  assert.equal(at("39%", "10월 3주").comparisonReason, "other_period");
+  assert.equal(at("39%", "39%~41%").comparisonReason, "approximate_expression");
+  assert.equal(at("41%", "41% 수준").comparisonReason, "approximate_expression");
+  assert.equal(at("41%", "오른 41%").status, "충족·일치", "이번 조사 값은 그대로 초록");
+  // 남은 회색 숫자(지지층 79% 등)로 고르는 쪽: 월별 통합 쪽(20·21·24·48쪽)도, 집단 이름만 맞는 '주가지수 전망'(17쪽)도 보내지 않는다.
+  assert.deepEqual(pagesNeedingAi(statistics, findings, 4, text), []);
+  // 기사에 나온 문항이 쪽 머리(질문·제목)에 있으면 보낸다: 코스피 전망 37%.
+  const kospi = "향후 1년간 코스피 전망을 놓고 ‘현재보다 오를 것’이라는 응답이 37%, ‘내릴 것’ 32%, ‘변화 없을 것’ 16%, 의견유보 16%로 나타났다.";
+  const kospiPages = pagesNeedingAi(statistics, review(kospi), 4, kospi);
+  assert.ok(kospiPages.every(n => !/\d{1,2}\s*월\s*\([^()]*주\s*\)\s*통합/.test(statistics.pages.find(p => p.number === n).text)), String(kospiPages));
+}
+
+// 'N월 N주'만 적힌 다른 시점: 조사 기간의 어느 날짜와도 달이 다를 때만 다른 시점이다(월 경계 조사 보호).
+{
+  const nov = { dates: [{ year: 2026, month: 11, day: 24 }, { year: 2026, month: 11, day: 26 }] };
+  assert.equal(otherPeriodBefore("대통령 지지율은 지난 10월 3주 ", nov), "10월 3주");
+  assert.equal(otherPeriodBefore("11월 4주차 조사에서 ", nov), null);
+  const boundary = { dates: [{ year: 2026, month: 11, day: 30 }, { year: 2026, month: 12, day: 2 }] };
+  assert.equal(otherPeriodBefore("12월 1주 ", boundary), null);
+  assert.equal(otherPeriodBefore("2025년 11월 4주 ", nov), "2025년 11월 4주");
 }
 
 console.log("17380 Gallup 684 / mk article regression passed");

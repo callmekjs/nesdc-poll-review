@@ -696,6 +696,8 @@ const PRIOR_PERIOD_CUE = /(?:지난|직전|이전)\s*(?:조사|주|달|번)|전�
 const SUBGROUP_CUE = /지지층|지지자|응답자\s*중|층에서|층은|층의|세대|연령|지역|성별|남성|여성|\d{2}\s*대|권에서|권은/;
 const APPROX_AFTER = /^\s*(?:를|을|이|가|에)?\s*(?:웃돌|넘|상회|밑돌|하회|육박|이상|이하|미만|초과|안팎|가량|정도|내외|가까이|근접|달하|달했|선\s*(?:위|아래))/;
 const APPROX_BEFORE = /(?:약|대략|거의)\s*$/;
+const RANGE_AFTER = /^\s*(?:[초중후]\s*반|[~～∼〜–]\s*\d)/;              // "40% 초반대", "39%~41%"의 앞 값
+const RANGE_BEFORE = /\d\s*(?:%\s*[~～∼〜–\-]|[~～∼〜–])\s*$/;          // "39%~41%"·"39~41%"의 뒤 값
 const CHANGE_CUE = /하락|상승|증가|감소|올랐|내렸|떨어|늘었|줄었|오른|내린|반등|급등|급락/;
 
 const REASON_CONTINUE = /뒤를\s*이|뒤따|이어|순으로|순이었|순이다|다음으로/;
@@ -1004,6 +1006,13 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       });
     }
     if (number.unit === "%대") return push({ comparisonReason: "approximate_expression", detail: "\"%대\"처럼 범위로 뭉뚱그린 표현은 단일 값과 비교하지 않습니다." });
+    // 2026-11-29 아이뉴스24(17380): "지지율이 7주째 40% 초반대를 횡보"의 40%를 '초반대' 속 '반대'를 찬반 응답으로 읽어
+    // 다른 문항(탄핵 찬반)의 '반대 42%'와 비교해 거짓 빨강이 났다. "N% 초반·중반·후반(대)"와 "39%~41%"처럼 물결표로
+    // 이은 범위의 두 숫자는 범위 표현이라 단일 값과 비교하지 않는다(회색).
+    if (RANGE_AFTER.test(articleText.slice(anchor.end, anchor.end + 8))
+      || RANGE_BEFORE.test(articleText.slice(Math.max(sentence.start, anchor.start - 10), anchor.start))) {
+      return push({ comparisonReason: "approximate_expression", detail: "\"40% 초반대\"·\"39%~41%\"처럼 범위로 쓴 표현은 단일 값과 비교하지 않습니다." });
+    }
 
     // 지난 조사와의 비교 표시: "96.3%→78.2%"의 앞 값, "15.7%↑"·"(+10.4%p)"·"(1.4%p↑)" 같은 증감 값(2026-11-22 올리서치·디지털타임스).
     const afterRaw = articleText.slice(anchor.end, anchor.end + 4), beforeRaw = articleText.slice(Math.max(0, anchor.start - 2), anchor.start);
@@ -1595,9 +1604,18 @@ function registeredDates(pdfs) {
 // "2024년 12월 조사에서 57%", "지난해 12월 조사에선 71%"처럼 숫자 바로 앞(같은 문장, 사이에 다른 % 수치 없음)에 이번 조사와
 // 다른 연·월의 조사가 적혀 있으면 그 시점의 값이다(2026-11-27). 이번 조사 칸과 같아도 초록으로 쓰지 않는다. 다르지 않거나 모르면 null.
 const PERIOD_BEFORE = /(?:(20\d{2})\s*년\s*|(올해|지난해|작년)\s*)?(\d{1,2})\s*월(?:\s*\d{1,2}\s*(?:[~～∼〜\-–]\s*\d{1,2}\s*)?일)?[^.%\d]{0,10}조사/g;
+// 2026-11-29 아이뉴스24: "지난 10월 3주 39%를 기록한 뒤"처럼 '조사'라는 말 없이 숫자 바로 앞에 'N월 N주'만 적힌 경우.
+// 조사 기간의 어느 날짜와도 달이 다를 때만 다른 시점으로 본다(11월 30일~12월 2일 조사의 '12월 1주'는 이번 조사).
+const WEEK_BEFORE = /(?:(20\d{2})\s*년\s*)?(\d{1,2})\s*월\s*(\d)\s*주\s*(?:차)?[^.%\d]{0,6}$/;
 export function otherPeriodBefore(text, registered) {
   const own = registered.dates.find(d => d.month);
   if (!own) return null;
+  const week = text.match(WEEK_BEFORE);
+  if (week) {
+    const month = Number(week[2]), year = week[1] ? Number(week[1]) : null;
+    const sameTime = registered.dates.some(d => d.month === month && (!year || !d.year || d.year === year));
+    if (!sameTime) return `${year ? `${year}년 ` : ""}${month}월 ${week[3]}주`;
+  }
   const found = [...text.matchAll(PERIOD_BEFORE)].at(-1);
   if (!found || /\d\s*%/.test(text.slice(found.index + found[0].length))) return null;
   const month = Number(found[3]);
