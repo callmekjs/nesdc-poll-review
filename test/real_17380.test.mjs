@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { reviewSources } from "../webservice/lib/review.mjs";
-import { trimArticleTail } from "../webservice/lib/articletext.mjs";
+import { trimArticleHead, trimArticleTail } from "../webservice/lib/articletext.mjs";
 import { ownPollNames, pollScope } from "../webservice/lib/pollscope.mjs";
 import { segments } from "../webservice/lib/numbers.mjs";
 import { buildAiTables, applyAiCellPicks } from "../webservice/lib/aicells.mjs";
@@ -98,6 +98,16 @@ const RED = "수치 불일치";
     const midCut = trimArticleTail(mid);
     assert.ok(midCut.text.includes("의견을 유보한 응답자는 23%였다") && midCut.text.endsWith("hee@chosun.com"), caption);
   }
+  // 2026-11-29 담당자 요청: 제목 위 메뉴 글("폰트 크기 조절 … 정치 / 전체")도 읽지 않는다. 페이지 제목 줄부터 남긴다.
+  const title = "이 대통령 지지율 41%…조희대 탄핵 반대 42%·찬성 35%";
+  const head = trimArticleHead(tv, [`${title} | TV조선`, title]);
+  assert.ok(head.text.startsWith(title), head.text.slice(0, 40));
+  assert.equal(head.cutAt, tv.indexOf(title));
+  for (const gone of ["폰트 크기", "카카오톡", "URL 복사"]) assert.ok(!head.text.includes(gone), gone);
+  assert.ok(trimArticleTail(head.text).text.endsWith("hee@chosun.com"));
+  // 제목을 모르거나, 제목 앞에 기사 문장이 있으면 자르지 않는다.
+  assert.equal(trimArticleHead(tv, []).cutAt, null);
+  assert.equal(trimArticleHead("이재명 대통령의 국정 수행 지지율이 41%를 기록했다는 여론조사 결과가 나왔다고 한다.\n" + title + "\n본문", [title]).cutAt, null);
   // "[중앙신문 = 이상준 기자 (bm2112@jasm.co.kr)]"처럼 기자 이름과 메일이 한 줄이면 그 줄까지 남긴다.
   const oneLine = tv.replace("최원희 기자디지털뉴스부\nhee@chosun.com", "[중앙신문 = 이상준 기자 (bm2112@jasm.co.kr)]");
   assert.ok(trimArticleTail(oneLine).text.endsWith("(bm2112@jasm.co.kr)]"));

@@ -9,7 +9,7 @@ import { mkdir, writeFile, readFile, readdir, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
-import { NOISE_SELECTORS, readArticleInPage, trimArticleTail } from "./lib/articletext.mjs";
+import { NOISE_SELECTORS, readArticleInPage, trimArticleHead, trimArticleTail } from "./lib/articletext.mjs";
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
 import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
@@ -206,18 +206,22 @@ async function captureUrl(url) {
     // 본문 그림도 함께 보존한다(2026-11-23). 그림 수집이 실패해도 글자 검토는 계속한다.
     await page.evaluate(loadImagesInPage, 2500).catch(() => {});
     const read = await page.evaluate(readArticleInPage, { selectors: ARTICLE_SELECTORS, noise: NOISE_SELECTORS, images: IMAGE_LIMITS });
-    // 기사 끝 뒤의 AI 해설·추천기사는 잘라 내고, 그 안에 있던 그림도 뺀다(2026-11-27 매경 17380).
-    const { text } = trimArticleTail(read.text);
-    const foundImages = read.images.filter(image => image.offset <= text.length);
+    const meta = await page.evaluate(() => ({ title: document.title || "",
+      ogTitle: document.querySelector('meta[property="og:title"]')?.content || "",
+      outlet: document.querySelector('meta[property="og:site_name"]')?.content || "",
+      published_at: document.querySelector('meta[property="article:published_time"]')?.content || "" }));
+    // 기사 제목 위의 메뉴 글은 잘라 내고(2026-11-29 TV조선), 기사 끝 뒤의 AI 해설·추천기사도 잘라 낸다(2026-11-27 매경 17380).
+    // 잘린 부분의 그림은 빼고, 남은 그림 위치는 앞에서 자른 만큼 당긴다.
+    const head = trimArticleHead(read.text, [meta.ogTitle, meta.title]);
+    const { text } = trimArticleTail(head.text);
+    const shift = head.cutAt || 0;
+    const foundImages = read.images.filter(image => image.offset >= shift && image.offset - shift <= text.length)
+      .map(image => ({ ...image, offset: image.offset - shift }));
     if (!text) throw new Error("기사 본문을 읽지 못했습니다. 저장한 기사 PDF 또는 HTML로 검토하세요.");
     const imageFiles = await collectArticleImages(foundImages, imageResponses).catch(() => []);
     // 그림 확대는 그림마다 따로 빈 페이지에서 하므로 동시에 한다(2026-11-27 속도).
     await Promise.all(imageFiles.map(async file => { file.aiRaw = await enlargeForAi(context, file); }));
-    return {
-      text, imageFiles, ...(await page.evaluate(() => ({ title: document.title || "",
-        outlet: document.querySelector('meta[property="og:site_name"]')?.content || "",
-        published_at: document.querySelector('meta[property="article:published_time"]')?.content || "" }))),
-    };
+    return { text, imageFiles, title: meta.title, outlet: meta.outlet, published_at: meta.published_at };
   } finally { await context.close().catch(() => {}); }
 }
 

@@ -90,6 +90,34 @@ export function trimAfterByline(text) {
   return { text: source, cutAt: null };
 }
 
+// 기사 제목 위의 메뉴 글(2026-11-29 TV조선: "폰트 크기 조절 / 가 / 보통 / … / 정치 / 전체")을 잘라 낸다.
+// 페이지 제목(og:title·document.title, " | 문화일보" 같은 꼬리 뺌)과 같은 줄을 찾아 그 줄부터 남긴다(제목 속 숫자도 대조 대상이라 제목은 남김).
+// 제목 줄 앞에 기사 문장(40자 넘는 '…다.' 줄)이나 법정 기재사항이 있거나 앞부분이 1,500자를 넘으면 자르지 않는다.
+const squeezeText = value => String(value ?? "").replace(/\s+/g, "");
+const titleKeys = titles => [...new Set(titles.flatMap(title => {
+  const full = String(title ?? "").trim();
+  return [full, ...full.split(/\s[|｜:\-–—]\s|\s?[|｜]\s?/)];
+}).map(squeezeText).filter(key => key.length >= 8))];
+export function trimArticleHead(text, titles = []) {
+  const source = String(text ?? "");
+  const keys = titleKeys(titles);
+  if (!keys.length) return { text: source, cutAt: null };
+  for (let at = 0; at < source.length && at <= 1500;) {
+    const end = source.indexOf("\n", at);
+    const lineEnd = end < 0 ? source.length : end;
+    const line = squeezeText(source.slice(at, lineEnd));
+    if (line.length >= 8 && keys.some(key => key.includes(line) || line.includes(key))) {
+      const before = source.slice(0, at);
+      const prose = before.split("\n").some(row => row.trim().length > 40 && /다[.。]?["'”’]?\s*$/.test(row.trim()));
+      if (!at || prose || DISCLOSURE.test(before)) return { text: source, cutAt: null };
+      return { text: source.slice(at), cutAt: at };
+    }
+    if (end < 0) break;
+    at = end + 1;
+  }
+  return { text: source, cutAt: null };
+}
+
 export function trimArticleTail(text) {
   const marked = trimMarkerTail(text);
   const byline = trimAfterByline(marked.text);
