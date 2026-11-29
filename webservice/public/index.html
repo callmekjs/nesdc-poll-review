@@ -364,7 +364,13 @@ $('answerAdd').onclick=()=>$('answerImages').click();
 $('answerImages').addEventListener('change',()=>{for(const file of [...$('answerImages').files]){if(answerFiles.length>=8)break;if(!answerFiles.some(x=>x.name===file.name&&x.size===file.size))answerFiles.push({id:'answer-'+(++answerSerial),name:file.name,size:file.size,file});}$('answerImages').value='';renderAnswerInputs();});
 renderAnswerInputs();
 // AI 모델 선택 칸(2026-11-24): 서버가 알려 주는 목록으로 채우고, 마지막에 고른 모델을 기억한다.
-async function loadModels(){const box=$('aiModel');try{const r=await fetch('/api/models');if(!r.ok)return;const m=await r.json();let saved='';try{saved=localStorage.getItem('nesdc-ai-model')||''}catch{}box.innerHTML=m.choices.map(c=>`<option value="${esc(c)}">${esc(c)}${c===m.default?' (기본)':''}</option>`).join('');box.value=m.choices.includes(saved)?saved:m.default;if(!m.ai)$('aiModelHint').textContent='서버에 AI 열쇠가 없어 AI 확인 없이 규칙으로만 검토합니다.';}catch{}box.onchange=()=>{try{localStorage.setItem('nesdc-ai-model',box.value)}catch{}};}
+// 목록을 못 받으면(배포 중·연결 끊김) 1초·3초 뒤 다시 묻고, 그래도 안 되면 안내를 띄운다. 모델 칸을 누르면 한 번 더 시도한다.
+const MODEL_HINT=$('aiModelHint').textContent;let modelsLoaded=false,modelsLoading=false;
+async function loadModels(){const box=$('aiModel');box.onchange=()=>{try{localStorage.setItem('nesdc-ai-model',box.value)}catch{}};if(modelsLoaded||modelsLoading)return;modelsLoading=true;
+  for(const wait of [0,1000,3000]){if(wait)await new Promise(r=>setTimeout(r,wait));
+    try{const r=await fetch('/api/models');if(!r.ok)continue;const m=await r.json();if(!Array.isArray(m.choices)||!m.choices.length)continue;let saved='';try{saved=localStorage.getItem('nesdc-ai-model')||''}catch{}box.innerHTML=m.choices.map(c=>`<option value="${esc(c)}">${esc(c)}${c===m.default?' (기본)':''}</option>`).join('');box.value=m.choices.includes(saved)?saved:m.default;$('aiModelHint').textContent=m.ai?MODEL_HINT:'서버에 AI 열쇠가 없어 AI 확인 없이 규칙으로만 검토합니다.';modelsLoaded=true;break;}catch{}}
+  modelsLoading=false;if(!modelsLoaded)$('aiModelHint').textContent='모델 목록을 서버에서 못 불러왔습니다. 이 칸을 다시 누르거나 화면을 새로고침해 주세요. 이대로 검토하면 서버의 기본 모델로 합니다.';}
+$('aiModel').addEventListener('focus',()=>{if(!modelsLoaded)loadModels();});
 async function loadHistory(){const response=await fetch('/api/reviews');const rows=await response.json();$('historyList').innerHTML=rows.length?rows.map(r=>`<button class="history-item" data-id="${esc(r.id)}">${esc(new Date(r.created_at).toLocaleString())} · ${esc(r.registration_number||'등록번호 미확인')} · ${esc(r.article_url||'업로드 기사')}</button>`).join(''):'저장된 검토가 없습니다.';$('historyList').querySelectorAll('button').forEach(b=>b.onclick=async()=>{const r=await fetch('/api/reviews/'+b.dataset.id);await showReview(await r.json());});}
 async function saveFeedback(){
   if(!selected)return;
