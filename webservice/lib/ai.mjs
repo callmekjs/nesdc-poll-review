@@ -281,9 +281,11 @@ export async function readImagesWithAi(article, images, pdfs, surveys = null) {
 }
 
 // AI 확인 묶음 나누기(2026-11-29): 묶음들은 동시에 묻고 가장 늦은 묶음이 끝나야 결과가 나온다. 15개씩 묶었더니 숫자 16개가
-// 15+1로 나뉘어 15개 묶음 하나가 28초 걸렸다(한국경제). 4개씩 여러 묶음(최대 8개)으로 고르게 나눠 동시에 묻는다.
-// 묶음마다 결과표 목록을 다시 보내므로(약 6천 토큰) 묶음 수는 8개까지만 늘리고, 그 뒤로는 묶음당 개수를 늘린다.
-export function splitIntoLanes(tasks, size = Number(process.env.NESDC_AI_CONFIRM_BATCH ?? 4) || 4,
+// 15+1로 나뉘어 15개 묶음 하나가 28초 걸렸다(한국경제). 여러 묶음(최대 8개)으로 고르게 나눠 동시에 묻는다.
+// 묶음 크기 실험(기사 8건 × 1·2·3·4·6·15개씩 × 2회, 실제 호출): 잘게 나눌수록 빠르지만 AI가 같은 문장의 숫자를 함께 보지 못해
+// 초록이 줄었다(1개씩 130, 4개씩 149, 6개씩 154, 15개씩 161). 1~6개씩은 평균 5~6.5초로 함께 도는 근거 찾기(약 8초)보다 짧고,
+// 15개씩은 16번 중 5번 10초를 넘었다. 그래서 6개씩으로 한다. 묶음마다 결과표 목록을 다시 보내므로(약 6천 토큰) 묶음은 8개까지만.
+export function splitIntoLanes(tasks, size = Number(process.env.NESDC_AI_CONFIRM_BATCH ?? 6) || 6,
   lanes = Number(process.env.NESDC_AI_CONFIRM_LANES ?? 8) || 8) {
   if (!tasks.length) return [];
   const count = Math.min(Math.max(1, lanes), Math.ceil(tasks.length / Math.max(1, size)));

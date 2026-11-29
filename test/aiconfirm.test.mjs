@@ -121,17 +121,17 @@ try {
   applyAiCellPicks(fresh, result.picks, result.tables);
   assert.equal(fresh[0].status, "충족·일치");
 
-  // 2026-11-29: 4개씩 여러 묶음(최대 8개)으로 고르게 나눠 동시에 묻는다(숫자 20개 → 요청 5번, 4개씩).
+  // 2026-11-29: 6개씩 여러 묶음(최대 8개)으로 고르게 나눠 동시에 묻는다(숫자 20개 → 요청 4번, 5개씩).
   sent.length = 0;
   const many = Array.from({ length: 20 }, (_, i) => Object.assign(gray(`number-${i}`, "29.4%"), { article: { start: 9, end: 14, quote: "29.4%" } }));
   await confirmNumbersWithAi(article, many, pdfs);
-  assert.deepEqual(sent.map(body => JSON.parse(body.messages[1].content).tasks.length), [4, 4, 4, 4, 4]);
-  // 고르게 나눈다: 16개 → 4×4(예전 15+1), 9개 → 3×3, 40개 → 묶음 8개×5개, 60개 → 8개 묶음에 8·7개.
+  assert.deepEqual(sent.map(body => JSON.parse(body.messages[1].content).tasks.length), [5, 5, 5, 5]);
+  // 고르게 나눈다: 16개 → 6·5·5(예전 15+1), 7개 → 4·3, 6개 → 한 묶음, 60개 → 8개 묶음에 8·7개.
   const lens = n => splitIntoLanes(Array.from({ length: n }, (_, i) => i)).map(b => b.length);
-  assert.deepEqual(lens(16), [4, 4, 4, 4]);
-  assert.deepEqual(lens(9), [3, 3, 3]);
-  assert.deepEqual(lens(3), [3]);
-  assert.deepEqual(lens(40), Array(8).fill(5));
+  assert.deepEqual(lens(16), [6, 5, 5]);
+  assert.deepEqual(lens(7), [4, 3]);
+  assert.deepEqual(lens(6), [6]);
+  assert.deepEqual(lens(48), Array(8).fill(6));
   assert.deepEqual(lens(60), [8, 8, 8, 8, 7, 7, 7, 7]);
   assert.deepEqual(splitIntoLanes(Array.from({ length: 10 }, (_, i) => i)).flat(), Array.from({ length: 10 }, (_, i) => i), "순서·빠짐 없음");
   assert.deepEqual(lens(0), []);
