@@ -280,6 +280,21 @@ export async function readImagesWithAi(article, images, pdfs, surveys = null) {
   return { state: allFailed ? "unavailable" : "used", model, answers, usage, glanced, reason: allFailed ? lastError : undefined };
 }
 
+// AI 확인 묶음 나누기(2026-11-29): 묶음들은 동시에 묻고 가장 늦은 묶음이 끝나야 결과가 나온다. 15개씩 묶었더니 숫자 16개가
+// 15+1로 나뉘어 15개 묶음 하나가 28초 걸렸다(한국경제). 4개씩 여러 묶음(최대 8개)으로 고르게 나눠 동시에 묻는다.
+// 묶음마다 결과표 목록을 다시 보내므로(약 6천 토큰) 묶음 수는 8개까지만 늘리고, 그 뒤로는 묶음당 개수를 늘린다.
+export function splitIntoLanes(tasks, size = Number(process.env.NESDC_AI_CONFIRM_BATCH ?? 4) || 4,
+  lanes = Number(process.env.NESDC_AI_CONFIRM_LANES ?? 8) || 8) {
+  if (!tasks.length) return [];
+  const count = Math.min(Math.max(1, lanes), Math.ceil(tasks.length / Math.max(1, size)));
+  const batches = [];
+  for (let i = 0, from = 0; i < count; i++) {
+    const to = from + Math.floor(tasks.length / count) + (i < tasks.length % count ? 1 : 0);
+    batches.push(tasks.slice(from, to)); from = to;
+  }
+  return batches;
+}
+
 export async function confirmNumbersWithAi(article, findings, pdfs) {
   const model = currentModel();
   const apiKey = process.env.OPENAI_API_KEY;
@@ -291,10 +306,7 @@ export async function confirmNumbersWithAi(article, findings, pdfs) {
   const promptTables = tablesForPrompt(tables);
   const tasks = targets.map(f => ({ id: f.id, before: article.text.slice(Math.max(0, f.article.start - 200), f.article.start),
     target: f.article.quote, after: article.text.slice(f.article.end, f.article.end + 150) }));
-  const batches = [];
-  // 묶음마다 결과표 목록 전체를 다시 보내므로, 묶음을 크게 해 같은 표 목록을 덜 반복한다(2026-11-29: 6개 → 15개).
-  const size = Math.max(1, Number(process.env.NESDC_AI_CONFIRM_BATCH ?? 15) || 15);
-  for (let i = 0; i < tasks.length; i += size) batches.push(tasks.slice(i, i + size));
+  const batches = splitIntoLanes(tasks);
   const usage = { prompt: 0, completion: 0 };
   let failed = 0, lastError = "";
   const answers = await Promise.all(batches.map(async batch => {

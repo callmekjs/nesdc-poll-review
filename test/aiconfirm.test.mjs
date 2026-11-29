@@ -94,7 +94,7 @@ assert.equal(stats.confirmed, 1);
 // 4) 요청 형식: gpt-5 기본, temperature 없음, 표 값 미전송
 process.env.OPENAI_API_KEY = "test-key";
 delete process.env.OPENAI_MODEL;
-const { confirmNumbersWithAi } = await import("../webservice/lib/ai.mjs");
+const { confirmNumbersWithAi, splitIntoLanes } = await import("../webservice/lib/ai.mjs");
 const originalFetch = globalThis.fetch;
 const sent = [];
 globalThis.fetch = async (_url, init) => {
@@ -121,12 +121,20 @@ try {
   applyAiCellPicks(fresh, result.picks, result.tables);
   assert.equal(fresh[0].status, "충족·일치");
 
-  // 2026-11-29: 묶음마다 표 목록 전체를 다시 보내므로 15개씩 묶는다(숫자 20개 → 요청 2번).
+  // 2026-11-29: 4개씩 여러 묶음(최대 8개)으로 고르게 나눠 동시에 묻는다(숫자 20개 → 요청 5번, 4개씩).
   sent.length = 0;
   const many = Array.from({ length: 20 }, (_, i) => Object.assign(gray(`number-${i}`, "29.4%"), { article: { start: 9, end: 14, quote: "29.4%" } }));
   await confirmNumbersWithAi(article, many, pdfs);
-  assert.equal(sent.length, 2);
-  assert.deepEqual(sent.map(body => JSON.parse(body.messages[1].content).tasks.length), [15, 5]);
+  assert.deepEqual(sent.map(body => JSON.parse(body.messages[1].content).tasks.length), [4, 4, 4, 4, 4]);
+  // 고르게 나눈다: 16개 → 4×4(예전 15+1), 9개 → 3×3, 40개 → 묶음 8개×5개, 60개 → 8개 묶음에 8·7개.
+  const lens = n => splitIntoLanes(Array.from({ length: n }, (_, i) => i)).map(b => b.length);
+  assert.deepEqual(lens(16), [4, 4, 4, 4]);
+  assert.deepEqual(lens(9), [3, 3, 3]);
+  assert.deepEqual(lens(3), [3]);
+  assert.deepEqual(lens(40), Array(8).fill(5));
+  assert.deepEqual(lens(60), [8, 8, 8, 8, 7, 7, 7, 7]);
+  assert.deepEqual(splitIntoLanes(Array.from({ length: 10 }, (_, i) => i)).flat(), Array.from({ length: 10 }, (_, i) => i), "순서·빠짐 없음");
+  assert.deepEqual(lens(0), []);
 
   process.env.NESDC_AI_NUMBER_CONFIRM = "0";
   assert.equal((await confirmNumbersWithAi(article, [gray("number-0", "29.4%")], pdfs)).state, "off");
