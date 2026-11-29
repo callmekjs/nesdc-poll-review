@@ -278,6 +278,21 @@ for (const text of [
   assert.ok(kospiPages.every(n => !/\d{1,2}\s*월\s*\([^()]*주\s*\)\s*통합/.test(statistics.pages.find(p => p.number === n).text)), String(kospiPages));
 }
 
+// 2026-11-29 중앙이코노미뉴스: "의견 유보는 9%였다"가 10쪽 이번 주 표와 20~25쪽 월별 통합 표('1월(2~5주) 통합')의
+// '의견유보' 칸 사이에서 표를 정하지 못해 회색이었다. 월별 통합 표는 문장에 '통합' 같은 말이 있을 때만 후보로 쓴다.
+{
+  const text = "한국갤럽이 지난 24∼26일 전국 만 18세 이상 유권자 1000명을 대상으로 조사한 결과, 이 대통령의 직무수행을 긍정적으로 평가한 응답자는 41%, 부정적으로 평가한 응답자는 50%였다. 의견 유보는 9%였다. '잘하고 있다'는 평가는 더불어민주당 지지층(79%)과 진보층(66%)에서 많았다.";
+  const findings = review(text);
+  for (const [quote, column, row] of [["9%", "의견유보", "전체"], ["79%", "잘하고있다", "더불어민주당"], ["66%", "잘하고있다", "진보"]]) {
+    const f = findings.find(x => x.article?.quote === quote);
+    assert.equal(f.status, "충족·일치", `${quote}: ${f.detail}`);
+    assert.match(f.detail, new RegExp(`대통령 직무 수행 평가 / ${row} / ${column}, 10쪽`), f.detail);
+  }
+  // 기사가 통합 값을 말하면 월별 통합 표와 비교할 수 있다(빨강은 없어야 한다).
+  const monthly = review("수치상 앞자리가 소폭 바뀌고 있으나, 11월 1~4주 통합 기준 긍정 40%·부정 50%로 사실상 7주째 박스권에 갇힌 흐름이다.");
+  assert.equal(monthly.filter(f => f.status === RED).length, 0);
+}
+
 // 'N월 N주'만 적힌 다른 시점: 조사 기간의 어느 날짜와도 달이 다를 때만 다른 시점이다(월 경계 조사 보호).
 {
   const nov = { dates: [{ year: 2026, month: 11, day: 24 }, { year: 2026, month: 11, day: 26 }] };

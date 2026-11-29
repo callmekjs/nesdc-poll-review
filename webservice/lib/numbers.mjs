@@ -696,6 +696,8 @@ const PRIOR_PERIOD_CUE = /(?:지난|직전|이전)\s*(?:조사|주|달|번)|전�
 const SUBGROUP_CUE = /지지층|지지자|응답자\s*중|층에서|층은|층의|세대|연령|지역|성별|남성|여성|\d{2}\s*대|권에서|권은/;
 const APPROX_AFTER = /^\s*(?:를|을|이|가|에)?\s*(?:웃돌|넘|상회|밑돌|하회|육박|이상|이하|미만|초과|안팎|가량|정도|내외|가까이|근접|달하|달했|선\s*(?:위|아래))/;
 const APPROX_BEFORE = /(?:약|대략|거의)\s*$/;
+const MONTHLY_PAGE = /\d{1,2}\s*월\s*\([^()]*주\s*\)\s*통합/;           // 갤럽 '1월(2~5주) 통합' 같은 월별 통합 쪽
+const MONTHLY_CUE = /통합|월간|월별|월\s*평균/;                              // 기사가 통합 값을 말하는 문장
 const RANGE_AFTER = /^\s*(?:[초중후]\s*반|[~～∼〜–]\s*\d)/;              // "40% 초반대", "39%~41%"의 앞 값
 const RANGE_BEFORE = /\d\s*(?:%\s*[~～∼〜–\-]|[~～∼〜–])\s*$/;          // "39%~41%"·"39~41%"의 뒤 값
 const CHANGE_CUE = /하락|상승|증가|감소|올랐|내렸|떨어|늘었|줄었|오른|내린|반등|급등|급락/;
@@ -878,6 +880,11 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
   const { str: compact, map } = compactMap(articleText);
   const sentences = segments(articleText);
   tables.forEach(t => addTitleForms(t, compact));
+  // 2026-11-29 중앙이코노미뉴스(17380): "의견 유보는 9%였다"가 10쪽 이번 주 표(의견유보 9%)와 20~25쪽 '1월(2~5주) 통합' 같은
+  // 월별 통합 표(지난 달들을 합친 값)의 '의견유보' 칸 사이에서 표를 정하지 못해 회색이었다(갤럽 기사 6건에 25개).
+  // 월별 통합 쪽의 표는 기사 문장에 '통합'·'월간'·'월별' 같은 말이 있을 때만 비교 후보로 쓴다.
+  const monthlyPages = new Set((statistics?.pages || []).filter(p => MONTHLY_PAGE.test(p.text || "")).map(p => p.number));
+  for (const t of tables) t.monthly = t.cells.length > 0 && t.cells.every(c => monthlyPages.has(c.page));
   const labelForms = new Set(tables.flatMap(t => [...t.columnForms.map(f => f.form), ...t.rowForms.map(f => f.form), ...t.cells.map(c => c.column), ...t.cells.map(c => c.row)]));
   const globalForms = buildGlobalForms(tables);
   const mentions = new Map(tables.map(t => [t, tableMentions(t, compact, labelForms, globalForms)]));
@@ -1116,7 +1123,9 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       || (previousSentence && /이유/.test(articleText.slice(previousSentence.start, previousSentence.end)) && REASON_CONTINUE.test(sentenceText));
     // 이유 목록은 긍정·부정 두 표에 같은 항목 이름이 있으므로, 숫자 값이 아니라 문맥의 긍정/부정 방향으로 표를 정한다.
     const polarity = reasonSentence ? reasonPolarity(articleText, sentences, number.index) : null;
+    const monthlySentence = MONTHLY_CUE.test(sentenceText);
     for (const table of tables) {
+      if (table.monthly && !monthlySentence) continue;
       if (/이유/.test(table.title || "") && !reasonSentence) continue;
       if (polarity && /이유/.test(table.title || "") && titlePolarity(table.title) && titlePolarity(table.title) !== polarity) continue;
       // "%" 칸이라도 100을 넘는 값(예: 표본설계 표의 232,283)은 비율이 아니므로 비교하지 않는다(2026-11-21).
