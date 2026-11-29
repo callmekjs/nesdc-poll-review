@@ -26,6 +26,7 @@ import { surveyProfile, surveySpans } from "./lib/surveys.mjs";
 import { SURVEY_LIMITS, surveyProblems } from "./public/surveygroups.mjs";
 import { noteContext, cleanNoteText, bundleEntries } from "./lib/feedbackbundle.mjs";
 import { makeZip } from "./lib/zip.mjs";
+import { createStore } from "./lib/storage.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const dataDir = process.env.NESDC_DATA_DIR || join(root, "data");
@@ -45,6 +46,8 @@ db.exec(`PRAGMA journal_mode=WAL;
     FOREIGN KEY(review_id) REFERENCES reviews(id)
   );`);
 // 담당자가 사례의 모든 판정을 확인했다는 표시 — 정확도 계산에 이 사례를 넣는다(2026-11-21).
+// 같은 PDF·추출 결과는 한 부만 저장한다(2026-11-29, lib/storage.mjs).
+const store = createStore({ db, dataDir });
 if (!db.prepare("PRAGMA table_info(reviews)").all().some(row => row.name === "completed_at")) db.exec("ALTER TABLE reviews ADD COLUMN completed_at TEXT");
 // 도구가 아예 표시하지 못한 수치·항목 수(담당자 입력) — 정확도의 분모·오답에 더한다.
 if (!db.prepare("PRAGMA table_info(reviews)").all().some(row => row.name === "missed_count")) db.exec("ALTER TABLE reviews ADD COLUMN missed_count INTEGER DEFAULT 0");
@@ -497,15 +500,15 @@ app.post("/api/reviews", async (req, res) => {
       await Promise.all(results.map(async (result, k) => {
         await mkdir(reviewDirs[k]);
         const saved = [...PDF_ROLES.map(role => [role, surveyFiles[k][role]]), ...Object.entries(articleUploads)].filter(([, file]) => file);
-        await Promise.all(saved.map(([role, file]) => writeFile(join(reviewDirs[k], role), file.raw)));
-        await Promise.all(imageFiles.map(image => writeFile(join(reviewDirs[k], `image-${image.index}`), image.raw)));
+        await Promise.all(saved.map(([role, file]) => store.saveFile(join(reviewDirs[k], role), file.raw)));
+        await Promise.all(imageFiles.map(image => store.saveFile(join(reviewDirs[k], `image-${image.index}`), image.raw)));
       }));
       timings.save = Math.round(performance.now() - tSave);
       timings.total = Math.round(performance.now() - started);
       const insert = db.prepare("INSERT INTO reviews (id, created_at, registration_number, article_url, article_sha256, kind, model, rule_version, result_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
       db.exec("BEGIN");
       try {
-        for (const result of results) insert.run(result.id, result.created_at, result.registration_number, article.url || null, articleHash, kind, result.ai.model, RULE_VERSION, JSON.stringify(result));
+        for (const result of results) insert.run(result.id, result.created_at, result.registration_number, article.url || null, articleHash, kind, result.ai.model, RULE_VERSION, store.packResult(result));
         db.exec("COMMIT");
       } catch (error) { db.exec("ROLLBACK"); throw error; }
     } catch (error) {
@@ -523,7 +526,7 @@ app.get("/api/reviews", (_req, res) => {
 app.get("/api/reviews/:id", (req, res) => {
   const row = db.prepare("SELECT result_json, completed_at, missed_count FROM reviews WHERE id=?").get(req.params.id);
   if (!row) return res.status(404).json({ error: "검토 이력이 없습니다." });
-  res.json({ ...JSON.parse(row.result_json), completed_at: row.completed_at || null, missed_count: row.missed_count || 0, feedback: db.prepare("SELECT * FROM feedback WHERE review_id=? ORDER BY created_at DESC").all(req.params.id),
+  res.json({ ...store.readResult(row.result_json), completed_at: row.completed_at || null, missed_count: row.missed_count || 0, feedback: db.prepare("SELECT * FROM feedback WHERE review_id=? ORDER BY created_at DESC").all(req.params.id),
     notes: reviewNotes(req.params.id) });
 });
 app.get("/api/reviews/:id/files/:role", async (req, res) => {
@@ -545,7 +548,7 @@ app.get("/api/reviews/:id/images/:index", async (req, res) => {
 app.post("/api/reviews/:id/feedback", (req, res) => {
   const row = db.prepare("SELECT result_json FROM reviews WHERE id=?").get(req.params.id);
   if (!row) return res.sendStatus(404);
-  const result = JSON.parse(row.result_json);
+  const result = store.readResult(row.result_json);
   const { finding_id, corrected_status, error_type, corrected_quote, note, verified, corrected_cell } = req.body || {};
   const original = result.findings.find(f => f.id === finding_id);
   if (!original || !["충족·일치", "누락 의심", "수치 불일치", "내용 불일치", "추가 확인 필요", "비해당", "추출 실패"].includes(corrected_status)) return res.status(400).json({ error: "수정 항목과 판정을 확인하세요." });
@@ -579,7 +582,7 @@ app.post("/api/reviews/:id/answer-sheet", async (req, res) => {
     const row = db.prepare("SELECT result_json, registration_number FROM reviews WHERE id=?").get(req.params.id);
     if (!row) return res.status(404).json({ error: "검토 이력이 없습니다." });
     if (!row.registration_number) return res.status(400).json({ error: "등록번호를 모르는 검토라 정답지로 저장할 수 없습니다." });
-    const result = JSON.parse(row.result_json);
+    const result = store.readResult(row.result_json);
     const sha = createHash("sha256").update(result.article.text || "").digest("hex");
     const existing = db.prepare("SELECT * FROM answer_sheets WHERE registration_number=? AND article_sha256=?").get(String(row.registration_number), sha);
     if (existing) return res.json({ sheet: sheetMeta(sheetRow(existing)), existed: true });
@@ -630,7 +633,7 @@ app.post("/api/reviews/:id/notes", (req, res) => {
     const text = cleanNoteText(req.body?.text);
     const findingId = typeof req.body?.finding_id === "string" ? req.body.finding_id : null;
     const note = { id: randomUUID(), review_id: req.params.id, created_at: new Date().toISOString(), text,
-      context: noteContext(JSON.parse(row.result_json), findingId, req.body?.view), exported_at: null, delivered_at: null };
+      context: noteContext(store.readResult(row.result_json), findingId, req.body?.view), exported_at: null, delivered_at: null };
     db.prepare("INSERT INTO notes (id, review_id, created_at, text, context_json) VALUES (?, ?, ?, ?, ?)").run(note.id, note.review_id, note.created_at, note.text, JSON.stringify(note.context));
     res.json({ note, counts: noteCounts() });
   } catch (error) { res.status(400).json({ error: error.message }); }
@@ -688,13 +691,13 @@ app.post("/api/feedback-bundle", async (req, res) => {
     const row = getReview.get(id);
     if (!row) continue;
     rows.set(id, row);
-    for (const member of JSON.parse(row.result_json).group?.members || []) if (!rows.has(member.id)) { const sib = getReview.get(member.id); if (sib) rows.set(member.id, sib); }
+    for (const member of store.readResult(row.result_json, { withPdfs: false }).group?.members || []) if (!rows.has(member.id)) { const sib = getReview.get(member.id); if (sib) rows.set(member.id, sib); }
   }
   try {
     const cases = [];
     for (const row of rows.values()) {
       const { result_json, ...review } = row;
-      const result = JSON.parse(result_json);
+      const result = store.readResult(result_json);
       const siblings = (result.group?.members || []).filter(m => m.id !== review.id).map(m => rows.get(m.id)).filter(Boolean);
       cases.push({ review, result, siblings, notes: notes.filter(n => n.review_id === review.id),
         corrections: corrections.filter(c => c.review_id === review.id), files: await reviewFiles(review.id) });
@@ -712,7 +715,7 @@ app.post("/api/feedback-bundle", async (req, res) => {
 });
 app.get("/api/accuracy", (_req, res) => {
   const reviews = db.prepare("SELECT id, created_at, registration_number, article_url, completed_at, missed_count, result_json FROM reviews ORDER BY created_at DESC").all()
-    .map(({ result_json, ...row }) => ({ ...row, result: JSON.parse(result_json) }));
+    .map(({ result_json, ...row }) => ({ ...row, result: store.readResult(result_json, { withPdfs: false }) }));
   res.json(computeAccuracy(reviews, db.prepare("SELECT review_id, finding_id, created_at, corrected_status, error_type, note FROM feedback").all()));
 });
 
@@ -721,3 +724,6 @@ const host = process.env.HOST || "127.0.0.1";
 app.listen(port, host, () => console.log(`검토 웹서비스: http://${host}:${port}`));
 // 첫 검토가 브라우저 켜는 시간(수 초)을 기다리지 않도록 미리 켜 둔다. 실패해도 검토 때 다시 시도한다.
 getBrowser().catch(error => console.error("[browser]", error.message));
+// 이미 쌓인 기록의 중복 사본을 한 부로 합친다(기록은 지우지 않음). NESDC_COMPACT=0이면 하지 않는다.
+if (process.env.NESDC_COMPACT !== "0") setTimeout(() => store.compact({ log: message => console.log(message) })
+  .catch(error => console.error("[storage]", error.message)), 3000).unref();
