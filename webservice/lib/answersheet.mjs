@@ -9,7 +9,7 @@
 // - 가까운 두 숫자가 정답지의 같은 숫자를 가리키면 둘 다 단정하지 않는다.
 import { matchesDisplayedValue } from "../../engine/rules.mjs";
 
-export const ANSWER_LIMITS = { sheets: 3, images: 8, imageBytes: 10 * 1024 * 1024, chars: 24000, targets: 80, urlChars: 2000 };
+export const ANSWER_LIMITS = { sheets: 3, images: 8, imageBytes: 10 * 1024 * 1024, chars: 24000, targets: 80, extraTargets: 80, urlChars: 2000 };
 const NEARBY = 300;
 const TARGET = /^(\d+(?:\.\d+)?)\s*(%p|%)$/;
 // 정답지 글 속 비율 숫자. "%포인트"·"퍼센트포인트"는 %p, "퍼센트"는 %로 본다.
@@ -36,6 +36,14 @@ function labelStems(text, start, end) {
 const refStems = (sheets, n) => labelStems(String(sheets[n.sheet]?.parts?.[n.part]?.text || ""), n.start, n.end);
 // 줄임말도 같은 이름으로 본다("민주당" ↔ "더불어민주당"): 한쪽 낱말의 앞 두 글자가 다른 쪽 이름 안에 있으면 겹친다.
 const shares = (a, b) => [...a.stems].some(stem => b.text.includes(stem)) || [...b.stems].some(stem => a.text.includes(stem));
+
+function namedInSentence(mine, sheets, n) {
+  const text = String(sheets[n.sheet]?.parts?.[n.part]?.text || "");
+  const start = Math.max(0, ...[...text.slice(0, n.start).matchAll(/다\.|\n/g)].map(m => m.index + m[0].length));
+  const end = text.slice(n.end).search(/다\.|\n/);
+  const sentence = text.slice(start, end < 0 ? text.length : n.end + end);
+  return [...mine.stems].some(stem => sentence.includes(stem));
+}
 
 // 이름 없는 숫자 묶음(2026-12-01 TV조선 17387 거짓 빨강 3개): 정답지 "▲긍정(83.1%, 4.0%)"의 두 숫자는 앞 문단에서 정한
 // 민주당·국민의힘 지지층 값인데, 바로 앞 이름(긍정)이 같다고 전체 긍정 평가 32.0%와 비교했다. 괄호 안에 이름 없이
@@ -72,9 +80,16 @@ export function tagAnswerSheets(sheets) {
 }
 
 // 정답지와 대조할 숫자: 결과통계표가 없어 회색이 된 이번 조사의 % 수치.
-export function answerTargets(findings) {
-  return findings.filter(f => f.id.startsWith("number-") && f.comparisonReason === "statistics_unavailable" && f.article
-    && TARGET.test(f.article.quote || "") && (!f.scope || f.scope === "own")).slice(0, ANSWER_LIMITS.targets);
+// 숫자가 아주 많은 기사(2026-12-01 디지털타임스 17386, 190개)는 앞 80개만 묻고 나머지는 묻지도 않았다.
+// 정답지 숫자(numbers)를 주면 80개 뒤에서도 정답지에 같은 값이 있는 숫자는 더 묻는다. 이 숫자들은 초록만 될 수 있다.
+export function answerTargets(findings, numbers = []) {
+  const all = findings.filter(f => f.id.startsWith("number-") && f.comparisonReason === "statistics_unavailable" && f.article
+    && TARGET.test(f.article.quote || "") && (!f.scope || f.scope === "own"));
+  const extra = all.slice(ANSWER_LIMITS.targets).filter(f => {
+    const [, raw, unit] = TARGET.exec(f.article.quote);
+    return numbers.some(n => n.unit === unit && matchesDisplayedValue(n.value, Number(raw), decimalsOf(raw)));
+  });
+  return [...all.slice(0, ANSWER_LIMITS.targets), ...extra.slice(0, ANSWER_LIMITS.extraTargets)];
 }
 
 // 화면에 보여 줄 정답지 문맥(숫자 앞뒤 몇 글자).
@@ -86,7 +101,7 @@ export function answerSnippet(sheets, ref, before = 40, after = 15) {
 // AI가 고른 짝을 확인해 판정을 바꾼다. picks: [{id, ref}] (ref는 "r12" 또는 빈 문자열)
 export function applyAnswerPicks(findings, picks, sheets, numbers, articleText = "") {
   const stats = { confirmed: 0, mismatched: 0, held: 0, unusable: 0, duplicate: 0 };
-  const eligible = new Set(answerTargets(findings).map(f => f.id));
+  const eligible = new Map(answerTargets(findings, numbers).map((f, k) => [f.id, { extra: k >= ANSWER_LIMITS.targets }]));
   const byRid = new Map(numbers.map(n => [n.rid, n]));
   const resolved = [];
   for (const pick of picks || []) {
@@ -100,7 +115,11 @@ export function applyAnswerPicks(findings, picks, sheets, numbers, articleText =
     const same = matchesDisplayedValue(ref.value, value, decimals);
     // 정답지가 기사보다 덜 자세하면(정답지 18%, 기사 18.2%) 같은지 다른지 알 수 없다.
     const coarser = !same && ref.decimals < decimals && matchesDisplayedValue(value, ref.value, ref.decimals);
-    resolved.push({ finding, ref, value, decimals, unit, same, coarser });
+    const { extra } = eligible.get(finding.id);
+    // 80개 뒤의 숫자는 값이 같고, 기사 숫자의 이름("오세훈")이 정답지 문장에도 있을 때만 쓴다(빨강 금지).
+    // 같은 값이 있는 숫자만 골라 물었으므로 "장동혁 21.4%" ↔ "오세훈 60대(21.4%)" 같은 우연한 짝을 막는다.
+    if (extra && (!same || !namedInSentence(labelStems(articleText, finding.article.start, finding.article.end), sheets, ref))) { stats.held++; continue; }
+    resolved.push({ finding, ref, value, decimals, unit, same, coarser, extra });
   }
   const users = resolved.filter(r => r.same);
   for (const r of resolved) {
@@ -110,7 +129,8 @@ export function applyAnswerPicks(findings, picks, sheets, numbers, articleText =
     const where = `정답지 「${oneLine(sheet?.title) || "제목 없음"}」${ref.origin === "image" ? " 그림" : ""}`;
     finding.answer = { sheetId: ref.sheetId, rid: ref.rid, part: ref.part, start: ref.start, end: ref.end,
       quote: ref.raw, snippet, origin: ref.origin, title: oneLine(sheet?.title) };
-    const clash = users.some(u => u !== r && u.ref.rid === ref.rid && Math.abs(u.finding.article.start - finding.article.start) <= NEARBY);
+    // 더 물은 숫자(extra) 때문에 앞 80개의 기존 초록이 회색으로 바뀌지 않게, 앞 80개는 앞 80개끼리만 겹침을 본다.
+    const clash = users.some(u => u !== r && (r.extra || !u.extra) && u.ref.rid === ref.rid &&Math.abs(u.finding.article.start - finding.article.start) <= NEARBY);
     if (r.same && !clash) {
       Object.assign(finding, { status: "충족·일치", answerConfirmed: true, expected: ref.raw, difference: 0,
         comparisonReason: undefined, ruleDetail: finding.detail,

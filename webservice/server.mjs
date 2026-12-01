@@ -367,7 +367,7 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     const [suggestion, numeric, confirm, imageRead, answerPick] = await Promise.all([
       evidence, timed("ai_numeric", () => suggestNumericEvidence(aiArticle, findings, numericExamples)),
       timed("ai_confirm", () => confirmNumbersWithAi(aiArticle, findings, pdfs)), timed("ai_images", () => readImagesWithAi(aiArticle, imageFiles, pdfs, surveyInfo)),
-      answer ? timed("ai_answer", () => matchAnswerSheet(article, answerTargets(findings), answer.tagged)) : null,
+      answer ? timed("ai_answer", () => matchAnswerSheet(article, answerTargets(findings, answer.numbers), answer.tagged)) : null,
     ]);
     if (answer) {
       const checked = applyAnswerPicks(findings, answerPick.picks, answerSheets, answer.numbers, article.text);
