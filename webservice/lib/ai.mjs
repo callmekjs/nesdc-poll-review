@@ -175,7 +175,8 @@ export async function suggestNumericEvidence(article, findings, verifiedExamples
 // NESDC_AI_NUMBER_CONFIRM=0이면 끈다.
 const CONFIRM_SYSTEM = "여론조사 보도 기사의 지정된 수치(target)가 결과통계표의 어느 칸인지 찾으세요. tables에는 표 제목·행(집단) 이름·열(응답) 이름만 있고 값은 없습니다. "
   + "각 항목마다 table_id, row, column을 tables에 적힌 이름 그대로 고르세요. 집단 언급이 없으면 '전체' 행입니다. "
-  + "기사 문장에 정당 이름이 없으면 정당 지지도 표의 정당 칸을 고르지 마세요. "
+  + "기사 문장에 정당 이름이 없으면 정당 지지도 표의 정당 칸을 고르지 마세요. '혁신'(조국혁신당)·'개혁'(개혁신당)·'국힘'처럼 줄여 쓴 이름도 정당 이름입니다. "
+  + "target이 '○○명'이면 그 집단 행의 사례수 열을 고르세요. "
   + "지난 조사 값, 지난 조사 대비 증감, 다른 조사 값이거나 어느 칸인지 하나로 좁힐 수 없으면 table_id를 -1로 하세요.";
 const CONFIRM_SCHEMA = { type: "object", additionalProperties: false, required: ["answers"], properties: { answers: { type: "array", items: {
   type: "object", additionalProperties: false, required: ["id", "table_id", "row", "column"],
@@ -302,13 +303,14 @@ export async function confirmNumbersWithAi(article, findings, pdfs) {
   const apiKey = process.env.OPENAI_API_KEY;
   if (process.env.NESDC_AI_NUMBER_CONFIRM === "0") return { state: "off", model, asked: 0, picks: [], tables: [] };
   const targets = aiConfirmTargets(findings);
-  const tables = targets.length ? buildAiTables(pdfs) : [];
+  const tables = targets.length ? buildAiTables(pdfs, { counts: true }) : [];
   if (!targets.length || !tables.length) return { state: "skipped", model, asked: 0, picks: [], tables };
   if (!apiKey) return { state: "unavailable", model, asked: 0, picks: [], tables, reason: "OPENAI_API_KEY 환경 변수가 설정되지 않았습니다." };
   const promptTables = tablesForPrompt(tables);
   const tasks = targets.map(f => ({ id: f.id, before: article.text.slice(Math.max(0, f.article.start - 200), f.article.start),
     target: f.article.quote, after: article.text.slice(f.article.end, f.article.end + 150) }));
-  const batches = splitIntoLanes(tasks);
+  // 숫자가 많으면 묶음 수를 늘린다(묶음당 약 8개, 묶음은 16개까지) — 한 묶음이 길어지면 그 묶음을 기다리느라 느려진다.
+  const batches = splitIntoLanes(tasks, undefined, Math.min(16, Math.max(8, Math.ceil(tasks.length / 8))));
   const usage = { prompt: 0, completion: 0 };
   let failed = 0, lastError = "";
   const answers = await Promise.all(batches.map(async batch => {

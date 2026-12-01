@@ -103,7 +103,7 @@ function labelNumber(words, word) {
 
 // AI에게 보낼 쪽 번호들. 기사 회색 % 숫자와 같은 값이 '못 읽은 숫자'로 많이 남은 쪽부터 고른다.
 export function pagesNeedingAi(statistics, findings, limit = AI_PAGE_LIMIT(), articleText = "") {
-  const targets = aiConfirmTargets(findings).map(f => ({ ...f, article: { ...f.article,
+  const targets = aiConfirmTargets(findings, { counts: false }).map(f => ({ ...f, article: { ...f.article,
     before: (articleText.slice(Math.max(0, f.article.start - 40), f.article.start) || f.detail || "").replace(/\s+/g, "") } }));
   if (!limit || !targets.length || !Array.isArray(statistics?.pages)) return [];
   const cells = statistics.table_values || [];

@@ -8,26 +8,37 @@ const ELIGIBLE_REASONS = new Set([
   "unresolved_cell", "ambiguous_cell", "ambiguous_group_list", "ambiguous_question",
   "unresolved_response", "cell_location_unverified", "cell_connection_uncertain",
 ]);
-export const AI_CONFIRM_LIMIT = 60;
+// 한도(2026-12-02): 60개에서 끊었더니 디지털타임스 17385에서 기사 끝 숫자 7개(김민석 대표 기대감)를 한 번도 묻지 않았다.
+// 회색은 모두 묻는다. 200은 비정상적으로 큰 기사에서 비용이 끝없이 늘지 않게 하는 안전 한계일 뿐이다.
+export const AI_CONFIRM_LIMIT = 200;
 
 import { matchesDisplayedValue } from "../../engine/rules.mjs";
 import { columnForms, contradictsApproval, isPartyMention, reasonPolarity, segments, squeeze, titlePolarity } from "./numbers.mjs";
 
 const clean = value => String(value ?? "").replace(/\s+/g, " ").trim();
 
-export function aiConfirmTargets(findings) {
+// 사람 수(2026-12-02): "국민의힘 지지층(422명)"처럼 집단의 사례수를 적은 숫자도 표의 사례수 칸과 맞출 수 있다.
+const PERCENT = /^\d+(?:\.\d+)?%$/;
+const COUNT = /^(?:\d{1,3}(?:,\d{3})+|\d+)명$/;
+export const isCountQuote = quote => COUNT.test(quote || "");
+export const quoteValue = quote => parseFloat(String(quote).replace(/,/g, ""));
+
+// counts=false면 % 숫자만(AI 쪽 읽기는 % 칸만 다룬다).
+export function aiConfirmTargets(findings, { counts = true } = {}) {
   return findings.filter(f => f.id.startsWith("number-") && f.status === "추가 확인 필요" && f.article
-    && /^\d+(?:\.\d+)?%$/.test(f.article.quote || "") && (!f.scope || f.scope === "own")
+    && (PERCENT.test(f.article.quote || "") || (counts && isCountQuote(f.article.quote)))
+    && (!f.scope || f.scope === "own")
     && ELIGIBLE_REASONS.has(f.comparisonReason)).slice(0, AI_CONFIRM_LIMIT);
 }
 
 // 결과통계표의 % 칸을 표 단위로 묶는다. AI에게는 id·제목·쪽·행 이름·열 이름만 보낸다.
-export function buildAiTables(pdfs) {
+// counts=true면 사례수(명) 칸도 넣는다(AI 칸 고르기 전용. 그림 읽기는 % 칸만).
+export function buildAiTables(pdfs, { counts = false } = {}) {
   const tables = [];
   const byKey = new Map();
   for (const cell of pdfs?.statistics?.table_values || []) {
     // ai_page: AI가 쪽 그림을 읽고 프로그램이 위치를 확인한 칸(lib/aipages.mjs)도 고를 수 있게 한다.
-    if (cell.unit !== "%" || !cell.rect || (cell.source && cell.source !== "detected_table" && cell.source !== "ai_page")) continue;
+    if (!(cell.unit === "%" || (counts && cell.unit === "명")) || !cell.rect || (cell.source && cell.source !== "detected_table" && cell.source !== "ai_page")) continue;
     const row = clean(cell.row_label), column = clean(cell.column_label);
     if (!row || !column) continue;
     const key = cell.table_id || `${cell.page}:${cell.table_index}`;
@@ -52,17 +63,33 @@ const NEARBY = 300;
 // 정당 지지도 표의 정당 칸인데 그 정당 이름(줄임말 포함)이 같은 문장·앞 문장에 없으면 true (2026-11-25 경기일보).
 // "▲경기·인천(44%)의 지지율"을 AI가 정당 지지도 표 '인천/경기 / 더불어민주당'(44%)에 맞춰 우연히 값이 같아 거짓 초록이 됐다.
 const NOT_PARTY = /무당|없|모름|기타|이외|무응답|합계|전체|사례수|유보/;
+// 기사가 정당 이름을 두 글자로 줄여 쓰는 경우(2026-12-02 디지털타임스 "국힘 50.4% 혁신 5.8%", "개혁 6.6%").
+// 숫자가 바로 붙고 앞 글자가 한글이 아닐 때만 정당으로 본다("개혁신당" 속 '혁신', "개혁 과제"는 제외).
+// 결과표 "그외 다른 정당" ↔ 기사 "기타 정당"도 같은 칸이다.
+const SHORT_PARTY = { 조국혁신당: ["혁신"], 개혁신당: ["개혁"], 그외다른정당: ["기타정당", "기타당"], 그외정당: ["기타정당", "기타당"] };
+const shortPartyMention = (near, form, at) => /^\(?\d/.test(near.slice(at + form.length)) && !/[가-힣]$/.test(near.slice(Math.max(0, at - 1), at));
 function unanchoredParty(table, column, finding, sentences, articleText) {
   if (!articleText || !/정당/.test(table.title) || NOT_PARTY.test(column)) return false;
   const at = sentences.findIndex(s => finding.article.start >= s.start && finding.article.start < s.end);
   if (at < 0) return false;
   const near = squeeze(articleText.slice(sentences[Math.max(0, at - 1)].start, sentences[at].end));
-  return !columnForms(squeeze(column)).some(form => {
-    for (let at = near.indexOf(form); at >= 0; at = near.indexOf(form, at + 1)) {
-      if (isPartyMention(near, form, at)) return true;
+  const base = squeeze(column);
+  // 표의 다른 열 이름 속 글자는 이 열이 아니다("개혁신당 5.8%"의 '혁신당'은 '조국혁신당'이 아니다, 2026-12-02).
+  const others = table.columns.map(squeeze).filter(other => other !== base);
+  const insideOther = (form, at) => others.some(other => {
+    for (let i = other.indexOf(form); i >= 0; i = other.indexOf(form, i + 1)) {
+      if (at - i >= 0 && near.startsWith(other, at - i)) return true;
     }
     return false;
   });
+  const found = (forms, test) => forms.some(form => {
+    for (let at = near.indexOf(form); at >= 0; at = near.indexOf(form, at + 1)) {
+      if (!insideOther(form, at) && test(near, form, at)) return true;
+    }
+    return false;
+  });
+  return !found(columnForms(base), isPartyMention)
+    && !found(SHORT_PARTY[base] || [], shortPartyMention);
 }
 
 // AI가 고른 칸을 검증해 적용한다. picks: [{id, table_id, row, column}]
@@ -79,11 +106,21 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "") {
     const table = Number.isInteger(pick.table_id) && pick.table_id >= 0 ? tables[pick.table_id] : null;
     if (!table) continue;
     const row = clean(pick.row), column = clean(pick.column);
-    const cells = table.cells.filter(cell => cell.row === row && cell.column === column);
+    // 사람 수는 사례수(명) 칸, % 숫자는 % 칸과만 맞춘다.
+    const unit = isCountQuote(finding.article.quote) ? "명" : "%";
+    const cells = table.cells.filter(cell => cell.row === row && cell.column === column && cell.unit === unit);
     const values = [...new Set(cells.map(cell => cell.value))];
     // 같은 이름의 행·열이 한 표에 여러 번 있고 값이 다르면 어느 칸인지 정할 수 없다.
     if (values.length !== 1) { stats.unusable++; continue; }
-    const cell = cells[0];
+    let cell = cells[0];
+    // 사람 수: 표에는 한 행에 '조사완료 사례수'와 '가중값 적용 사례수'가 함께 있고, 기사는 둘 중 어느 쪽이든 쓴다
+    // (2026-12-02 디지털타임스 "국민의힘(422명)"은 가중값 422, AI는 조사완료 417을 골랐다). AI가 고른 행이 맞으면
+    // 그 행의 사례수 칸 중 기사 값과 같은 칸을 쓴다.
+    if (unit === "명") {
+      const sameRow = table.cells.filter(c => c.row === row && c.unit === "명" && /사례수/.test(squeeze(c.column)));
+      const rowValues = new Set(sameRow.map(c => c.value));
+      if (sameRow.length && rowValues.size <= 2) cell = sameRow.find(c => matchesDisplayedValue(c.value, quoteValue(finding.article.quote), null)) || cell;
+    }
     if (unanchoredParty(table, column, finding, sentences, articleText)) {
       finding.detail += ` AI가 고른 정당 칸(${table.title} / ${row} / ${column})이 기사 문장에 나오지 않아 직접 확인이 필요합니다.`;
       stats.unanchored++; continue;
@@ -103,9 +140,9 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "") {
       stats.unanchored++; continue;
     }
     const pdf = { role: "statistics", page: cell.page, rect: cell.rect, quote: cell.raw, method: "text",
-      table: table.title, tableId: table.key, row, column };
-    resolved.push({ finding, cell, pdf, where: `${table.title} / ${row} / ${column}, ${cell.page}쪽`,
-      same: matchesDisplayedValue(cell.value, parseFloat(finding.article.quote), null) });
+      table: table.title, tableId: table.key, row, column: cell.column };
+    resolved.push({ finding, cell, pdf, where: `${table.title} / ${row} / ${cell.column}, ${cell.page}쪽`,
+      same: matchesDisplayedValue(cell.value, quoteValue(finding.article.quote), null) });
   }
   // "장동혁 7.5% 조국 7.5%"처럼 같은 값이 나란히 있으면, AI가 두 숫자를 한 칸에 붙여도 값 비교로는
   // 걸러지지 않는다. 가까운 다른 숫자(규칙 초록 또는 다른 AI 답)가 이미 같은 칸을 쓰면 초록으로 두지 않는다.
