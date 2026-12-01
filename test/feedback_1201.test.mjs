@@ -33,4 +33,32 @@ const review = (number, text = read(`${number}/article.txt`)) => reviewSources({
   assert.ok(trimArticleTail(prose).text.endsWith("지지한다고 답했다."));
 }
 
+// 2) 거짓 빨강 3개: 정답지 "▲긍정(83.1%, 4.0%)"은 민주당·국민의힘 지지층 값인데 전체 긍정 32.0%와 비교했다.
+{
+  const sheets = json("17387/answersheet.json"), { numbers } = tagAnswerSheets(sheets);
+  const article = read("17387/article.txt");
+  const run = (text, picks) => { const findings = review("17387", text); applyAnswerPicks(findings, picks, sheets, numbers, text); return findings; };
+  const findings = run(article, json("17387/picks.json"));
+  assert.deepEqual(findings.filter(f => f.status === "수치 불일치").map(f => f.article.quote), []);
+  for (const quote of ["32.0%", "64.9%", "3.1%"]) {
+    const f = findings.find(item => item.article?.quote === quote);
+    assert.equal(f.status, "추가 확인 필요");
+    assert.match(f.detail, /어느 집단/);
+  }
+  assert.equal(findings.filter(f => f.answerConfirmed && f.status === "충족·일치").length, 10, "기존 초록 10개는 그대로");
+  // 묶음이 아닌 숫자는 여전히 빨강을 낸다.
+  const wrong = article.replace("조국혁신당 5.5%", "조국혁신당 5.9%");
+  assert.deepEqual(run(wrong, json("17387/picks.json")).filter(f => f.status === "수치 불일치").map(f => f.article.quote), ["5.9%"]);
+  // 기사 쪽이 이름 없는 묶음이어도 단정하지 않는다. 이름이 붙은 묶음은 이전처럼 비교한다.
+  const one = (text, quote, sheetText) => {
+    const sheet = [{ id: "a", title: "정답", parts: [{ origin: "text", text: sheetText }] }], start = text.indexOf(quote);
+    const list = [{ id: "number-0", status: "추가 확인 필요", comparisonReason: "statistics_unavailable", detail: "", article: { start, end: start + quote.length, quote } }];
+    applyAnswerPicks(list, [{ id: "number-0", ref: "r1" }], sheet, tagAnswerSheets(sheet).numbers, text);
+    return list[0].status;
+  };
+  assert.equal(one("서울(27.4%, 50.0%)", "27.4%", "서울 31.2%였다."), "추가 확인 필요");
+  assert.equal(one("서울(민주당 27.4%, 국민의힘 50.0%)", "27.4%", "서울 민주당 31.2%였다."), "수치 불일치");
+  assert.equal(one("서울(27.4%)", "27.4%", "서울(31.2%)이었다."), "수치 불일치");
+}
+
 console.log("feedback_1201 tests passed");

@@ -37,6 +37,15 @@ const refStems = (sheets, n) => labelStems(String(sheets[n.sheet]?.parts?.[n.par
 // 줄임말도 같은 이름으로 본다("민주당" ↔ "더불어민주당"): 한쪽 낱말의 앞 두 글자가 다른 쪽 이름 안에 있으면 겹친다.
 const shares = (a, b) => [...a.stems].some(stem => b.text.includes(stem)) || [...b.stems].some(stem => a.text.includes(stem));
 
+// 이름 없는 숫자 묶음(2026-12-01 TV조선 17387 거짓 빨강 3개): 정답지 "▲긍정(83.1%, 4.0%)"의 두 숫자는 앞 문단에서 정한
+// 민주당·국민의힘 지지층 값인데, 바로 앞 이름(긍정)이 같다고 전체 긍정 평가 32.0%와 비교했다. 괄호 안에 이름 없이
+// 숫자만 둘 이상이면 어느 집단의 값인지 그 자리에서 알 수 없으므로 빨강으로 단정하지 않는다(값이 같을 때의 초록은 그대로).
+const BARE_LIST = /^\s*\d[\d.]*\s*(?:%p?|퍼센트)?(?:\s*[,，/·:]\s*\d[\d.]*\s*(?:%p?|퍼센트)?)+\s*$/;
+function inBareList(text, start, end) {
+  const open = text.lastIndexOf("(", start), close = text.indexOf(")", end);
+  return open >= 0 && close >= 0 && close - open <= 80 && BARE_LIST.test(text.slice(open + 1, close));
+}
+
 // 저장된 정답지 여러 개를 AI에게 보낼 글 하나로 만든다. 숫자마다 [[r번호]] 표시를 앞에 붙인다.
 // sheets: [{id, title, parts: [{origin: "text"|"image", label, text}]}]
 export function tagAnswerSheets(sheets) {
@@ -124,9 +133,11 @@ export function applyAnswerPicks(findings, picks, sheets, numbers, articleText =
     const mine = labelStems(articleText, finding.article.start, finding.article.end);
     const unlabeled = !shares(refStems(sheets, ref), mine);
     const elsewhere = numbers.some(n => n !== ref && n.unit === r.unit && matchesDisplayedValue(n.value, r.value, r.decimals) && shares(refStems(sheets, n), mine));
-    if (ref.origin === "image" || elsewhere || unlabeled) {
+    const bareList = inBareList(articleText, finding.article.start, finding.article.end)
+      || inBareList(String(sheet?.parts?.[ref.part]?.text || ""), ref.start, ref.end);
+    if (ref.origin === "image" || elsewhere || unlabeled || bareList) {
       finding.detail += ` ${where}에는 같은 항목이 ${ref.raw}("${snippet}")로 보여 기사(${finding.article.quote})와 다릅니다. `
-        + (ref.origin === "image" ? "정답지 값을 AI가 사진에서 읽었으므로" : unlabeled ? "기사 문장과 정답지 문장에 같은 항목 이름이 보이지 않아"
+        + (bareList ? "괄호 안에 이름 없이 숫자만 나열되어 있어 어느 집단의 값인지 알 수 없으므로" : ref.origin === "image" ?"정답지 값을 AI가 사진에서 읽었으므로" : unlabeled ? "기사 문장과 정답지 문장에 같은 항목 이름이 보이지 않아"
           : "기사 값과 같은 숫자가 정답지의 비슷한 항목에도 있어") + " 빨강으로 단정하지 않습니다. 직접 확인하세요.";
       finding.answerDiffers = true;
       stats.held++;
