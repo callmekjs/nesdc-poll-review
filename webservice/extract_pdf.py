@@ -3,6 +3,7 @@ import base64
 import concurrent.futures
 import contextlib
 import io
+from collections import Counter
 from itertools import groupby
 import json
 import os
@@ -270,13 +271,38 @@ def _line_text(chars):
     return " ".join(text.split())
 
 
+# 띄어쓰기 자리에 엉뚱한 한자·사용자 정의 글자가 찍히는 PDF가 있다(여론조사꽃: '70세埠이상', '구\uf613분').
+# 진짜 한자는 글자 크기만큼 넓으므로, 쪽에서 그 글자가 나온 자리가 모두 글자 크기의 절반보다 좁으면 띄어쓰기로 읽는다.
+ODD_SPACE = re.compile(r"[\u3400-\u9fff\ue000-\uf8ff\uf900-\ufaff]")
+_BLANKS = {}
+
+
+def page_blanks(page, text):
+    """이 쪽에서 띄어쓰기로 바꿀 글자 → ' ' 번역표."""
+    if not ODD_SPACE.search(text):
+        return {}
+    narrow, wide = set(), set()
+    for block in page.get_text("rawdict")["blocks"]:
+        for line in block.get("lines", []):
+            for span in line["spans"]:
+                for char in span["chars"]:
+                    if ODD_SPACE.fullmatch(char["c"]):
+                        x0, _, x1, _ = char["bbox"]
+                        (narrow if x1 - x0 < 0.5 * span["size"] else wide).add(char["c"])
+    return {ord(c): " " for c in narrow - wide}
+
+
+def _blank(text):
+    return text.translate(_BLANKS) if _BLANKS and isinstance(text, str) else text
+
+
 def _page_chars(page):
     chars = []
     for block in page.get_text("rawdict")["blocks"]:
         for line in block.get("lines", []):
             for span in line["spans"]:
                 for char in span["chars"]:
-                    if char["c"].strip():
+                    if _blank(char["c"]).strip():
                         chars.append((*char["bbox"], char["c"]))
     return chars
 
@@ -409,6 +435,95 @@ PERCENT_WORD = re.compile(r"^\d{1,3}(?:\.\d+)?%$")
 CHANGE_MARK = re.compile(r"^\([+-]\d+\)$")
 
 
+LINE_TOLERANCE = 3.0  # 같은 줄로 볼 가운데 높이 차이(pt). 이 양식의 줄 간격은 약 12pt다.
+
+
+def _label_from_chars(chars, label_words):
+    """낱말 대신 글자 위치 순서로 이름을 잇는다. 가운뎃점이 다른 줄로 읽혀 '인천경기 ·'가 되는 PDF용(→ '인천·경기')."""
+    if not label_words:
+        return ""
+    x0 = min(w["rect"][0] for w in label_words) - 1
+    x1 = max(w["rect"][2] for w in label_words) + 1
+    # 글자 상자는 줄 간격보다 높게 잡히기도 하므로(9pt 글자에 25pt) 가운데 높이가 같은 글자만 같은 줄로 본다.
+    middles = sorted((w["rect"][1] + w["rect"][3]) / 2 for w in label_words)
+    middle = middles[len(middles) // 2]
+    picked = sorted((c for c in chars if x0 <= (c[0] + c[2]) / 2 <= x1 and abs((c[1] + c[3]) / 2 - middle) <= LINE_TOLERANCE),
+                    key=lambda c: (c[0] + c[2]) / 2)
+    out, previous = "", None
+    for c in picked:
+        if previous is not None and c[0] - previous[2] > 1.5:
+            out += " "
+        out += c[4]
+        previous = c
+    return " ".join(out.split())
+
+
+def packed_crosstab(page, table, grid, words, above, page_number, table_index):
+    """한 줄의 숫자들이 칸으로 나뉘지 않고 한 칸에 몰려 있는 교차표(여론조사꽃 179차, 2026-12-01).
+    머리글: 구분 2칸 · 조사완료 · 응답 이름들 · 가중값적용사례수. 본문 칸 하나에 '36.6 41.8 11.5 ...'가 여러 줄 들어 있다.
+    숫자마다 가로 위치가 들어간 머리글 칸으로 응답을, 같은 높이의 왼쪽 이름으로 집단을 정한다.
+    한 칸에 숫자가 정확히 하나일 때만 쓴다. 이 양식이 아니면 None(다른 읽기 방법으로 넘김)."""
+    header = [squeezed(cell) for cell in grid[0]]
+    width = len(header)
+    if width < 5 or table.row_count < 2 or header[2] not in ("조사완료", "조사완료사례수") or "사례수" not in header[-1]:
+        return None
+    names = header[3:-1]
+    if not all(names) or any(clean_number(name) for name in names) or len(set(names)) != len(names):
+        return None
+    packed = any(len(re.findall(r"\d+(?:\.\d+)?", str(cell or ""))) >= 2 for row in grid[1:] for cell in row[2:])
+    if not packed:
+        return None
+    heads = table.rows[0].cells
+    if any(box is None for box in heads[2:]):
+        return None
+    label_left = next((row.cells[1][0] for row in table.rows[1:] if len(row.cells) > 1 and row.cells[1]), None)
+    columns = {2: "조사완료사례수", **{k: name for k, name in enumerate(header[3:-1], start=3)}, width - 1: "가중값적용사례수"}
+    samples = {2, width - 1}
+    titles = re.findall(r"(?m)^\s*\d{1,2}\.\s*(\S.*?)\s*$", above)
+    title = re.sub(r"\s*\(\s*\d+\s*\)\s*$", "", titles[-1]).strip() if titles else ""
+    chars = _page_chars(page)
+    values = []
+    for row in table.rows[1:]:
+        _, top, _, bottom = row.bbox
+        inside = sorted((w for w in words if top <= (w["rect"][1] + w["rect"][3]) / 2 < bottom), key=lambda w: (w["rect"][1] + w["rect"][3]) / 2)
+        lines = []
+        for word in inside:
+            middle = (word["rect"][1] + word["rect"][3]) / 2
+            if lines and abs(lines[-1][0] - middle) <= LINE_TOLERANCE:
+                lines[-1][1].append(word)
+            else:
+                lines.append([middle, [word]])
+        for _, line in lines:
+            line.sort(key=lambda w: w["rect"][0])
+            before = [w for w in line if (w["rect"][0] + w["rect"][2]) / 2 < heads[2][0]]
+            own = [w for w in before if label_left is None or (w["rect"][0] + w["rect"][2]) / 2 >= label_left]
+            label = _label_from_chars(chars, own or before) or " ".join(w["text"] for w in (own or before)).strip()
+            label = re.sub(r"(?<=[가-힣])\s*[.·ㆍ]\s*(?=[가-힣])", "·", label).strip(" ·")
+            if not label or clean_number(label):
+                continue
+            for col, column in columns.items():
+                left, _, right, _ = heads[col]
+                hits = [w for w in line if left <= (w["rect"][0] + w["rect"][2]) / 2 < right]
+                if len(hits) != 1:
+                    continue
+                parsed = clean_number(hits[0]["text"].strip("()"))
+                if not parsed:
+                    continue
+                if col in samples:
+                    parsed["unit"] = "명"
+                elif parsed["unit"] is None and 0 <= parsed["value"] <= 100:
+                    parsed["unit"] = "%"
+                if parsed["unit"] not in ("%", "명"):
+                    continue
+                values.append({
+                    **parsed, "context": f"{title} / {label} / {column}",
+                    "table_title": title, "row_label": label, "column_label": column,
+                    "page": page_number, "rect": hits[0]["rect"], "table_index": table_index,
+                    "source": "detected_table", "verified": False,
+                })
+    return values or None
+
+
 def reason_lists(words, page_number):
     """갤럽 '대통령 직무 수행 긍정/부정 평가 이유'처럼 두 목록이 좌우로 나란히 인쇄된 쪽(684호 11쪽, 2026-11-27).
     표 선이 없어 표로 잡히지 않는다. 같은 줄의 두 머리글 위치로 좌우를 가르고, 줄마다 '항목 이름 … 29%'를
@@ -538,7 +653,11 @@ def extract_range(raw, start, end):
     for index in range(start, end):
         page = doc[index]
         text = page.get_text("text", sort=True)
-        words = [{"text": w[4], "rect": [round(v, 2) for v in w[:4]]} for w in page.get_text("words", sort=True)]
+        _BLANKS.clear()
+        _BLANKS.update(page_blanks(page, text))
+        text = _blank(text)
+        words = [{"text": " ".join(_blank(w[4]).split()), "rect": [round(v, 2) for v in w[:4]]} for w in page.get_text("words", sort=True)]
+        words = [w for w in words if w["text"]]
         method = "text"
         if len(text.strip()) < 20:
             words = ocr_words(page)
@@ -564,14 +683,14 @@ def extract_range(raw, start, end):
         section_title = None  # 표 칸에 인쇄된 문항 제목(17370)
         split_header = None   # 본문과 따로 잡힌 머리글 표(17363)
         for table_index, table in enumerate(tables):
-            above = page.get_text("text", clip=fitz.Rect(0, previous_bottom, page.rect.width, table.bbox[1]), sort=True)
+            above = _blank(page.get_text("text", clip=fitz.Rect(0, previous_bottom, page.rect.width, table.bbox[1]), sort=True))
             gap_above = table.bbox[1] - previous_bottom
             previous_bottom = table.bbox[3]
             # 표 하나가 특이한 형태(병합 셀 등)라 파싱 중 예외가 나도, 이 표만 건너뛰고
             # 나머지 표·페이지는 그대로 추출한다(2026-11-20: 표 하나의 오류가 PDF 전체
             # 추출 실패로 번지지 않도록).
             try:
-                grid = table.extract()
+                grid = [[_blank(cell) for cell in row] for row in table.extract()]
                 if len(grid) < 2 or not grid[0]:
                     continue
                 printed_title = title_cell(grid)
@@ -579,6 +698,10 @@ def extract_range(raw, start, end):
                     section_title = printed_title
                     continue
                 if section_title and is_bar_chart(grid):
+                    continue
+                packed = packed_crosstab(page, table, grid, words, above, index + 1, table_index)
+                if packed is not None:
+                    values.extend(packed)
                     continue
                 crosstab = period_crosstab(page, table, grid, words, index + 1, table_index)
                 if crosstab is not None:
@@ -666,6 +789,120 @@ def extract_range(raw, start, end):
     return pages, values
 
 
+# ---- 한글 번역표(ToUnicode)가 빠진 글꼴 바로잡기 (2026-12-01, 여론조사꽃 17384·17385) ----
+# 일부 PDF(PScript5로 인쇄한 NotoSansKR 등)는 굵기별 글꼴의 ToUnicode에 영문만 있고 한글이 없다. 그러면 PDF 읽기 도구가
+# 글자 번호를 그대로 글자로 내놓아 '정당지지도'가 '헣샇힎힎솒'처럼 일정한 거리만큼 밀린 글자가 된다(숫자·영문은 정상).
+# 표 제목·질문·줄 이름이 깨지면 기사 숫자와 맞출 칸을 찾지 못해 회색만 남는다.
+# 고치는 방법: 그 글꼴에서 읽힌 한글을 모아 '흔한 한글 글자'가 가장 많아지는 거리를 찾는다. 처음엔 흔한 글자가 거의 없고
+# 그 거리로 되돌리면 흔한 글자가 대부분이 될 때만, 그 글꼴의 ToUnicode에 한글 범위 번역을 더한 PDF로 읽는다.
+# 정상 글꼴(흔한 글자가 이미 많음)·한글 번역이 이미 있는 글꼴은 건드리지 않는다. 특정 기관·글꼴 이름용 규칙은 없다.
+COMMON_HANGUL = set(
+    "가각간갈감강개거건검게격결경계고공과관광교구국군권규그근금기김나남내너년노는능다단담당대더도독동되된될두드든들등디때또"
+    "라란람래략량러려력련령로론료루류률르를름리린림마만많말맞매며면명모목무문물미민및바반발방배백범법변별보복본부북분불비사산상"
+    "새생서석선설성세소속송수순술시식신실심아안않알야약양어억업없었에여역연열영예오온와완외요용우운원월위유육윤으은을음응의이인"
+    "일임입있자작장재저적전점정제조족존종좌주준중즈증지직진질집차참책처천청체초총최추출충층치친캐커케코크타탄태터테토통투트특파"
+    "판편평포표품프피하학한할함합해했행향허혁현협형호화확환활황회효후훈히")
+HANGUL_FIRST, HANGUL_LAST = 0xAC00, 0xD7A3
+
+
+def _cmap_sources(cmap):
+    """ToUnicode의 원래 글자 번호 범위와 한글(U+1100 이상) 번역이 있는지."""
+    sources, has_cjk = [], False
+    for block in re.findall(r"beginbfrange(.*?)endbfrange", cmap, re.S):
+        for start, end, dest in re.findall(r"<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*(<[0-9a-fA-F]+>|\[[^\]]*\])", block):
+            sources.append((int(start, 16), int(end, 16)))
+            has_cjk = has_cjk or any(int(h, 16) >= 0x1100 for h in re.findall(r"[0-9a-fA-F]{4,}", dest))
+    for block in re.findall(r"beginbfchar(.*?)endbfchar", cmap, re.S):
+        for source, dest in re.findall(r"<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>", block):
+            sources.append((int(source, 16), int(source, 16)))
+            has_cjk = has_cjk or any(int(dest[k:k + 4], 16) >= 0x1100 for k in range(0, len(dest) - 3, 4))
+    return sources, has_cjk
+
+
+def _hangul_shift(counts):
+    """글꼴에서 읽힌 글자 수 → (되돌릴 거리, 처음 비율, 되돌린 비율). 고칠 필요가 없으면 None."""
+    total = sum(counts.values())
+    if total < 12:
+        return None
+    score = lambda shift: sum(n for c, n in counts.items() if chr(ord(c) - shift) in COMMON_HANGUL) / total
+    before = score(0)
+    if before >= 0.25:
+        return None
+    candidates = {ord(c) - ord(s) for c, _ in counts.most_common(6) for s in COMMON_HANGUL}
+    shift = max(sorted(candidates), key=score)
+    after = score(shift)
+    return (shift, before, after) if shift and after >= 0.6 and after - before >= 0.4 else None
+
+
+def _shift_ranges(shift):
+    """한글 음절 전체를 (밀린 글자 번호 → 한글) bfrange 줄로. 글자 번호·한글 모두 끝 바이트가 넘어가지 않게 자른다."""
+    lines, code = [], HANGUL_FIRST + shift
+    while code <= HANGUL_LAST + shift:
+        dest = code - shift
+        end = min(HANGUL_LAST + shift, code | 0xFF, code + (0xFF - (dest & 0xFF)))
+        if 0 <= code and end <= 0xFFFF:
+            lines.append(f"<{code:04x}><{end:04x}><{dest:04x}>")
+        code = end + 1
+    return lines
+
+
+def repair_hangul_fonts(raw):
+    """한글 번역이 빠진 글꼴을 고친 PDF bytes와 고친 글꼴 목록. 고칠 것이 없으면 raw 그대로."""
+    try:
+        doc = fitz.open(stream=raw, filetype="pdf")
+    except Exception:
+        return raw, []
+    with doc:
+        suspects = {}  # 글꼴 이름(부분 집합 접두어 뺀 것) → [(글꼴 xref, ToUnicode xref, cmap 글)]
+        for page in doc:
+            for xref, _ext, ftype, basefont, *_ in page.get_fonts():
+                if ftype != "Type0" or any(xref == x for items in suspects.values() for x, _, _ in items):
+                    continue
+                key = doc.xref_get_key(xref, "ToUnicode")
+                if key[0] != "xref":
+                    continue
+                tx = int(key[1].split()[0])
+                cmap = doc.xref_stream(tx).decode("latin-1")
+                if _cmap_sources(cmap)[1]:
+                    continue
+                suspects.setdefault(basefont.split("+")[-1], []).append((xref, tx, cmap))
+        if not suspects:
+            return raw, []
+        # 읽힌 글자(span 글꼴 이름)를 의심 글꼴에 잇는다: 글꼴 이름이 접두어인 것 중 가장 긴 것.
+        counts = {}
+        for page in doc:
+            for block in page.get_text("rawdict")["blocks"]:
+                for line in block.get("lines", []):
+                    for span in line["spans"]:
+                        chars = [c["c"] for c in span["chars"] if HANGUL_FIRST <= ord(c["c"]) <= 0xFFFF]
+                        if chars:
+                            counts.setdefault(span["font"], Counter()).update(chars)
+        fixed = []
+        for basefont, items in suspects.items():
+            names = [name for name in counts if basefont == name or basefont.startswith(name + "-")]
+            if not names:
+                continue
+            name = max(names, key=len)
+            found = _hangul_shift(counts[name])
+            if not found:
+                continue
+            shift = found[0]
+            new = _shift_ranges(shift)
+            for xref, tx, cmap in items:
+                sources, _ = _cmap_sources(cmap)
+                low, high = HANGUL_FIRST + shift, HANGUL_LAST + shift
+                if not new or any(start <= high and end >= low for start, end in sources) or "endcmap" not in cmap:
+                    continue
+                blocks = "".join(f"{len(new[k:k + 100])} beginbfrange\n" + "\n".join(new[k:k + 100]) + "\nendbfrange\n"
+                                 for k in range(0, len(new), 100))
+                at = cmap.rindex("endcmap")
+                doc.update_stream(tx, (cmap[:at] + blocks + cmap[at:]).encode("latin-1"))
+                fixed.append({"font": basefont, "shift": shift, "before": round(found[1], 3), "after": round(found[2], 3)})
+        if not fixed:
+            return raw, []
+        return doc.tobytes(garbage=0, deflate=True), fixed
+
+
 def _range_job(args):
     return extract_range(*args)
 
@@ -732,6 +969,7 @@ def render_pages(raw, numbers):
 
 def extract(raw, workers=None):
     """쪽 묶음을 병렬로 추출한 뒤, 페이지 순서대로 이어지는 표의 위치를 정한다."""
+    raw, repaired = repair_hangul_fonts(raw)
     with fitz.open(stream=raw, filetype="pdf") as doc:
         count = doc.page_count
     if workers is None:
@@ -750,7 +988,10 @@ def extract(raw, workers=None):
     resolve_continuations(values)
     identify_tables(values)
     drop_repeated_tables(values)
-    return {"pages": pages, "table_values": values, "page_count": len(pages)}
+    result = {"pages": pages, "table_values": values, "page_count": len(pages)}
+    if repaired:
+        result["repaired_fonts"] = repaired
+    return result
 
 
 if __name__ == "__main__":

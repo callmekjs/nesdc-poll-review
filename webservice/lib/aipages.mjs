@@ -14,7 +14,7 @@ const PERIOD_LABEL = /^(?:\d{1,2}월\s*\d\s*주|\d{4}\s*년|\d{2,4}[.\/-]\d{1,2}
 // 지난 기간 추이(그래프·표)는 이번 조사 값이 아니라서 보내지 않는다(기사의 '지난주 대비' 숫자와 섞이지 않게).
 // 2026-11-29 아이뉴스24(17380): 갤럽 '1월(2~5주) 통합'처럼 지난 달들을 합친 월별 통합 쪽 4개를 AI에게 보내 58초가 걸렸고
 // 바뀐 판정은 0개였다. 월별 통합 쪽도 이번 조사 값이 아니라서 보내지 않는다.
-const SKIP_PAGE = /표준\s*오차|신뢰\s*구간|응답자\s*특성|표본\s*(?:구성|특성)|가중\s*값\s*배율|추이|역대|최근\s*\d+\s*(?:개월|주|년)|\d{1,2}\s*월\s*\([^()]*주\s*\)\s*통합/;
+const SKIP_PAGE = /표준\s*오차|신뢰\s*구간|응답자\s*특성|표본\s*(?:구성|특성)|가중\s*값\s*배율|추이|역대|지난\s*조사\s*대비|최근\s*\d+\s*(?:개월|주|년)|\d{1,2}\s*월\s*(?:\([^()]*\)\s*)?통합/;
 const JOSA = /(?:에서는|에서도|에서|으로는|으로|에게|에는|이라는|라는|이었다|였다|이다|이며|이고|은|는|이|가|을|를|의|도|로|와|과|만|층)$/;
 // 숫자 앞 글(40자)의 낱말 중 그 쪽에 인쇄된 낱말이 있는지. 숫자 값만 같은 엉뚱한 쪽을 고르지 않게 한다.
 function sharesWord(before, pageText) {
@@ -89,7 +89,16 @@ const isPeriodLine = (line, word) => PERIOD_LABEL.test(line.filter(w => w.rect[0
 function unreadNumbers(page, cells) {
   const rects = cells.filter(c => c.page === page.number && c.rect).map(c => c.rect);
   return page.words.filter(w => NUMERIC.test(w.text) && !CHANGE.test(w.text) && !rects.some(r => inside(r, center(w.rect)))
-    && !isPeriodLine(lineOf(page.words, w), w));
+    && !isPeriodLine(lineOf(page.words, w), w) && !labelNumber(page.words, w));
+}
+
+// 집단 이름 속 숫자: '30'+'대', '70'+'세 이상'처럼 바로 오른쪽에 붙은 낱말이 단위 글자로 시작한다(2026-12-01 여론조사꽃).
+// 값이 아니므로 '못 읽은 숫자'로 세지 않는다(세면 이미 읽은 쪽을 AI가 다시 읽는다).
+const LABEL_UNIT = /^(?:대|세|살|차|월|일|년|주|시|명|위|번|개|권역)/;
+function labelNumber(words, word) {
+  const line = lineOf(words, word);
+  const next = line.find(w => w !== word && w.rect[0] >= word.rect[2] - 0.5 && w.rect[0] - word.rect[2] <= 1.5);
+  return Boolean(next && LABEL_UNIT.test(next.text));
 }
 
 // AI에게 보낼 쪽 번호들. 기사 회색 % 숫자와 같은 값이 '못 읽은 숫자'로 많이 남은 쪽부터 고른다.

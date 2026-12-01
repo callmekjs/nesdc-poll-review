@@ -292,8 +292,9 @@ const SAME_MEANING = [
   ] },
   // 한국갤럽처럼 평가 칸 이름이 '잘하고 있다'·'잘못하고 있다'인 표(2026-11-24 17369). 기사는 "긍정 평가·지지율"로 쓴다.
   { title: /평가|국정|직무|시정|운영/, sides: [
-    { column: /^잘(?:하고있다|한다|함)$/, words: ["긍정평가", "긍정적으로평가", "긍정적평가", "긍정률", "국정지지율", "국정지지도", "대통령지지율", "지지율", "지지도"] },
-    { column: /^잘못(?:하고있다|한다|함)$/, words: ["부정평가", "부정적으로평가", "부정적인평가", "부정적평가", "부정률"] },
+    // "▲서울 긍정 31.6% 부정 67.9%"처럼 '긍정'·'부정' 한 단어로도 쓴다(2026-12-01 디지털타임스·여론조사꽃).
+    { column: /^잘(?:하고있다|한다|함)$/, words: ["긍정평가", "긍정적으로평가", "긍정적평가", "긍정률", "국정지지율", "국정지지도", "대통령지지율", "지지율", "지지도", "긍정"] },
+    { column: /^잘못(?:하고있다|한다|함)$/, words: ["부정평가", "부정적으로평가", "부정적인평가", "부정적평가", "부정률", "부정"] },
   ] },
   { title: /평가|국정|직무|시정|운영/, sides: [
     { column: /^의견유보$/, words: ["의견을유보", "판단을유보", "평가를유보"] },
@@ -343,6 +344,8 @@ function meaningForms(table, columns, taken) {
   return out;
 }
 
+const BARE_MEANING = new Set(["긍정", "부정"]);
+
 // 단어장 표현이 기사에 나온 자리. "매우 잘한다"(강도 칸), "잘하는 편"(세부 칸), "동의하지 않는다"(반대)는 뺀다.
 function meaningMentions(table, compact) {
   const found = [];
@@ -352,6 +355,9 @@ function meaningMentions(table, compact) {
       if (INTENSIFIER.test(compact.slice(Math.max(0, start - 6), start))) continue;
       const after = compact.slice(end, end + 6);
       if (after.startsWith("편") || NEGATED_AFTER.test(after)) continue;
+      // 한 단어 '긍정'·'부정'은 "▲서울 긍정 31.6%", "부정은 62%"처럼 바로 숫자가 붙을 때만 쓴다.
+      // "긍정적으로 평가하지는 않았다"·"부정평가층(627명)"처럼 더 긴 말의 앞부분이면 쓰지 않는다(2026-12-01).
+      if (BARE_MEANING.has(form) && /^[가-힣]/.test(after) && !/^(?:은|는|이|가|도|만)\d/.test(after)) continue;
       found.push({ start, end, key, form, ...(fallback ? { fallback } : {}) });
     }
   }
@@ -696,7 +702,8 @@ const PRIOR_PERIOD_CUE = /(?:지난|직전|이전)\s*(?:조사|주|달|번)|전�
 const SUBGROUP_CUE = /지지층|지지자|응답자\s*중|층에서|층은|층의|세대|연령|지역|성별|남성|여성|\d{2}\s*대|권에서|권은/;
 const APPROX_AFTER = /^\s*(?:를|을|이|가|에)?\s*(?:웃돌|넘|상회|밑돌|하회|육박|이상|이하|미만|초과|안팎|가량|정도|내외|가까이|근접|달하|달했|선\s*(?:위|아래))/;
 const APPROX_BEFORE = /(?:약|대략|거의)\s*$/;
-const MONTHLY_PAGE = /\d{1,2}\s*월\s*\([^()]*주\s*\)\s*통합/;           // 갤럽 '1월(2~5주) 통합' 같은 월별 통합 쪽
+// 갤럽 '1월(2~5주) 통합', 여론조사꽃 '11월(11/06~11/28) 통합'·'ARS 11월 통합 정당지지도' 같은 월별 통합 쪽(2026-12-01)
+const MONTHLY_PAGE = /\d{1,2}\s*월\s*(?:\([^()]*\)\s*)?통합/;
 const MONTHLY_CUE = /통합|월간|월별|월\s*평균/;                              // 기사가 통합 값을 말하는 문장
 const RANGE_AFTER = /^\s*(?:[초중후]\s*반|[~～∼〜–]\s*\d)/;              // "40% 초반대", "39%~41%"의 앞 값
 const RANGE_BEFORE = /\d\s*(?:%\s*[~～∼〜–\-]|[~～∼〜–])\s*$/;          // "39%~41%"·"39~41%"의 뒤 값
@@ -1324,8 +1331,13 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       }
       if (crossLabel) rowSource = "cross"; // 다른 행 보정(loose·전체 행)보다 우선
       if (!matched.length) continue;
+      // 숫자 바로 앞의 집단 이름이 나이·성별·지역이면("▲50대 긍정 37.4%") 그 집단의 숫자다. 그 집단 칸과 값이 달라
+      // 결국 전체 행과 비교하게 된 경우에는 전체 행 값과 우연히 같아도 초록으로 보지 않는다(아래 groupBefore).
+      const doubtGroup = !rowKey && !hereLoose ? otherLoose.at(-1) : null;
+      const groupBefore = doubtGroup && (groupKind(doubtGroup.key) !== "other"
+        || cells.some(c => c.row === doubtGroup.key && regionForms(c.row_label || c.row))) ? doubtGroup : null;
       candidates.push({
-        table, rowSource, crossLabel, tie, columnVia, saidAs: column?.form, rowKey, cells: matched, values: new Set(matched.map(c => c.value)),
+        table, rowSource, crossLabel, tie, columnVia, saidAs: column?.form, rowKey, groupBefore, cells: matched, values: new Set(matched.map(c => c.value)),
         columnGap: column ? (column.start >= nPos ? column.start - nEnd : nPos - column.end) : 99,
         unsureFallback: Boolean(column?.fallback), titledNear: titles.some(t => t >= nearStart && t < nPos),
         inSentence: titles.some(t => t >= sStart && t < sEnd), lastBefore: Math.max(-1, ...titles.filter(t => t < nPos)),
@@ -1412,6 +1424,13 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // 칸이 있으면(긍정 이유·부정 이유의 '경제/민생') 값이 우연히 같은 다른 표 칸에 붙을 수 있기 때문이다.
     const aiTableSure = !guarded || new Set(candidates.map(c => c.table)).size === 1
       || (pick.inSentence && !candidates.some(c => c.inSentence && c.table !== pick.table));
+    // 2026-12-01 숫자 바꿔 보기 점검(여론조사꽃 179차): "▲50대 긍정 43.4%"를 37.4%로 바꾸자 50대 칸(43.4)과 달라 전체 행으로 넘어가
+    // 전체 행의 37.4와 우연히 같아 초록이 됐다. 바로 앞 집단(나이·성별·지역)의 값과 다르면 회색으로 둔다(빨강도 아님).
+    if (pick.groupBefore && TOTAL_ROW_LABELS.includes(cell.row)) {
+      const label = pick.table.cells.find(c => c.row === pick.groupBefore.key)?.row_label || pick.groupBefore.key;
+      return push({ pdf, expected: cell.raw, difference: diff, comparisonReason: "cell_connection_uncertain",
+        detail: `${head}. 숫자 바로 앞에 '${label}' 집단이 있는데 그 집단의 칸 값과 달라, 전체 행과 비교한 결과로는 판단하지 않았습니다. 직접 대조하세요.` });
+    }
     if ((viaMeaning || guarded ? diff < 1e-9 : matches(cell.value)) && aiTableSure) {
       if (!pick.tie && surveyScope === "own") resolved.push({ index: number.index, end: anchor.end, sentence: sentenceIndex, paragraph: sentence.paragraph, cell, exact: diff < 1e-9 });
       const meaningNote = viaMeaning ? ` 기사의 '${pick.saidAs}' 표현을 같은 뜻의 '${cell.column_label || cell.column}' 칸으로 보았습니다.` : "";
