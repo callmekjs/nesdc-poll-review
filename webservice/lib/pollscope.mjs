@@ -42,7 +42,15 @@ export function ownPollNames(pdfs) {
   return [...new Set(names)];
 }
 
+// 여러 기관이 함께 하는 정기 조사의 이름(2026-12-02 키즈맘 17379): 등록현황엔 네 기관 이름만 있고 기사엔
+// "전국지표조사(NBS)"가 함께 나온다. 이 이름을 다른 조사로 보면 기사 숫자가 모두 '이번 조사인지 불확실'이 되어
+// AI 확인도 하지 않는다. 구성 기관 중 둘 이상이 이번 조사 이름에 있으면 이번 조사 이름으로 본다.
+const JOINT_POLLS = { 전국지표조사: ["엠브레인", "케이스탯", "코리아리서치", "한국리서치"] };
+JOINT_POLLS.NBS = JOINT_POLLS.전국지표조사;
+
 function isOwn(name, own) {
+  const members = JOINT_POLLS[name];
+  if (members) return members.filter(m => own.some(o => o.includes(m))).length >= 2;
   return own.some(o => o === name || o.includes(name) || name.includes(o));
 }
 

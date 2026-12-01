@@ -524,6 +524,147 @@ def packed_crosstab(page, table, grid, words, above, page_number, table_index):
     return values or None
 
 
+# ---- 글자로 그린 표 (2026-12-02, 전국지표조사 NBS 193호 _3) ----
+DASH_WORD = re.compile(r"^[-─━=]{5,}$")
+STRENGTH_WORDS = r"^(?:매우|대체로|다소|약간|전혀|별로|조금|아주|정말|어느정도|그다지|비교적)"
+
+
+def _word_lines(words):
+    """단어들을 같은 높이(가운데 ±LINE_TOLERANCE)끼리 줄로 묶는다. [(가운데 y, [단어…])], 위→아래."""
+    lines = []
+    for word in sorted(words, key=lambda w: (w["rect"][1] + w["rect"][3]) / 2):
+        middle = (word["rect"][1] + word["rect"][3]) / 2
+        if lines and abs(lines[-1][0] - middle) <= LINE_TOLERANCE:
+            lines[-1][1].append(word)
+        else:
+            lines.append([middle, [word]])
+    for line in lines:
+        line[1].sort(key=lambda w: w["rect"][0])
+    return lines
+
+
+def dashed_text_tables(words, text, page_number, first_index=100):
+    """표 선 없이 글자와 '-----' 줄로 그린 교차표. '-----' 줄 세 개가 [머리글 | 본문]을 나누고,
+    줄을 이루는 '-----' 조각의 가로 위치가 칸 경계다. 맨 왼쪽(가장 넓은) 조각은 집단 이름 자리다.
+    머리글 칸의 글자를 위→아래로 이어 응답 이름을, 본문 줄의 왼쪽 글자로 집단(대분류·행) 이름을 정한다.
+    괄호 속 숫자·'사례수' 칸은 명, 나머지 0~100은 %. 이 모양이 아니면 [] (특정 기관 이름 규칙 없음)."""
+    lines = _word_lines(words)
+    seps = [(y, line) for y, line in lines if len(line) >= 3 and all(DASH_WORD.match(w["text"]) for w in line)]
+    values = []
+    used = 0
+    for k in range(len(seps) - 2):
+        (y1, top), (y2, mid), (y3, bottom) = seps[k], seps[k + 1], seps[k + 2]
+        if k < used:
+            continue
+        starts = [round(w["rect"][0]) for w in top]
+        if [round(w["rect"][0]) for w in mid] != starts or [round(w["rect"][0]) for w in bottom] != starts:
+            continue
+        slots = [w["rect"] for w in top]
+        if len(slots) < 4:
+            continue
+        # 칸 i의 범위: 그 조각의 왼쪽 끝 ~ 다음 조각의 왼쪽 끝(마지막은 오른쪽 끝 + 여유).
+        bounds = [(slots[i][0] - 2, slots[i + 1][0] - 2 if i + 1 < len(slots) else slots[i][2] + 12) for i in range(len(slots))]
+        label_right = bounds[1][0]
+        column_of = lambda w: next((i for i, (l, r) in enumerate(bounds) if l <= (w["rect"][0] + w["rect"][2]) / 2 < r), None)
+        # 머리글
+        heads = {i: [] for i in range(1, len(slots))}
+        for y, line in lines:
+            if y1 < y < y2:
+                for w in line:
+                    i = column_of(w)
+                    if i and i > 0:
+                        heads[i].append(w["text"])
+        names = {i: re.sub(r"\s+", "", "".join(parts)) for i, parts in heads.items()}
+        if sum(bool(n) for n in names.values()) < 3:
+            continue
+        samples = {i for i, n in names.items() if "사례수" in n or re.search(r"\(명\)", n)}
+        circled = {}
+        for i, n in names.items():
+            for mark in re.findall(r"([①-⑳])", n):
+                if n.startswith(mark):
+                    circled[mark] = re.sub(r"[①-⑳]", "", n)
+        columns = {}
+        for i, n in names.items():
+            if not n or n in ("계", "합계", "소계"):  # 늘 100인 합계 칸은 대조 대상이 아니다
+                continue
+            if i in samples:
+                columns[i] = "가중값적용사례수" if "가중" in n else "조사완료사례수" if "조사" in n or "완료" in n else re.sub(r"\(명\)", "", n)
+                continue
+            parts = re.match(r"^([A-Z]\d)\(((?:[①-⑳]\+?)+)\)$", n)
+            if parts:
+                # 합산 칸 'T2(①+②)'은 기사가 쓰는 말로 이름을 붙인다: 정도를 나타내는 앞말을 뗀 보기 이름
+                # (①매우 잘하고 있다 → '잘하고있다', ①매우 올바른 방향으로 가고 있다 → '올바른방향으로가고있다').
+                inner = [circled.get(m) for m in re.findall(r"[①-⑳]", parts.group(2))]
+                stems = [re.sub(STRENGTH_WORDS, "", x) for x in inner if x and re.match(STRENGTH_WORDS, x)]
+                columns[i] = stems[0] if all(inner) and stems and stems[0] not in names.values() else n
+            else:
+                columns[i] = re.sub(r"[①-⑳]", "", n)
+        if len([c for i, c in columns.items() if i not in samples]) < 2:
+            continue
+        # 표 제목: 위쪽 글자 중 '<표 3> 정당지지도'·'[표 3] …' 줄
+        above = [" ".join(w["text"] for w in line) for y, line in lines if y < y1]
+        title = ""
+        for line_text in reversed(above):
+            found = re.match(r"^\s*[<\[【]\s*표\s*[\d\-]+\s*[>\]】]\s*(.+?)\s*$", line_text)
+            if found:
+                title = found.group(1)
+                break
+        body = [(y, line) for y, line in lines if y2 < y < y3]
+        label_starts = {}
+        for _, line in body:
+            for w in line:
+                if w["rect"][2] <= label_right:
+                    label_starts[round(w["rect"][0])] = label_starts.get(round(w["rect"][0]), 0) + 1
+        margin = min(label_starts) if label_starts else 0
+        inner_starts = [x for x in label_starts if x > margin + 20]
+        row_x = max(inner_starts, key=lambda x: label_starts[x]) if inner_starts else None
+        rows = []
+        group = ""
+        for _, line in body:
+            label_words = [w for w in line if w["rect"][2] <= label_right]
+            if not label_words:
+                continue
+            left = [w["text"] for w in label_words if row_x is None or w["rect"][0] < row_x - 2]
+            right = [w["text"] for w in label_words if row_x is not None and w["rect"][0] >= row_x - 2]
+            if left:
+                group = re.sub(r"[■-◿☀-⛿]", "", " ".join(left)).strip()
+            label = " ".join(right) if right else group.replace(" ", "")
+            if not label:
+                continue
+            cells = []
+            for w in line:
+                i = column_of(w)
+                if not i or i not in columns:
+                    continue
+                parsed = clean_number(w["text"].strip().strip("()"))
+                if not parsed:
+                    continue
+                if i in samples or (w["text"].startswith("(") and w["text"].endswith(")")):
+                    parsed["unit"] = "명"
+                elif parsed["unit"] is None and 0 <= parsed["value"] <= 100:
+                    parsed["unit"] = "%"
+                if parsed["unit"] in ("%", "명"):
+                    cells.append((i, parsed, w["rect"]))
+            if cells:
+                rows.append((group, label, cells))
+        repeated = {label for _, label, _ in rows if sum(1 for _, other, _ in rows if other == label) > 1}
+        table_values = []
+        for group, label, cells in rows:
+            name = f"{group} {label}" if label in repeated and group and group.replace(" ", "") != label else label
+            for i, parsed, rect in cells:
+                column = columns[i]
+                table_values.append({
+                    **parsed, "context": f"{title} / {name} / {column}",
+                    "table_title": title, "row_label": name, "column_label": column,
+                    "page": page_number, "rect": rect, "table_index": first_index + k,
+                    "source": "detected_table", "verified": False,
+                })
+        if table_values:
+            values.extend(table_values)
+            used = k + 3
+    return values
+
+
 def reason_lists(words, page_number):
     """갤럽 '대통령 직무 수행 긍정/부정 평가 이유'처럼 두 목록이 좌우로 나란히 인쇄된 쪽(684호 11쪽, 2026-11-27).
     표 선이 없어 표로 잡히지 않는다. 같은 줄의 두 머리글 위치로 좌우를 가르고, 줄마다 '항목 이름 … 29%'를
@@ -673,6 +814,10 @@ def extract_range(raw, start, end):
         reasons = reason_lists(words, index + 1)
         if reasons:
             values.extend(reasons)
+            continue
+        dashed = dashed_text_tables(words, text, index + 1)
+        if dashed:
+            values.extend(dashed)
             continue
         try:
             with contextlib.redirect_stdout(io.StringIO()):
