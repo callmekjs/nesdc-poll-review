@@ -121,7 +121,32 @@ export function trimArticleHead(text, titles = []) {
 export function trimArticleTail(text) {
   const marked = trimMarkerTail(text);
   const byline = trimAfterByline(marked.text);
-  return byline.cutAt == null ? marked : byline;
+  const trimmed = byline.cutAt == null ? marked : byline;
+  const comments = trimComments(trimmed.text);
+  return comments.cutAt == null ? trimmed : comments;
+}
+
+// 댓글 칸과 그 아래의 'BEST 클릭 기사'·'주요 기사'(2026-12-01 뷰스앤뉴스 17384·17385). 줄 전체가 이 문구일 때만 본다.
+// 맨 위의 댓글 버튼은 건너뛰고, 앞 글이 공백 빼고 300자 이상이며 %가 있고 뒤에 법정 기재사항이 없는 줄에서 자른다.
+const COMMENT_LINE = /^(?:댓글\s*쓰기|댓글이\s*\d+\s*개\s*있습니다\.?|BEST\s*클릭\s*기사)$/i;
+// 댓글 칸 바로 위의 '관련기사' 제목 목록과 버튼 줄("기능 / 수집 의견 인쇄 URL복사 / 외부공유")도 함께 자른다.
+const BUTTON_LINE = /^(?:(?:기능|수집|의견|인쇄|URL\s*복사|외부\s*공유)\s*)+$/i;
+const isProse = line => line.length >= 30 && /[다요][.!?]["'”’]?$/.test(line);
+function trimComments(text) {
+  const source = String(text ?? "");
+  const lines = [...source.matchAll(/[^\n]+/g)].map(m => ({ at: m.index, text: m[0].trim() })).filter(line => line.text);
+  for (let k = 0; k < lines.length; k++) {
+    if (!COMMENT_LINE.test(lines[k].text)) continue;
+    const before = source.slice(0, lines[k].at);
+    if (before.replace(/\s+/g, "").length < 300 || !before.includes("%") || DISCLOSURE.test(source.slice(lines[k].at))) continue;
+    let first = k;
+    for (let up = k - 1; up >= Math.max(0, k - 10) && !isProse(lines[up].text) && !DISCLOSURE.test(lines[up].text); up--) {
+      if (/^관련\s*기사$/.test(lines[up].text)) { first = up; break; }
+    }
+    while (first > 0 && BUTTON_LINE.test(lines[first - 1].text)) first--;
+    return { text: source.slice(0, lines[first].at).trimEnd(), cutAt: lines[first].at };
+  }
+  return { text: source, cutAt: null };
 }
 
 function trimMarkerTail(text) {
