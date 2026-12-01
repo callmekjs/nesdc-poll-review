@@ -45,8 +45,51 @@ if (!browser) {
     assert.ok(top < 40, `정답지가 맨 위에서 시작해야 한다(${top})`);
     await page.selectOption("#pdfRole", "registration");
     await page.waitForSelector("#pdfPage", { state: "visible" });
-    // 찾기 시험 시작
-    // 찾기 시험 끝
+    // PDF 안에서 찾기
+    const hits = query => page.evaluate(([pages, q]) => findInPages(pages, q).map(hit => hit.page), [
+      [{ number: 1, words: ["(423)", "1,423명", "42.3", "423.5", "42", "더불어", "민주당"].map((text, k) => ({ text, rect: [k * 40, 10, k * 40 + 30, 20] })) },
+        { number: 2, words: [{ text: "423%", rect: [0, 0, 9, 9] }, { text: "423%", rect: [0.1, 0, 9.1, 9] }, { text: "1423", rect: [20, 0, 29, 9] }] }], query]);
+    assert.deepEqual(await hits("423명"), [1, 2], "423만 찾고 1,423·423.5는 빼며, 겹쳐 찍힌 같은 글자는 한 번만 센다");
+    assert.deepEqual(await hits("1423"), [1, 2], "쉼표는 무시한다");
+    assert.deepEqual(await hits("42"), [1], "42를 찾을 때 42.3·423은 뺀다");
+    assert.deepEqual(await hits("더불어 민주당"), [1], "띄어쓰기와 낱말 나눔은 무시한다");
+    assert.deepEqual(await hits(".*("), [], "기호를 넣어도 오류가 나지 않는다");
+
+    await show("a");
+    await page.selectOption("#pdfRole", "statistics");
+    const wanted = statistics.table_values.find(cell => cell.unit === "%" && cell.page > 1 && cell.raw.includes("."));
+    await page.hover("#pdfScroll");
+    await page.keyboard.press("Control+f");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "pdfFindText", "PDF 칸에서 Ctrl+F를 누르면 찾기 칸으로 간다");
+    await page.keyboard.type(wanted.raw);
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#pdfMarks .findhit.now");
+    const countIs = pattern => page.waitForFunction(source => new RegExp(source).test(document.getElementById("pdfFindCount").textContent), pattern);
+    await countIs("^1 / \\d+ · \\d+쪽");
+    await page.waitForFunction(() => {
+      const hit = document.querySelector("#pdfMarks .findhit.now")?.getBoundingClientRect(), box = document.getElementById("pdfScroll").getBoundingClientRect();
+      return hit && hit.top >= box.top && hit.bottom <= box.bottom;
+    });
+    if (process.env.PDFVIEW_SHOT) await page.screenshot({ path: process.env.PDFVIEW_SHOT });
+    await page.click("#pdfFindNext");
+    await countIs("^2 /");
+    await page.click("#pdfFindPrev");
+    await countIs("^1 /");
+    await page.click("#pdfUp");
+    await page.waitForSelector("#pdfMarks .findhit.now");
+    await page.fill("#pdfFindText", "없는낱말입니다");
+    assert.equal(await page.locator(".findhit").count(), 0, "찾을 말을 바꾸면 이전 표시를 지운다");
+    await page.keyboard.press("Enter");
+    await countIs("^찾는 내용이 없습니다");
+    // 기사 쪽에서는 브라우저의 원래 찾기를 쓴다.
+    await page.evaluate(() => document.activeElement.blur());
+    await page.hover("#articleScroll");
+    await page.keyboard.press("Control+f");
+    assert.notEqual(await page.evaluate(() => document.activeElement.id), "pdfFindText");
+    await show("b");
+    await page.selectOption("#pdfRole", "answer");
+    await page.waitForSelector("#answerView:not([hidden])");
+    assert.equal(await page.isVisible("#pdfFind"), false, "정답지에서는 PDF 찾기를 숨긴다");
     assert.deepEqual(errors, []);
     console.log("pdfview tests passed");
   } finally { await browser.close(); }
