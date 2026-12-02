@@ -147,3 +147,25 @@ else {
   } finally { await browser.close(); }
 }
 console.log("articleimages tests passed");
+
+// 2026-12-02 이데일리(리서치뷰 17388): 그림의 월별 추이 숫자("8월 정부·여당 심판론 49.9")는 AI가 줄 이름을 "8월"로 적는다.
+// 결과표 월별 줄('2026년 8월(8/29~31)')로 바꿔 대조한다. 이번 조사 달은 이번 조사 줄. 값이 같을 때만 초록, 달라도 회색.
+{
+  const trendCell = (row, column, value) => ({ value, unit: "%", raw: value.toFixed(1), table_title: "2028총선 프레임 공감도", row_label: row, column_label: column,
+    page: 11, rect: [10, nextY, 20, (nextY += 12) - 2], table_index: 0, table_id: "11:0", source: "detected_table" });
+  const trendPdfs = {
+    registration: { pages: [{ number: 1, text: "조사의뢰자 리서치뷰 조사기관명 리서치뷰 공동조사기관명 없음 조사일시 2026-11-28 11 시 00 분 ~ 21 시 00 분 2026-11-30 11 시 00 분 ~ 21 시 00 분" }] },
+    statistics: { table_values: [trendCell("2026년 8월(8/29~31)", "정부·여당심판론", 49.9), trendCell("2026년 10월(11/07~08)", "정부·여당심판론", 57.7),
+      trendCell("2026년 11월(11/28~30)", "정부·여당심판론", 56.4)] },
+  };
+  const images = [{ index: 0, caption: "리서치뷰 총선 프레임 공감도 추이" }];
+  const answer = { index: 0, state: "ok", poll_name: "리서치뷰", values: [
+    { raw: "49.9", label: "8월 심판론", table_id: 0, row: "8월", column: "정부·여당심판론" },
+    { raw: "57.7", label: "11월 초 심판론", table_id: 0, row: "11월 초", column: "정부·여당심판론" },
+    { raw: "56.4", label: "11월 말 심판론", table_id: 0, row: "11월 말", column: "정부·여당심판론" },
+    { raw: "52.8", label: "9월 심판론", table_id: 0, row: "9월", column: "정부·여당심판론" },
+  ] };
+  const result = applyImageReadings(images, [answer], trendPdfs, "리서치뷰 조사 결과다.");
+  assert.deepEqual(result.findings.map(f => f.status), ["충족·일치", "충족·일치", "충족·일치", "추가 확인 필요"], result.findings.map(f => f.detail).join("\n"));
+}
+console.log("article image 12-02 trend tests passed");

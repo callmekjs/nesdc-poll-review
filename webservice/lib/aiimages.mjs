@@ -3,7 +3,7 @@
 // 그림 읽기는 잘못 읽을 수 있으므로 값이 같을 때만 초록, 달라도 회색이다(빨강 금지).
 // 다른 조사의 그림은 값이 우연히 같아도 대조하지 않는다.
 import { buildAiTables } from "./aicells.mjs";
-import { segments } from "./numbers.mjs";
+import { periodRowName, segments } from "./numbers.mjs";
 import { ownPollNames, pollScope } from "./pollscope.mjs";
 
 const TOTAL_ROW = /^(?:전\s*체|합\s*계|총\s*계)$/;
@@ -76,7 +76,9 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
       // 표마다 첫 줄 이름이 '전체' 또는 '합계'로 다르다(천지일보 17368은 '합계').
       // 기관별 비교 그림의 이번 조사 줄은 그 조사의 전체 값이다.
       const wantsTotal = TOTAL_ROW.test(picked) || rowScope(item) === "own";
-      const row = table && !table.rows.includes(picked) && wantsTotal ? table.rows.find(name => TOTAL_ROW.test(name)) || picked : picked;
+      let row = table && !table.rows.includes(picked) && wantsTotal ? table.rows.find(name => TOTAL_ROW.test(name)) || picked : picked;
+      // 월별 추이 그림: AI가 줄 이름을 "8월"·"11월 초"로 적으면 결과표 월별 줄('2026년 8월(8/29~31)')로 바꾼다(2026-12-02 이데일리).
+      if (table && !table.rows.includes(row)) row = periodRowName(table, picked, pdfs) || row;
       const cells = table ? table.cells.filter(cell => cell.row === row && cell.column === column) : [];
       const unique = new Set(cells.map(cell => cell.value)).size === 1;
       return [{ item, value, table, row, column, cell: unique ? cells[0] : null }];

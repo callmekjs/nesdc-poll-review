@@ -1844,6 +1844,16 @@ export function articlePeriod(before, own) {
   const current = own.dates.some(d => d.month === month && (!year || !d.year || d.year === year) && d.day >= from && d.day <= to);
   return { current, year, month, part, label: m[0].slice(0, m[0].length - m[5].length).trim() };
 }
+// 그림·표에 적힌 시점 이름("8월", "11월 초", "11월 말")을 결과표 월별 줄 이름으로 바꾼다(2026-12-02 이데일리 그림). 못 정하면 null.
+// table.cells의 row(행 키)와 row_label을 쓴다. 이번 조사 시점이면 이번 조사 월별 줄.
+export function periodRowName(table, label, pdfs) {
+  const own = registeredDates(pdfs);
+  const period = articlePeriod(String(label || "").trim(), own);
+  if (!period) return null;
+  if (!period.current) return periodRowFor(table, period, own);
+  const current = [...new Set(table.cells.filter(c => isCurrentPeriod(periodOfRow(c.row_label || c.row), own)).map(c => c.row))];
+  return current.length === 1 ? current[0] : null;
+}
 // 기사 시점에 맞는 월별 줄의 행 키. 연도가 없으면 이번 조사 줄보다 앞선 줄 중 가장 최근 것. 못 정하면 null.
 export function periodRowFor(table, period, own) {
   const rows = [];
