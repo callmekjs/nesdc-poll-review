@@ -88,9 +88,9 @@ const STRENGTH_PREFIX = /^(?:매우|대체로|다소|약간|전혀|별로|조금
 // 어느 것일 수도 있다. 기사 값과 같은 쪽이 있으면 초록이고, 하나도 같지 않으면 회색이다(빨강 금지, partylessOptions).
 const PARTYLESS_FORMS = ["지지정당이없", "지지하는정당이없", "지지정당없", "무당층", "무당파"];
 const PARTYLESS_COMBINED = /없.*(?:모름|무응답)|(?:모름|무응답).*없/;
-const PARTYLESS_NONE = /^(?:지지(?:하는)?정당)?없(?:음|다)$/;
+export const PARTYLESS_NONE = /^(?:지지(?:하는)?정당)?없(?:음|다)$/;
 const PARTYLESS_UNKNOWN = /^(?:잘)?(?:모름|모르겠(?:다|음)?)$|^무응답$/;
-function partylessOptions(rowCells) {
+export function partylessOptions(rowCells) {
   // 여론조사꽃처럼 표가 두 쪽에 이어지면 '전체' 행이 쪽마다 같은 값으로 반복된다. 같은 칸·같은 값은 하나로 본다.
   const once = list => list.filter((c, i) => list.findIndex(o => o.column === c.column && o.value === c.value) === i);
   const none = once(rowCells.filter(c => PARTYLESS_NONE.test(c.column)));

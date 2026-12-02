@@ -3,7 +3,7 @@
 // 그림 읽기는 잘못 읽을 수 있으므로 값이 같을 때만 초록, 달라도 회색이다(빨강 금지).
 // 다른 조사의 그림은 값이 우연히 같아도 대조하지 않는다.
 import { buildAiTables } from "./aicells.mjs";
-import { periodRowName, segments } from "./numbers.mjs";
+import { PARTYLESS_NONE, partylessOptions, periodRowName, segments } from "./numbers.mjs";
 import { ownPollNames, pollScope } from "./pollscope.mjs";
 
 const TOTAL_ROW = /^(?:전\s*체|합\s*계|총\s*계)$/;
@@ -35,6 +35,8 @@ export function imagePollScope(image, answer, articleText, pdfs, surveys = null)
 const cellKey = cell => `${cell.page}/${(cell.rect || []).join(",")}`;
 
 /** AI가 읽은 값을 검증해 그림 항목(findings)을 만든다. images에는 표시용 정보를 덧붙인다. */
+const isPartyTable = table => table.columns.some(c => /더불어민주당|국민의힘/.test(c));
+
 export function applyImageReadings(images, answers, pdfs, articleText, surveys = null) {
   const tables = buildAiTables(pdfs);
   const stats = { images: images.length, read: 0, other: 0, failed: 0, values: 0, confirmed: 0, mismatched: 0, unusable: 0 };
@@ -71,8 +73,16 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
     const readings = (answer.values || []).flatMap(item => {
       const value = percent(item.raw);
       if (value === null || rowScope(item) === "other") return [];
-      const table = Number.isInteger(item.table_id) && item.table_id >= 0 ? tables[item.table_id] : null;
+      let table = Number.isInteger(item.table_id) && item.table_id >= 0 ? tables[item.table_id] : null;
       const picked = clean(item.row), column = clean(item.column);
+      // 고른 표에 '전체' 줄이 없으면(2026-12-02 톱스타: 줄 이름이 깨진 10쪽 '정당지지도 추이'), 제목이 서로 포함되는
+      // 다른 표 중 '전체' 줄에 그 칸이 있는 표가 딱 하나면 그 표로 대조한다(값이 같을 때만 초록인 것은 그대로).
+      if (table && TOTAL_ROW.test(picked) && !table.rows.some(name => TOTAL_ROW.test(name))) {
+        const title = squeeze(table.title);
+        const others = tables.filter(t => t !== table && (title.includes(squeeze(t.title)) || squeeze(t.title).includes(title))
+          && t.cells.some(c => TOTAL_ROW.test(c.row) && c.column === column));
+        if (others.length === 1) table = others[0];
+      }
       // 표마다 첫 줄 이름이 '전체' 또는 '합계'로 다르다(천지일보 17368은 '합계').
       // 기관별 비교 그림의 이번 조사 줄은 그 조사의 전체 값이다.
       const wantsTotal = TOTAL_ROW.test(picked) || rowScope(item) === "own";
@@ -81,7 +91,15 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
       if (table && !table.rows.includes(row)) row = periodRowName(table, picked, pdfs) || row;
       const cells = table ? table.cells.filter(cell => cell.row === row && cell.column === column) : [];
       const unique = new Set(cells.map(cell => cell.value)).size === 1;
-      return [{ item, value, table, row, column, cell: unique ? cells[0] : null }];
+      let cell = unique ? cells[0] : null;
+      // 무당층(2026-12-02 톱스타 그림 '없음 18.3'): 결과표에 따라 '없음'·'없음/모름'(합친 칸)·'없음'+'모름'(두 칸 합) 중 하나다.
+      // 정당 지지도 표에서 AI가 고른 무당층 칸 값이 다르면, 같은 줄의 다른 무당층 선택지 중 값이 같은 것을 쓴다(없으면 그대로 회색).
+      if (cell && cell.value !== value && isPartyTable(table) && (PARTYLESS_NONE.test(squeeze(column)) || /무당|없음/.test(squeeze(column)) || /무당/.test(clean(item.label)))) {
+        const options = partylessOptions(table.cells.filter(c => c.row === row).map(c => ({ ...c, column: squeeze(c.column) })));
+        const hit = options.find(o => o.value === value);
+        if (hit) cell = { ...hit, column: hit.column_label || hit.column };
+      }
+      return [{ item, value, table, row, column: cell?.column ?? column, cell }];
     }).slice(0, MAX_VALUES_PER_IMAGE);
     const used = new Map();
     for (const { cell } of readings) if (cell) used.set(cellKey(cell), (used.get(cellKey(cell)) || 0) + 1);

@@ -169,3 +169,46 @@ console.log("articleimages tests passed");
   assert.deepEqual(result.findings.map(f => f.status), ["충족·일치", "충족·일치", "충족·일치", "추가 확인 필요"], result.findings.map(f => f.detail).join("\n"));
 }
 console.log("article image 12-02 trend tests passed");
+
+// 2026-12-02 톱스타뉴스(리서치뷰 17388): 그림의 무당층 '없음 18.3'은 결과표 '없음/모름' 칸(18.3) 값인데 AI가 '없음'(17.2) 칸을 골라 회색이었다.
+// 본문 숫자와 같은 무당층 규칙: '없음'·'없음/모름'(합친 칸)·'없음'+'모름'(두 칸 합) 중 값이 같은 쪽이 있으면 초록, 없으면 회색(빨강 금지).
+{
+  const partyCell = (row, column, value, table_id) => ({ value, unit: "%", raw: value.toFixed(1), table_title: "정당지지도", row_label: row, column_label: column,
+    page: 8, rect: [10, nextY, 20, (nextY += 12) - 2], table_index: 0, table_id, source: "detected_table" });
+  const partyPdfs = (cells) => ({ registration: { pages: [{ number: 1, text: "조사의뢰자 리서치뷰 조사기관명 리서치뷰 공동조사기관명 없음" }] }, statistics: { table_values: cells } });
+  const judge = (cells, raw, column, label = "무당층") => applyImageReadings([{ index: 0, caption: "리서치뷰 정당지지도" }],
+    [{ index: 0, state: "ok", poll_name: "리서치뷰", values: [{ raw, label, table_id: 0, row: "전체", column }] }], partyPdfs(cells), "리서치뷰 조사 결과다.").findings[0];
+  const view = [partyCell("전체", "더불어민주당", 30.6, "8:0"), partyCell("전체", "국민의힘", 34.9, "8:0"), partyCell("전체", "없음", 17.2, "8:0"),
+    partyCell("전체", "모름", 1.1, "8:0"), partyCell("전체", "없음/모름", 18.3, "8:0")];
+  let f = judge(view, "18.3", "없음");
+  assert.equal(f.status, "충족·일치", f.detail);
+  assert.match(f.detail, /없음\/모름/);
+  f = judge(view, "19.3", "없음");
+  assert.equal(f.status, "추가 확인 필요", f.detail);
+  const flower = [partyCell("전체", "더불어민주당", 50.1, "9:0"), partyCell("전체", "국민의힘", 30.2, "9:0"), partyCell("전체", "지지정당없음", 3.7, "9:0"), partyCell("전체", "잘모름", 0.6, "9:0")];
+  f = judge(flower, "4.3", "지지정당없음");
+  assert.equal(f.status, "충족·일치", f.detail);
+  // 무당층이 아닌 칸은 그대로(값이 다르면 회색)
+  f = judge(view, "31.6", "더불어민주당", "민주당");
+  assert.equal(f.status, "추가 확인 필요", f.detail);
+}
+console.log("article image 12-02 partyless tests passed");
+
+// 2026-12-02 톱스타 다시 검토: AI가 '정당지지도 추이'(10쪽, 줄 이름이 깨져 '전체' 줄 없음)를 고르면 그림의 '전체 국민의힘 34.9'를 대조하지 못했다.
+// 고른 표에 '전체' 줄이 없으면, 제목이 겹치는(정당지지도 ⊂ 정당지지도 추이) 표 하나의 '전체' 줄 같은 칸으로 대조한다. 값이 같을 때만 초록.
+{
+  const c = (title, row, column, value, table_id, page) => ({ value, unit: "%", raw: value.toFixed(1), table_title: title, row_label: row, column_label: column,
+    page, rect: [10, nextY, 20, (nextY += 12) - 2], table_index: 0, table_id, source: "detected_table" });
+  const pdfs2 = { registration: { pages: [{ number: 1, text: "조사의뢰자 리서치뷰 조사기관명 리서치뷰 공동조사기관명 없음" }] }, statistics: { table_values: [
+    c("정당지지도", "전 체", "국민의힘", 34.9, "8:0", 8), c("정당지지도", "남성", "국민의힘", 36.0, "8:0", 8),
+    c("정당지지도 추이", "1,000", "국민의힘", 34.9, "10:0", 10),
+    c("절대 찍고 싶지 않은 정당", "2026년 11월(11/28~30)", "국민의힘", 34.0, "12:0", 12)] } };
+  const run2 = (raw, table_id) => applyImageReadings([{ index: 0, caption: "리서치뷰 정당지지도" }],
+    [{ index: 0, state: "ok", poll_name: "리서치뷰", values: [{ raw, label: "국민의힘", table_id, row: "전 체", column: "국민의힘" }] }], pdfs2, "리서치뷰 조사 결과다.").findings[0];
+  let f = run2("34.9", 1);
+  assert.equal(f.status, "충족·일치", f.detail);
+  assert.equal(f.pdf.page, 8);
+  f = run2("35.9", 1);
+  assert.equal(f.status, "추가 확인 필요", f.detail);
+}
+console.log("article image 12-02 fallback table tests passed");
