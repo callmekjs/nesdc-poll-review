@@ -901,6 +901,13 @@ def extract_range(raw, start, end):
                     # 서로 다른 표의 같은 이름 열("국민의힘" 등)이 구분되지 않는다(2026-11-20).
                     title_match = list(re.finditer(r"(?:^|\n)\s*\d{1,2}\.\s*([^\n]{2,40}?)\s*(?:\n|$)", above))
                 table_title = title_match[-1].group(1).strip() if title_match else ""
+                if not table_title and grid and grid[0]:
+                    # 리서치뷰(2026-12-02 17388): 제목 "1. 이재명 대통령 직무평가 (%)"가 표 위가 아니라 표 첫 줄 첫 칸에
+                    # 들어 있다(나머지 칸은 빈칸). 제목이 없으면 '긍정'↔'잘함' 같은 같은 뜻 규칙이 꺼진다. 끝의 "(%)"는 뺀다.
+                    first = " ".join(str(grid[0][0] or "").split())
+                    in_cell = re.fullmatch(r"\d{1,2}\.\s*(.+?)\s*(?:\(\s*%\s*\))?", first)
+                    if in_cell and not any(str(c or "").strip() for c in grid[0][1:]):
+                        table_title = in_cell.group(1).strip()
                 label_columns = 2 if table.col_count >= 4 else 1
                 for row_index, row in enumerate(grid[header_rows:], start=header_rows):
                     label = str((row[1] if label_columns == 2 and len(row) > 1 and row[1] else row[0]) or "").strip().replace("\n", " ")

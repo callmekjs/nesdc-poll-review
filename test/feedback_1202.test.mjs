@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { reviewSources } from "../webservice/lib/review.mjs";
 import { surveyProfile } from "../webservice/lib/surveys.mjs";
 
-const DONE = 6;
+const DONE = 8;
 const FIX = join(import.meta.dirname, "fixtures", "feedback-1202");
 const expected = JSON.parse(readFileSync(join(FIX, "expected.json"), "utf8"));
 const pdfPath = reg => reg === "17380" ? join(import.meta.dirname, "fixtures", "17380", "17380_3.pdf") : join(FIX, `${reg}_3.pdf`);
@@ -63,3 +63,12 @@ for (const item of expected.items) {
 }
 console.log(`feedback_1202: ${pass}/${expected.items.length} 통과 (Task ${DONE}까지 필수)`);
 assert.equal(failures.length, 0, failures.join("\n"));
+
+// Task 8: 리서치뷰 결과표는 표 제목("1. 이재명 대통령 직무평가 (%)")이 표 안 첫 칸에 있다. 끝의 "(%)"는 뺀다.
+if (DONE >= 8) {
+  const titleOf = page => [...new Set(statistics("17388").table_values.filter(v => v.page === page).map(v => v.table_title))];
+  assert.deepEqual(titleOf(7), ["이재명 대통령 직무평가"]);
+  assert.deepEqual(titleOf(11), ["2028총선 프레임 공감도"]);
+  assert.deepEqual(titleOf(12), ["절대 찍고 싶지 않은 정당"]);
+  console.log("feedback_1202 리서치뷰 표 제목 통과");
+}

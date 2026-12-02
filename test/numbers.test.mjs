@@ -461,3 +461,20 @@ console.log("numbers 12-02 paired list tests passed");
   assert.equal(f.find(x => x.article?.quote === "30%").status, "충족·일치");
 }
 console.log("numbers 12-02 source list tests passed");
+
+// 2026-12-02 리서치뷰 17388 추이 서술: 시점만 있고 응답 이름이 없는 숫자("그러나 8월 36.2%로 다시 주저앉았다")는 같은 문단 앞 문장의
+// 응답 이름('긍정평가')을 이어받아 그 시점 줄과 비교한다. 값이 다르면 회색(빨강 금지).
+{
+  const reg = { pages: [{ number: 1, method: "text", words: [], text: "조사일시 2026-11-28 11 시 00 분 ~ 21 시 00 분 2026-11-30 11 시 00 분 ~ 21 시 00 분" }] };
+  const title = "이재명 대통령 직무평가";
+  const values = [["2026년 8월(8/29~31)", 36.2, 61.1], ["2026년 9월(9/28~30)", 37.6, 60.3], ["2026년 11월(11/28~30)", 34.0, 63.2]]
+    .flatMap(([row, a, b]) => [cell(title, row, "잘함", a, 7), cell(title, row, "잘못함", b, 7)]);
+  const judge = (text, quote) => compareNumbers(text, { registration: reg, statistics: { table_values: values } }).find(x => x.article?.quote === quote);
+  const text = "대통령 직무 긍정평가는 7월 44.6%로 소폭 반등했다. 그러나 8월 36.2%로 다시 주저앉았다.";
+  const f = judge(text, "36.2%");
+  assert.equal(f.status, "충족·일치", f.detail);
+  assert.equal(f.pdf.row, "2026년 8월(8/29~31)");
+  const g = judge(text.replace("36.2%", "39.2%"), "39.2%");
+  assert.notEqual(g.status, "수치 불일치", g.detail);
+}
+console.log("numbers 12-02 trend column tests passed");

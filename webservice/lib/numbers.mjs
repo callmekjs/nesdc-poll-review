@@ -833,7 +833,9 @@ function questionContexts(tables, compact, map, sentences, reassignedTitles) {
     for (const phrase of topicExpressions) if (table.key.includes(phrase)) forms.push(phrase);
     if (table.key.includes("정당지지도")) forms.push("정당지지율");
     for (const form of new Set(forms.filter(s => s.length >= 3))) {
-      if (tables.some(other => other !== table && other.key.includes(form))) continue;
+      // 다른 표 이름에 들어 있는 말은 이 표를 가리키지 않는다. 단 이 표 이름 전체와 정확히 같으면 이 표다
+      // (2026-12-02 리서치뷰: 8쪽 '정당지지도' ↔ 10쪽 '정당지지도 추이'. 기사의 "정당지지도 추이"는 긴 쪽이 이긴다).
+      if (tables.some(other => other !== table && other.key.includes(form) && !(form === table.key && other.key !== form))) continue;
       for (const at of findAll(compact, form)) anchors.push({ start: at, end: at + form.length, key: table.key, table });
     }
   }
@@ -1357,6 +1359,15 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       if (!column && number.unit === "명" && row && nPos - row.end <= 2) {
         const size = cells.find(c => c.row === row.key && /사례수/.test(c.column) && Math.abs(c.value - number.value) <= tol);
         if (size) { column = { start: row.start, end: row.end, key: size.column, form: size.column }; columnVia = "size"; }
+      }
+      // 추이 서술(2026-12-02 리서치뷰 17388 "7월 긍정평가는 44.6%로 소폭 반등했다. 그러나 8월 36.2%로 다시 주저앉았다."):
+      // 월별 줄과 비교하는 숫자는 같은 문단 앞 두 문장 안의 마지막 응답 이름(이 표의 열)을 이어받는다. 맞을 때만 초록(빨강 없음).
+      if (!column && !tie && periodKey) {
+        const back = sentences[Math.max(0, sentenceIndex - 2)];
+        const from = back && back.paragraph === sentence.paragraph ? toCompact(map, back.start) : sStart;
+        const said = [...columns, ...mentions.get(table).meanings.filter(m => !BARE_MEANING.has(m.form) || /^(?:은|는|이|가|도)\d/.test(compact.slice(m.end, m.end + 6)))]
+          .filter(c => c.start >= from && c.end <= sStart).sort((a, b) => a.start - b.start).at(-1);
+        if (said) { column = said; columnVia = "context"; }
       }
       if (!column && !tie) {
         if (inContext && number.unit === "%" && (row || !SUBGROUP_CUE.test(sentenceText))) {
