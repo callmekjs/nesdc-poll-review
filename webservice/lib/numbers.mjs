@@ -627,7 +627,7 @@ function normalizeCell(v) {
   return { ...v, title: parts[0], row: parts.length > 2 ? squeeze(parts[1]) : "전체", column: squeeze(parts.at(-1)) };
 }
 
-function buildTables(statistics) {
+function buildTables(statistics, ownDates = null) {
   const byId = new Map();
   for (const raw of statistics?.table_values || []) {
     const cell = normalizeCell(raw);
@@ -639,6 +639,12 @@ function buildTables(statistics) {
     byId.get(id).cells.push({ ...cell, tableId: id });
   }
   const tables = [...byId.values()];
+  // 리서치뷰 추이표(2026-12-02 17388 7·11·12쪽): '전체' 줄 없이 'YYYY년 M월(m/d~d)' 월별 줄이 있으면, 등록 조사일과 같은 줄이 이번 조사(전체)다.
+  if (ownDates?.dates?.length) for (const table of tables) {
+    if (table.cells.some(c => TOTAL_ROW_LABELS.includes(c.row))) continue;
+    const current = [...new Set(table.cells.filter(c => isCurrentPeriod(periodOfRow(c.row_label || c.row), ownDates)).map(c => c.row))];
+    if (current.length === 1) for (const c of table.cells) if (c.row === current[0]) { c.row = TOTAL_ROW_LABELS[0]; c.periodTotal = true; }
+  }
   tables.forEach(prepareTable);
   return tables;
 }
@@ -907,7 +913,8 @@ function respectiveRows(text, compact, map, sentence, numbers, tableMentions, nu
 
 export function compareNumbers(articleText, pdfs, locate = () => null, surveys = null) {
   const statistics = pdfs.statistics;
-  const tables = buildTables(statistics);
+  const ownDates = registeredDates(pdfs);
+  const tables = buildTables(statistics, ownDates);
   if (!tables.length && statistics?.pages?.length && statistics.pages.every(page => page.method !== "text")) {
     return [{ id: "number-extraction", item: "기사·통계표 수치", status: "추출 실패", article: null, pdf: null,
       detail: "결과통계표에서 검증 가능한 텍스트를 추출하지 못했습니다. 스캔 PDF의 OCR 상태를 확인하세요." }];
@@ -997,7 +1004,6 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       if (!own || check.reasons.includes("월") || check.reasons.includes("연도") || gap > 3) { otherDateSentences.add(k); break; }
     }
   });
-  const ownDates = registeredDates(pdfs);
   const resolved = []; // %p(격차) 확인용: 표 칸과 연결된 % 수치들
   const confirmLater = []; // 이웃 수치로 표·행이 확인되면 빨강으로 바꿀 후보(아래 '우연한 같은 값' 참고)
   const results = [];
@@ -1138,7 +1144,9 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const numberPositions = numbers.filter(n => n.index >= sentence.start && n.index < sentence.end && n !== number).map(n => toCompact(map, n.index));
     // 증감·지난 값("1.4%p 하락한", "(27.8%→", "8.6%(1.4%p↑)")은 이번 조사의 다른 응답이 아니므로, 열 이름과 숫자
     // 사이에 끼어 있어도 연결을 끊지 않는다(2026-11-22 올리서치 — "오세훈 시장은 직전 조사 대비 0.3%p 하락한 18.1%").
-    const realBetween = numbers.filter(n => n.index >= sentence.start && n.index < sentence.end && n !== number && !isChangeValue(articleText, n)).map(n => toCompact(map, n.index));
+    // "긍정평가는 11월 초 34.7%, 11월 말 34.0%"처럼 다른 시점 이름이 붙은 숫자도 이번 조사의 다른 응답이 아니다(2026-12-02 리서치뷰).
+    const periodLed = n => { const p = articlePeriod(articleText.slice(Math.max(sentence.start, n.index - 20), n.index), ownDates); return Boolean(p && !p.current); };
+    const realBetween = numbers.filter(n => n.index >= sentence.start && n.index < sentence.end && n !== number && !isChangeValue(articleText, n) && !periodLed(n)).map(n => toCompact(map, n.index));
     const nEnd = toCompact(map, anchor.end);
     const numberEnds = numbers.filter(n => n.index >= sentence.start && n.index < sentence.end && n !== number).map(n => toCompact(map, n.index + n.raw.length));
     // 숫자 바로 뒤에 따옴표로 붙은 응답 이름(어느 표든). 비교한 칸과 다르면 연결을 확신할 수 없다.
@@ -1159,6 +1167,9 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // 이유 목록은 긍정·부정 두 표에 같은 항목 이름이 있으므로, 숫자 값이 아니라 문맥의 긍정/부정 방향으로 표를 정한다.
     const polarity = reasonSentence ? reasonPolarity(articleText, sentences, number.index) : null;
     const monthlySentence = MONTHLY_CUE.test(sentenceText);
+    // 숫자 바로 앞의 시점("8월 36.2%", "2016년 10월 말(30.3%)", "지난달 초 34.7%"). 이번 조사와 다르면 그 시점의 월별 줄과만 비교한다.
+    const period = number.unit === "%" ? articlePeriod(articleText.slice(sentence.start, number.index), ownDates) : null;
+    const pastPeriod = period && !period.current ? period : null;
     for (const table of tables) {
       if (table.monthly && !monthlySentence) continue;
       if (/이유/.test(table.title || "") && !reasonSentence) continue;
@@ -1172,6 +1183,9 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       const ordered = respectiveRows(articleText, compact, map, sentence, numbers, mentions.get(table), number);
       if (ordered?.ambiguous) { ambiguousList = true; continue; }
       if (ordered) row = ordered.row;
+      // 다른 시점의 숫자: 월별 줄이 있는 표에서 그 시점 줄과만 비교한다. 집단(행)을 함께 말하면 월별 줄(전체)과 비교할 수 없다.
+      const periodKey = pastPeriod && !row ? periodRowFor(table, pastPeriod, ownDates) : null;
+      if (pastPeriod && !periodKey) continue;
       const inContext = context?.table === table && !otherDateSentences.has(sentenceIndex);
       let response = inContext && contextualResponse(compact, questionColumns.get(table), sStart, sEnd, nPos, nEnd, numberPositions);
       if (inContext && !response && /국정운영|직무수행/.test(table.key)) {
@@ -1344,6 +1358,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         && cells.some(c => c.column === column.key && c.row === otherLoose.at(-1).key) ? otherLoose.at(-1) : null;
       if (hereLoose) { rowKey = hereLoose.key; rowSource = "loose"; }
       else if (otherLoose.length && !ordered && !response && rowSource !== "listed") rowSource = rowSource === "explicit" ? "listed" : rowSource === "default" ? "default-doubt" : "far";
+      if (periodKey) { rowKey = periodKey; rowSource = "period"; }
       let matched = cells.filter(c => (tie ? ["높다", "낮다"].includes(c.column) : c.column === column.key)
         && (rowKey ? c.row === rowKey : TOTAL_ROW_LABELS.includes(c.row)));
       // 값이 안 맞으면 숫자에 가장 가까운 그 이름의 행을 시도한다(맞을 때만 초록).
@@ -1358,7 +1373,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         const hit = partylessOptions(cells.filter(c => rowKey ? c.row === rowKey : TOTAL_ROW_LABELS.includes(c.row))).find(c => matches(c.value));
         if (hit) matched = [hit];
       }
-      if (!hereLoose && !tie && !ordered && !response && otherLoose.length && !matched.some(c => Math.abs(c.value - number.value) <= tol)) {
+      if (!periodKey && !hereLoose && !tie && !ordered && !response && otherLoose.length && !matched.some(c => Math.abs(c.value - number.value) <= tol)) {
         for (const r of [...otherLoose].reverse()) {
           const alt = cells.filter(c => c.column === column.key && c.row === r.key);
           if (alt.some(c => Math.abs(c.value - number.value) <= tol)) { matched = alt; rowKey = r.key; rowSource = "loose"; break; }
@@ -1377,7 +1392,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       const groupBefore = doubtGroup && (groupKind(doubtGroup.key) !== "other"
         || cells.some(c => c.row === doubtGroup.key && regionForms(c.row_label || c.row))) ? doubtGroup : null;
       candidates.push({
-        table, rowSource, crossLabel, tie, columnVia, partyless, saidAs: column?.form, rowKey, groupBefore, cells: matched, values: new Set(matched.map(c => c.value)),
+        table, rowSource, crossLabel, tie, columnVia, partyless, periodTotal: matched.some(c => c.periodTotal), saidAs: column?.form, rowKey, groupBefore, cells: matched, values: new Set(matched.map(c => c.value)),
         columnGap: column ? (column.start >= nPos ? column.start - nEnd : nPos - column.end) : 99,
         unsureFallback: Boolean(column?.fallback), titledNear: titles.some(t => t >= nearStart && t < nPos),
         inSentence: titles.some(t => t >= sStart && t < sEnd), lastBefore: Math.max(-1, ...titles.filter(t => t < nPos)),
@@ -1388,6 +1403,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     for (let i = candidates.length - 1; i >= 0; i--) if (candidates[i].unsureFallback && !candidates[i].titledNear) candidates.splice(i, 1);
     // 칸 이름이 그대로 나온 표가 하나라도 있으면 단어장으로 찾은 표는 쓰지 않는다.
     if (candidates.some(c => c.columnVia !== "meaning")) for (let i = candidates.length - 1; i >= 0; i--) if (candidates[i].columnVia === "meaning") candidates.splice(i, 1);
+    // 월별 줄을 전체로 쓴 표(periodTotal)는, 진짜 '전체' 줄이 있는 다른 표와 칸 이름이 겹치면 그 표를 가리키는 말(제목·문맥)이
+    // 있을 때만 쓴다(리서치뷰 8쪽 정당지지도와 12쪽 '절대 찍고 싶지 않은 정당'이 같은 정당 칸을 가짐).
+    if (candidates.some(c => !c.periodTotal)) for (let i = candidates.length - 1; i >= 0; i--) {
+      const c = candidates[i];
+      if (c.periodTotal && !c.titledNear && !c.inSentence && c.table !== context?.table) candidates.splice(i, 1);
+    }
     let chosen = candidates;
     const orderedCandidates = chosen.filter(c => c.columnVia === "ordered");
     if (orderedCandidates.length) chosen = orderedCandidates;
@@ -1397,6 +1418,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       chosen = chosen.filter(c => c.table === context.table);
     }
     if (!chosen.length) {
+      if (pastPeriod) return push({ comparisonReason: "other_period", changeKind: "prior",
+        detail: `숫자 앞에 이번 조사와 다른 시점('${pastPeriod.label}')이 적혀 있어 그때의 결과로 보입니다. 결과표에 그 시점의 값이 없어 비교하지 않았습니다.` });
       if (approximate) return push({ comparisonReason: "approximate_expression", detail: "기사의 어림값·기준값 표현입니다. PDF의 단일 값과 비교하지 않습니다." });
       if (!tables.length) return push({ comparisonReason: "table_data_unavailable", detail: "비교 가능한 결과통계표 셀을 추출하지 못했습니다." });
       if (context?.explicit) return push({ comparisonReason: "unresolved_response", ...evidenceCandidates(cellsWithoutResponse),
@@ -1433,7 +1456,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       : pick.rowSource === "far" ? ` 행은 같은 문단 앞쪽의 '${cell.row_label || cell.row}'에서 이어받았습니다.`
       : pick.rowSource === "listed" ? ` 행은 앞쪽의 '${cell.row_label || cell.row}'로 보았지만 확실하지 않습니다.`
       : pick.rowSource === "loose" ? ` 행은 숫자 앞의 '${cell.row_label || cell.row}'로 보았습니다.`
-      : pick.rowSource === "default" ? " 하위집단 언급이 없어 전체(합계) 행과 비교했습니다." : "";
+      : pick.rowSource === "default" ? " 하위집단 언급이 없어 전체(합계) 행과 비교했습니다."
+      : pick.rowSource === "period" ? ` 기사에 적힌 시점('${pastPeriod?.label}')에 맞는 '${cell.row_label || cell.row}' 줄과 비교했습니다.` : "";
     const head = `기사 ${number.raw} ↔ 통계표 ${cell.raw} (${cellLabel(pick.table, cell)})`
       + (pick.tie ? " — 같은 행에서 ‘높다’와 ‘낮다’ 두 값 확인" : "");
     // ai_page: AI가 쪽 그림을 읽고 프로그램이 글자 위치를 확인한 칸(lib/aipages.mjs). 값이 정확히 같을 때만 초록, 빨강 금지.
@@ -1444,7 +1468,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     if (approximate) {
       return push({ pdf, comparisonReason: "approximate_expression", detail: `${head}. 기사에 어림값이나 범위가 쓰여 단일 값과 직접 대조하지 않았습니다.` });
     }
-    const otherPeriod = otherPeriodBefore(articleText.slice(sentence.start, number.index), ownDates);
+    const otherPeriod = pick.rowSource === "period" ? null : otherPeriodBefore(articleText.slice(sentence.start, number.index), ownDates);
     if (otherPeriod) {
       return push({ comparisonReason: "other_period", detail: `숫자 앞에 이번 조사와 다른 시점('${otherPeriod}')이 적혀 있어 그때의 결과로 보입니다. 이번 결과표 칸(${cellLabel(pick.table, cell)} ${cell.raw})과 비교하지 않았습니다. 직접 확인하세요.` });
     }
@@ -1530,7 +1554,10 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const coincidenceOnly = !confident && !withinPdfRounding && !guarded && !pick.partyless && !otherPoll && !duplicateRow && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle
       && (pick.rowSource === "explicit" || pick.rowSource === "inherited"
         || (pick.rowSource === "default" && !SUBGROUP_CUE.test(withoutLabels(sentenceText, [cell.column, cell.column_label]))));
-    if (coincidenceOnly) confirmLater.push({ at: results.length, index: number.index, sentence: sentenceIndex, paragraph: sentence.paragraph, cell, mismatch });
+    // 단, 소수점까지 같은 값이 같은 열의 다른 줄에 있으면 우연이 아니라 다른 집단의 값일 가능성이 크다(2026-12-02 시민일보 제목
+    // "심판론 56.4% vs 지원론 16.5%"의 16.5는 무당층 줄 값). 이때는 이웃 수치로 빨강을 확정하지 않는다.
+    const decimalElsewhere = (decimals ?? 0) >= 1 && sameColumnElsewhere.length > 0;
+    if (coincidenceOnly && !decimalElsewhere) confirmLater.push({ at: results.length, index: number.index, sentence: sentenceIndex, paragraph: sentence.paragraph, cell, mismatch });
     const why = reasonTable && !aiPage ? "평가 이유 목록은 긍정·부정 두 목록에 같은 항목이 있어 어느 목록의 수치인지 확실하지 않아 오류로 단정하지 않았습니다."
       : pick.partyless ? "무당층은 결과표에 따라 '없음'만이거나 '없음'과 '모름'을 합친 값이라, 값이 같은 칸이 없으면 오류로 단정하지 않습니다."
       : viaMeaning ? `기사의 '${pick.saidAs}' 표현을 같은 뜻의 칸으로 보고 비교했지만 값이 정확히 같지 않아 판단하지 않았습니다.`
@@ -1668,6 +1695,63 @@ function registeredDates(pdfs) {
     region = text.slice(from, to > at ? to : at + 120);
   }
   return datesFrom(region);
+}
+
+// ---------------------------------------------------------------- 월별 추이 줄(2026-12-02 리서치뷰 17388)
+// 결과표 줄 이름 "2026년 10월(11/07~08)": 이름의 달(10월)과 실제 조사 날짜(11월 7~8일)가 다를 수 있다.
+const PERIOD_ROW = /^(20\d{2})\s*년\s*(\d{1,2})\s*월(?:\s*\(\s*(\d{1,2})\s*\/\s*(\d{1,2})(?:\s*[~～∼〜\-–]\s*(?:(\d{1,2})\s*\/\s*)?(\d{1,2}))?\s*\))?/;
+export function periodOfRow(label) {
+  const m = String(label || "").match(PERIOD_ROW);
+  if (!m) return null;
+  const labelMonth = Number(m[2]), month = m[3] ? Number(m[3]) : labelMonth;
+  const first = m[4] ? Number(m[4]) : null;
+  return { year: Number(m[1]), labelMonth, month, lastMonth: m[5] ? Number(m[5]) : month, first, last: m[6] ? Number(m[6]) : first };
+}
+const rowDays = row => row.first === null ? null : row.lastMonth === row.month ? [row.first, row.last] : [row.first, 31];
+function isCurrentPeriod(row, own) {
+  if (!row) return false;
+  return own.dates.some(d => d.month && (!d.year || d.year === row.year) && (row.first === null
+    ? d.month === row.labelMonth
+    : (d.month === row.month && d.day >= rowDays(row)[0] && d.day <= rowDays(row)[1]) || (row.lastMonth !== row.month && d.month === row.lastMonth && d.day <= row.last)));
+}
+const PART_DAYS = { 초: [1, 10], 초순: [1, 10], 중: [11, 20], 중순: [11, 20], 말: [21, 31], 하순: [21, 31] };
+// 숫자 바로 앞(사이에 숫자·마침표 없이 8글자 이내)의 시점. "대비·보다"가 끼면 지난 시점과 비교한 이번 값이라 시점으로 보지 않는다.
+const MONTH_NEAR = /(?:(20\d{2})\s*년\s*|(올해|지난해|작년)\s*)?(?:지난\s*)?(\d{1,2})\s*월\s*(초순|중순|하순|초|중|말)?([^.%\d]{0,8})$/;
+const RELATIVE_NEAR = /(지난\s*달|전월|전달|직전\s*조사|지난\s*조사|직전)\s*(초순|중순|하순|초|중|말)?([^.%\d]{0,8})$/;
+const NOT_PERIOD_GAP = /대비|보다|비해|비교|이후|부터/;
+export function articlePeriod(before, own) {
+  const ownMonth = own?.dates?.find(d => d.month);
+  if (!ownMonth) return null;
+  const relative = before.match(RELATIVE_NEAR);
+  if (relative && !NOT_PERIOD_GAP.test(relative[3])) return { current: false, relative: "previous", part: relative[2] || null, label: `${relative[1]}${relative[2] ? ` ${relative[2]}` : ""}` };
+  const m = before.match(MONTH_NEAR);
+  if (!m || NOT_PERIOD_GAP.test(m[5])) return null;
+  const month = Number(m[3]);
+  if (month < 1 || month > 12) return null;
+  const year = m[1] ? Number(m[1]) : m[2] === "올해" ? ownMonth.year : m[2] ? ownMonth.year && ownMonth.year - 1 : null;
+  const part = m[4] || null;
+  const [from, to] = part ? PART_DAYS[part] : [1, 31];
+  const current = own.dates.some(d => d.month === month && (!year || !d.year || d.year === year) && d.day >= from && d.day <= to);
+  return { current, year, month, part, label: m[0].slice(0, m[0].length - m[5].length).trim() };
+}
+// 기사 시점에 맞는 월별 줄의 행 키. 연도가 없으면 이번 조사 줄보다 앞선 줄 중 가장 최근 것. 못 정하면 null.
+export function periodRowFor(table, period, own) {
+  const rows = [];
+  for (const c of table.cells) {
+    const p = periodOfRow(c.row_label || c.row);
+    if (p && !rows.some(r => r.key === c.row)) rows.push({ key: c.row, ...p, current: isCurrentPeriod(p, own) });
+  }
+  if (!rows.length) return null;
+  const order = r => r.year * 10000 + (r.first === null ? r.labelMonth * 100 : r.month * 100 + r.first);
+  rows.sort((a, b) => order(a) - order(b));
+  const now = rows.findIndex(r => r.current);
+  const earlier = now >= 0 ? rows.slice(0, now) : rows;
+  if (period.relative) return now > 0 ? rows[now - 1].key : null;
+  const fits = r => (!period.year || r.year === period.year) && (period.part
+    ? r.first !== null && r.month === period.month && rowDays(r)[0] >= PART_DAYS[period.part][0] && rowDays(r)[0] <= PART_DAYS[period.part][1]
+    : r.labelMonth === period.month);
+  const found = earlier.filter(fits);
+  return found.length ? found.at(-1).key : null;
 }
 
 // "2024년 12월 조사에서 57%", "지난해 12월 조사에선 71%"처럼 숫자 바로 앞(같은 문장, 사이에 다른 % 수치 없음)에 이번 조사와

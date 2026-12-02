@@ -355,3 +355,34 @@ console.log("numbers tests passed");
   for (const q of ["16.5%", "59.1%"]) assert.equal(status(frameValues, frameText, q)[0], "충족·일치", `${q}: ${status(frameValues, frameText, q)[1]}`);
 }
 console.log("numbers 12-02 partyless tests passed");
+
+// 2026-12-02 담당자 의견(리서치뷰 17388): 기사가 숫자 앞에 다른 시점("2016년 10월 말(30.3%)", "9월 39.0%")을 적으면 이번 조사 값과
+// 비교해 빨강을 내면 안 된다. 결과표에 'YYYY년 M월(m/d~d)' 월별 줄이 있으면 그 줄과 대조해 같을 때만 초록이고, 이번 조사 줄은 전체 줄로 쓴다.
+{
+  const reg = { pages: [{ number: 1, method: "text", words: [], text: "조사기관명 (주)리서치뷰 조사지역 전국 조사일시 2026-11-28 11 시 00 분 ~ 21 시 00 분 2026-11-30 11 시 00 분 ~ 21 시 00 분 조사일수 3일" }] };
+  const title = "이재명 대통령 직무평가";
+  const rows = [["2025년 8월(8/29~31)", 53.1, 43.9], ["2026년 8월(8/29~31)", 36.2, 61.1], ["2026년 9월(9/28~30)", 37.6, 60.3],
+    ["2026년 10월(11/07~08)", 34.7, 62.8], ["2026년 11월(11/28~30)", 34.0, 63.2], ["18/20대", 20.7, 74.2]];
+  const trend = rows.flatMap(([row, a, b]) => [cell(title, row, "잘함", a, 7), cell(title, row, "잘못함", b, 7)]);
+  const party = [["더불어민주당", 30.6], ["국민의힘", 34.9]].map(([c, v]) => cell("정당지지도", "전 체", c, v, 8));
+  const judge = (text, quote, values = trend) => {
+    const f = compareNumbers(text, { registration: reg, statistics: { table_values: values } }).find(x => x.article?.quote === quote);
+    return { status: f.status, row: f.pdf?.row, detail: f.detail };
+  };
+  const green = (text, quote, row, values) => { const r = judge(text, quote, values); assert.equal(r.status, "충족·일치", `${quote}: ${r.detail}`); if (row) assert.equal(r.row, row, `${quote}: ${r.detail}`); };
+  const notRed = (text, quote, values) => { const r = judge(text, quote, values); assert.notEqual(r.status, "수치 불일치", `${quote}: ${r.detail}`); assert.notEqual(r.status, "충족·일치", `${quote}: ${r.detail}`); };
+  green("대통령 직무 긍정평가는 8월 36.2%로 주저앉았다.", "36.2%", "2026년 8월(8/29~31)");
+  green("대통령 직무 긍정평가는 지난해 8월 53.1%였다.", "53.1%", "2025년 8월(8/29~31)");
+  notRed("대통령 직무 긍정평가는 8월 50.0%로 주저앉았다.", "50.0%");
+  green("대통령 직무 긍정평가는 이번 조사에서 34.0%였다.", "34.0%");
+  green("대통령 직무 긍정평가는 지난달 초 34.7%를 거쳐 이번에 34.0%까지 내려왔다.", "34.7%", "2026년 10월(11/07~08)");
+  green("대통령 직무 긍정평가는 11월 초 34.7%, 11월 말 34.0%였다.", "34.7%", "2026년 10월(11/07~08)");
+  green("대통령 직무 긍정평가는 11월 초 34.7%, 11월 말 34.0%였다.", "34.0%");
+  notRed("대통령 직무 긍정평가는 2016년 10월 말(30.3%) 이후 가장 낮다.", "30.3%");
+  const both = [...trend, ...party];
+  notRed("국민의힘 지지율은 9월 39.0%, 11월 초 36.9%, 11월 말 34.9%로 낮아졌다.", "39.0%", both);
+  notRed("국민의힘 지지율은 9월 39.0%, 11월 초 36.9%, 11월 말 34.9%로 낮아졌다.", "36.9%", both);
+  green("국민의힘 지지율은 9월 39.0%, 11월 초 36.9%, 11월 말 34.9%로 낮아졌다.", "34.9%", null, both);
+  notRed("민주당 지지율은 2016년 10월 말(30.3%) 이후 10년 만의 최저다.", "30.3%", both);
+}
+console.log("numbers 12-02 period tests passed");
