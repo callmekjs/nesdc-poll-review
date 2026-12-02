@@ -72,3 +72,29 @@ if (DONE >= 8) {
   assert.deepEqual(titleOf(12), ["절대 찍고 싶지 않은 정당"]);
   console.log("feedback_1202 리서치뷰 표 제목 통과");
 }
+
+// D1(2026-12-02 담당자 결정 "새 색부터"): 지난 시점·다른 조사 숫자는 'PDF에 없는 정보'로 따로 표시한다(outsidePdf).
+// 판정(status)은 그대로 두어 정확도 계산·담당자 수정은 바뀌지 않는다. 초록·빨강에는 절대 붙지 않는다.
+{
+  const findingAt = (file, near, quote) => {
+    const { text, findings } = review(file);
+    const start = text.indexOf(quote, text.indexOf(near));
+    return findings.find(f => f.id.startsWith("number-") && f.article?.start === start);
+  };
+  for (const file of ["17388_c29013eb", "17388_eb1df2c1", "17388_68327c1c"]) {
+    const f = findingAt(file, "10월 말(30.3%)", "30.3%");
+    assert.equal(f?.outsidePdf, true, `${file} 30.3%: ${f?.status} ${f?.detail}`);
+  }
+  // 시점 단서가 있어도 이번 결과표에 같은 칸이 있는 숫자는 PDF에 있는 정보다.
+  const honam = findingAt("17388_c29013eb", "호남은 긍정", "42.4%");
+  assert.ok(honam && !honam.outsidePdf, `42.4%: ${honam?.detail}`);
+  let tagged = 0;
+  for (const { findings } of reviews.values()) for (const f of findings) {
+    if (!f.outsidePdf) continue;
+    tagged++;
+    assert.ok(f.status !== GREEN && !RED.has(f.status), `${f.id} ${f.status}에 outsidePdf`);
+    assert.ok(f.comparisonReason === "other_survey" || f.changeKind === "prior", `${f.id} ${f.comparisonReason}/${f.changeKind}`);
+  }
+  assert.ok(tagged > 0);
+  console.log(`feedback_1202 PDF에 없는 정보 표시 통과 (${tagged}개)`);
+}

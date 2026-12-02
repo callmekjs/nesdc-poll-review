@@ -1666,7 +1666,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
   // 여러 조사를 함께 다룬 기사: 이번 조사 문장(own)이 아닌 곳의 수치는 빨간색으로 단정하지 않고,
   // 다른 조사 문장(other)의 우연한 일치도 초록으로 두지 않는다(lib/pollscope.mjs).
   const scope = pollScope(articleText, sentences, ownPollNames(pdfs));
-  const finish = list => statistics ? list : list.map(withoutStatistics);
+  const finish = list => (statistics ? list : list.map(withoutStatistics)).map(markOutsidePdf);
   // 한 기사에 조사가 여럿이면 이번 조사 구간의 숫자만 판정한다(lib/surveys.mjs).
   const surveyed = surveys?.active ? results.map(f => inSurvey(f, surveys)) : results;
   if (!scope.multi) return finish(surveyed);
@@ -1681,6 +1681,15 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     }
     return { ...f, scope: where };
   }));
+}
+
+// D1(2026-12-02 담당자 결정): 지난 시점의 값이나 다른 조사의 수치는 이번 PDF에 원래 없는 정보다.
+// 화면에서 회색(직접 확인)과 다른 색으로 보이도록 표시만 붙인다. 판정(status)은 바꾸지 않고, 초록·빨강에는 붙이지 않는다.
+function markOutsidePdf(finding) {
+  if (finding.status === "충족·일치" || finding.status === "수치 불일치" || finding.status === "내용 불일치") return finding;
+  // 다른 시점 단서가 있어도 이번 결과표에 칸이 있는 숫자(17388 '지난 10월 조사에서 … 호남은 긍정 42.4%' = 이번 7쪽 값)는 표시하지 않는다.
+  const outside = finding.comparisonReason === "other_survey" || finding.changeKind === "prior";
+  return outside ? { ...finding, outsidePdf: true } : finding;
 }
 
 // 다른 조사 구간의 숫자는 판정하지 않고, 어느 조사인지 불분명한 숫자는 초록·빨강으로 단정하지 않는다.
