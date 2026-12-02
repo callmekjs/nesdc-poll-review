@@ -31,7 +31,7 @@ const reviews = new Map();
 function review(file) {
   if (!reviews.has(file)) {
     const reg = file.split("_")[0];
-    const text = readFileSync(join(FIX, `${file}.txt`), "utf8");
+    const text = readFileSync(join(FIX, `${file}.txt`), "utf8").split("\r\n").join("\n");
     const siblings = (expected.siblings[file] || []).map(other => surveyProfile({ registration: registration(other) }));
     reviews.set(file, { text, findings: reviewSources({ article: { text }, pdfs: pdfsOf(reg), kind: "citation", siblings }) });
   }

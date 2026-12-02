@@ -9,3 +9,4 @@ examples/*.findings.json
 examples/*.findings.csv
 .env
 feedback-inbox/
+tmp/
