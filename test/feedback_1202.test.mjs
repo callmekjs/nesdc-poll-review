@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { reviewSources } from "../webservice/lib/review.mjs";
 import { surveyProfile } from "../webservice/lib/surveys.mjs";
 
-const DONE = 3;
+const DONE = 4;
 const FIX = join(import.meta.dirname, "fixtures", "feedback-1202");
 const expected = JSON.parse(readFileSync(join(FIX, "expected.json"), "utf8"));
 const pdfPath = reg => reg === "17380" ? join(import.meta.dirname, "fixtures", "17380", "17380_3.pdf") : join(FIX, `${reg}_3.pdf`);

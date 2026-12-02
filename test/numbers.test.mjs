@@ -386,3 +386,23 @@ console.log("numbers 12-02 partyless tests passed");
   notRed("민주당 지지율은 2016년 10월 말(30.3%) 이후 10년 만의 최저다.", "30.3%", both);
 }
 console.log("numbers 12-02 period tests passed");
+
+// 2026-12-02 담당자 의견(리서치뷰 17388, 17386): "민주당·조국혁신당·진보당의 지지율 합계는 41.1%"(30.6+9.0+1.5),
+// "'적합한 후보가 없다'와 '잘 모르겠다'를 합친 응답은 12.0%"(8.7+3.3)는 칸 여러 개의 합이다. 더해서 같으면 초록, 다르면 회색(빨강 금지).
+{
+  const party = [["더불어민주당", 30.6], ["국민의힘", 34.9], ["조국혁신당", 9.0], ["진보당", 1.5]].map(([c, v]) => cell("정당지지도", "전 체", c, v, 8));
+  const candidates = [["오세훈", 18.2], ["적합후보없음", 8.7], ["잘모르겠음", 3.3]].map(([c, v]) => cell("차기 대선 후보 적합도", "전체", c, v, 23));
+  const values = [...party, ...candidates];
+  const judge = (text, quote) => compareNumbers(text, { statistics: { table_values: values } }).find(x => x.article?.quote === quote);
+  const sum = judge("그러나 민주당·조국혁신당·진보당의 지지율 합계는 41.1%로 2024년 4월 이후 최저였다.", "41.1%");
+  assert.equal(sum.status, "충족·일치", sum.detail);
+  assert.match(sum.detail, /30\.6\+9\.0\+1\.5/);
+  const wrong = judge("그러나 민주당·조국혁신당·진보당의 지지율 합계는 45.1%로 2024년 4월 이후 최저였다.", "45.1%");
+  assert.notEqual(wrong.status, "수치 불일치", wrong.detail);
+  const both = judge("차기 대선 후보 적합도에서 '적합한 후보가 없다'와 '잘 모르겠다'를 합친 응답은 12.0%였다.", "12.0%");
+  assert.equal(both.status, "충족·일치", both.detail);
+  // 합계 낱말이 있어도 칸 하나와 같으면 그대로 초록(기존 판정 유지).
+  const single = judge("국민의힘 지지율은 34.9%로 양당 지지율을 합친 것보다 낮았다.", "34.9%");
+  assert.equal(single.status, "충족·일치", single.detail);
+}
+console.log("numbers 12-02 sum tests passed");

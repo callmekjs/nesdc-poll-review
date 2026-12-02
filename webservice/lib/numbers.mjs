@@ -1014,8 +1014,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const anchor = { start: number.index, end: number.index + number.raw.length, quote: number.raw };
     const base = { id: `number-${i}`, item: "기사 수치", article: anchor, pdf: null, status: "추가 확인 필요",
       detail: "대응하는 결과통계표 칸을 확정하지 못했습니다. 직접 대조하세요." };
+    let sumCue = false, sumGreen = null; // "합계는 41.1%"처럼 칸 여러 개를 더한 숫자: 빨강 금지(아래 4-합계)
     const push = finding => {
-      const result = { ...base, ...finding };
+      let result = { ...base, ...finding };
+      if (sumGreen && result.status !== "충족·일치" && result.status !== NOT_COMPARABLE && result.scope !== "other") result = { ...base, ...sumGreen };
+      if (sumCue && result.status === "수치 불일치") Object.assign(result, { status: "추가 확인 필요", comparisonReason: "sum_unverified",
+        detail: `${result.detail} 기사에서 여러 응답을 더한 값('합계·합친')으로 적어 칸 하나와 비교할 수 없어 오류로 단정하지 않았습니다.` });
       if (result.status === "추가 확인 필요") result.comparisonReason ??= "unresolved_cell";
       results.push(result);
     };
@@ -1170,6 +1174,21 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // 숫자 바로 앞의 시점("8월 36.2%", "2016년 10월 말(30.3%)", "지난달 초 34.7%"). 이번 조사와 다르면 그 시점의 월별 줄과만 비교한다.
     const period = number.unit === "%" ? articlePeriod(articleText.slice(sentence.start, number.index), ownDates) : null;
     const pastPeriod = period && !period.current ? period : null;
+    // 4-합계(2026-12-02 리서치뷰 17388 "민주당·조국혁신당·진보당의 지지율 합계는 41.1%", 꽃 17386 "'적합한 후보가 없다'와 '잘 모르겠다'를 합친 응답은 12.0%").
+    // 숫자 앞 같은 문장에 합계 낱말이 있으면, 문장에 이름이 나온 전체 줄 칸 2~5개를 더해 정확히 같을 때만 초록. 아니면 빨강 금지.
+    const sumBefore = number.unit === "%" ? articleText.slice(Math.max(sentence.start, number.index - 40), number.index) : "";
+    if (SUM_CUE.test(sumBefore) && !pastPeriod) {
+      sumCue = true;
+      const found = sumOfMentioned(tables, articleText.slice(sentence.start, number.index), number.value, decimals);
+      // 칸 하나와 정확히 같으면 그 판정이 먼저다(예: 표에 '낮다(계)' 칸이 따로 있음). 아니면 이 합계 판정으로 바꾼다(push 참고).
+      if (found) {
+        const first = found.cells[0], raw = found.cells.map(c => c.raw.replace(/%$/, "")).join("+");
+        sumGreen = { status: "충족·일치", expected: raw, difference: 0, comparisonReason: "sum",
+          pdf: { role: "statistics", page: first.page, rect: first.rect, quote: raw, method: "text", table: found.table.title,
+            row: first.row_label || first.row, column: found.cells.map(c => c.column_label || c.column).join("+") },
+          detail: `기사 ${number.raw} ↔ 통계표 ${raw} = ${found.sum.toFixed(decimals ?? 1)} (${found.table.title || "표"} / ${first.row_label || first.row}, ${first.page}쪽) — 일치. 기사가 여러 응답을 더한 값으로 적어 문장에 나온 칸들을 더해 비교했습니다.` };
+      }
+    }
     for (const table of tables) {
       if (table.monthly && !monthlySentence) continue;
       if (/이유/.test(table.title || "") && !reasonSentence) continue;
@@ -1557,7 +1576,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // 단, 소수점까지 같은 값이 같은 열의 다른 줄에 있으면 우연이 아니라 다른 집단의 값일 가능성이 크다(2026-12-02 시민일보 제목
     // "심판론 56.4% vs 지원론 16.5%"의 16.5는 무당층 줄 값). 이때는 이웃 수치로 빨강을 확정하지 않는다.
     const decimalElsewhere = (decimals ?? 0) >= 1 && sameColumnElsewhere.length > 0;
-    if (coincidenceOnly && !decimalElsewhere) confirmLater.push({ at: results.length, index: number.index, sentence: sentenceIndex, paragraph: sentence.paragraph, cell, mismatch });
+    if (coincidenceOnly && !decimalElsewhere && !sumCue) confirmLater.push({ at: results.length, index: number.index, sentence: sentenceIndex, paragraph: sentence.paragraph, cell, mismatch });
     const why = reasonTable && !aiPage ? "평가 이유 목록은 긍정·부정 두 목록에 같은 항목이 있어 어느 목록의 수치인지 확실하지 않아 오류로 단정하지 않았습니다."
       : pick.partyless ? "무당층은 결과표에 따라 '없음'만이거나 '없음'과 '모름'을 합친 값이라, 값이 같은 칸이 없으면 오류로 단정하지 않습니다."
       : viaMeaning ? `기사의 '${pick.saidAs}' 표현을 같은 뜻의 칸으로 보고 비교했지만 값이 정확히 같지 않아 판단하지 않았습니다.`
@@ -1695,6 +1714,39 @@ function registeredDates(pdfs) {
     region = text.slice(from, to > at ? to : at + 120);
   }
   return datesFrom(region);
+}
+
+// ---------------------------------------------------------------- 합계 숫자(2026-12-02)
+const SUM_CUE = /합계|합친|합하면|합한|합산|더하면|더한/;
+// 칸 이름이 문장에 나왔는지: 이름 형태(columnForms)가 그대로 있거나, 끝의 '음·함'을 뗀 이름 글자가 순서대로 다 있으면("적합후보없" ⊂ "적합한후보가없다").
+function mentionedIn(compactText, label) {
+  const name = String(label || "").replace(/[\s★()]/g, "");
+  if (name.length < 2) return false;
+  if (columnForms(name).some(form => form.length >= 2 && compactText.includes(form))) return true;
+  const core = name.replace(/[음함]$/, "");
+  if (core.length < 3) return false;
+  let at = 0;
+  for (const ch of core) { at = compactText.indexOf(ch, at); if (at < 0) return false; at++; }
+  return true;
+}
+function sumOfMentioned(tables, before, value, decimals) {
+  const text = before.replace(/\s+/g, "");
+  const places = decimals ?? 1;
+  for (const table of tables) {
+    const seen = new Set();
+    const cells = table.cells.filter(c => TOTAL_ROW_LABELS.includes(c.row) && c.unit === "%" && !c.partylessSum
+      && !seen.has(c.column) && seen.add(c.column) && mentionedIn(text, c.column_label || c.column));
+    if (cells.length < 2 || cells.length > 8) continue;
+    // 문장에 나온 칸들 중 2~5개 묶음(나온 순서 유지)의 합이 기사 값과 표시 자리까지 같을 것.
+    const n = cells.length;
+    for (let mask = 1; mask < (1 << n); mask++) {
+      const pick = cells.filter((_, i) => mask & (1 << i));
+      if (pick.length < 2 || pick.length > 5) continue;
+      const sum = pick.reduce((a, c) => a + c.value, 0);
+      if (Number(sum.toFixed(places)) === Number(value.toFixed(places))) return { table, cells: pick, sum };
+    }
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------- 월별 추이 줄(2026-12-02 리서치뷰 17388)
