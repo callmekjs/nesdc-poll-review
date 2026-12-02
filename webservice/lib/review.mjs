@@ -279,6 +279,17 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
         || findPdfQuote(pdfs, field.question.question, "questionnaire");
       if (!fieldPdf && field.pdfQuote) fieldPdf = findPdfQuote(pdfs, field.pdfQuote, "registration") || findPdfField(pdfs, item.id);
     }
+    // ⑤ "자세한 내용은 중앙선거여론조사심의위원회 홈페이지를 참조"(2026-12-02 담당자 의견): 기관 이름 바로 뒤(20자 안)에
+    // '홈페이지'가 있으면 안내가 기재된 것이다. 이름만 있으면 지금처럼 직접 확인.
+    let referenceDetail = null, referenceAnchor = null;
+    if (item.id === "nesdc_reference" && status === "추가 확인 필요") {
+      const home = /중앙\s*선거\s*여론\s*조사\s*심의\s*위원회[^.\n]{0,20}?홈\s*페이지/.exec(view);
+      if (home) {
+        status = "충족·일치";
+        referenceDetail = `기사에 '${home[0].replace(/\s+/g, " ")}' 안내가 있습니다.`;
+        referenceAnchor = articleAnchor(view, home[0]);
+      }
+    }
     const dateDetail = dateCheck ? (dateCheck.ok ? `기사 조사일(${dateCheck.articleLabel})이 등록현황 조사일시(${dateCheck.registeredLabel})와 같습니다.`
       : `기사 조사일(${dateCheck.articleLabel})이 등록현황 조사일시(${dateCheck.registeredLabel})와 다릅니다(다른 부분: ${dateCheck.reasons.join("·")}).`) : null;
     if (status !== "비해당" && !pdfs.registration?.pages?.some(page => page.method === "text")) status = "추출 실패";
@@ -309,7 +320,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
       status = "추가 확인 필요";
       scopeNote = ` — 여러 조사(${scope.others.slice(0, 4).join("·")} 등)를 함께 다룬 기사이고 이번 조사 문장인지 분명하지 않아 단정하지 않습니다.`;
     }
-    let detail = surveyDetail ?? field?.detail ?? nameDetail ?? dateDetail ?? (item.alwaysManual
+    let detail = referenceDetail ?? surveyDetail ?? field?.detail ?? nameDetail ?? dateDetail ?? (item.alwaysManual
       ? "질문 주제와 실제 질문내용을 구분해 질문지 원문과 대조하세요."
       : status === "비해당" ? itemEngine.explanation
       : articleEvidence ? "관련 표현을 찾았습니다. 기재 내용과 등록자료를 직접 확인하세요."
@@ -317,7 +328,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
     if (!nameDetail && (field ? fieldPdf?.ambiguous : pdfEvidence?.ambiguous)) detail += " (같은 문구가 이 PDF에 여러 번 나와 표시된 위치가 그 중 하나일 수 있습니다.)";
     detail += scopeNote;
     return { id: `check-${item.id}`, item: item.label, status, detail,
-      article: surveyAnchor || (field ? (field.article || (field.status ? null : articleEvidence)) : nameAnchor || articleEvidence),
+      article: referenceAnchor || surveyAnchor || (field ? (field.article || (field.status ? null : articleEvidence)) : nameAnchor || articleEvidence),
       pdf: fieldPdf || namePdf || (dateCheck && findPdfField(pdfs, "date")) || pdfEvidence };
   });
   return [...checklist, ...numbers];

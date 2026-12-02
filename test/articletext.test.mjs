@@ -72,3 +72,15 @@ if (!browser) {
     console.log("articletext tests passed");
   } finally { await browser.close(); }
 }
+
+// 2026-12-02 담당자 의견(리서치뷰 기사): "ADVERTISEMENT\n이런 광고 읽을 필요 없어". 줄 전체가 광고 표시·사진 넘김 버튼(❮ ❯)이면 지운다.
+// 문장 안의 같은 영어 낱말은 남긴다.
+{
+  const { trimArticleTail } = await import("../webservice/lib/articletext.mjs");
+  const text = "무당층은 18.3%였다.\n\n❮\n❯\n\n○ 무당층 늘었지만\n\nADVERTISEMENT\n\n무당층이 늘어난 가운데 ADVERTISEMENT 문구가 본문에 있을 수도 있다.\n\n조사는 무선 ARS 방식으로 진행됐다.";
+  const out = trimArticleTail(text).text;
+  assert.ok(!/^\s*(?:ADVERTISEMENT|❮|❯)\s*$/m.test(out), out);
+  assert.ok(out.includes("가운데 ADVERTISEMENT 문구"), out);
+  assert.ok(out.includes("무당층은 18.3%였다.") && out.includes("조사는 무선 ARS 방식으로 진행됐다."), out);
+}
+console.log("articletext 12-02 noise line tests passed");

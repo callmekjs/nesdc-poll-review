@@ -118,8 +118,14 @@ export function trimArticleHead(text, titles = []) {
   return { text: source, cutAt: null };
 }
 
+// 줄 전체가 광고 표시이거나 사진 넘김 버튼인 줄(2026-12-02 리서치뷰 기사 "ADVERTISEMENT", "❮ ❯"). 문장 속 낱말은 남긴다.
+const NOISE_LINE = /^[ \t]*(?:ADVERTISEMENT|Advertisement|advertisement|AD|광고|[❮❯‹›〈〉<>]+)[ \t]*(?:\r?\n|$)/gm;
+export function dropNoiseLines(text) {
+  return String(text ?? "").replace(NOISE_LINE, "");
+}
+
 export function trimArticleTail(text) {
-  const marked = trimMarkerTail(text);
+  const marked = trimMarkerTail(dropNoiseLines(text));
   const byline = trimAfterByline(marked.text);
   const trimmed = byline.cutAt == null ? marked : byline;
   const comments = trimComments(trimmed.text);

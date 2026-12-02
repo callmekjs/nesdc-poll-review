@@ -135,3 +135,14 @@ try {
 }
 
 console.log("webservice review tests passed");
+
+// 2026-12-02 담당자 의견: "자세한 내용은 … 중앙선거여론조사심의위원회 홈페이지에서 확인할 수 있다"가 있으면 ⑤ 안내 항목은 충족이다.
+// '선거여론조사심의위원회'만 있고 홈페이지 안내가 없으면 지금처럼 직접 확인(회색).
+{
+  const withHome = reviewSources({ article: { text: `${article.text}\n자세한 내용은 리서치뷰와 중앙선거여론조사심의위원회 홈페이지에서 확인할 수 있다.` }, pdfs, kind: "citation" });
+  const ref = withHome.find(f => f.id === "check-nesdc_reference");
+  assert.equal(ref.status, "충족·일치", ref.detail);
+  const noHome = reviewSources({ article: { text: `${article.text}\n중앙선거여론조사심의위원회에 등록된 조사다.` }, pdfs, kind: "citation" });
+  assert.notEqual(noHome.find(f => f.id === "check-nesdc_reference").status, "충족·일치");
+}
+console.log("webservice 12-02 nesdc reference tests passed");
