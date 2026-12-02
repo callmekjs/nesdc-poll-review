@@ -84,6 +84,27 @@ const COLUMN_ALIASES = {
 // '전반적으로 잘못한다'(갤럽 평가 이유 항목, 2026-11-27)의 뒷부분 '잘못한다'도 줄임말이 아니라 부정 평가 전체를 가리킨다.
 const STRENGTH_PREFIX = /^(?:매우|대체로|다소|약간|전혀|별로|조금|아주|정말|어느정도|그다지|비교적|전반적으로)/;
 
+// 무당층(2026-12-02 리서치뷰 17388·여론조사꽃 17385): 결과표에 따라 '없음'만, '없음/모름'(합친 칸), '없음'+'모름'(따로 있는 두 칸) 중
+// 어느 것일 수도 있다. 기사 값과 같은 쪽이 있으면 초록이고, 하나도 같지 않으면 회색이다(빨강 금지, partylessOptions).
+const PARTYLESS_FORMS = ["지지정당이없", "지지하는정당이없", "지지정당없", "무당층", "무당파"];
+const PARTYLESS_COMBINED = /없.*(?:모름|무응답)|(?:모름|무응답).*없/;
+const PARTYLESS_NONE = /^(?:지지(?:하는)?정당)?없(?:음|다)$/;
+const PARTYLESS_UNKNOWN = /^(?:잘)?(?:모름|모르겠(?:다|음)?)$|^무응답$/;
+function partylessOptions(rowCells) {
+  // 여론조사꽃처럼 표가 두 쪽에 이어지면 '전체' 행이 쪽마다 같은 값으로 반복된다. 같은 칸·같은 값은 하나로 본다.
+  const once = list => list.filter((c, i) => list.findIndex(o => o.column === c.column && o.value === c.value) === i);
+  const none = once(rowCells.filter(c => PARTYLESS_NONE.test(c.column)));
+  const unknown = once(rowCells.filter(c => PARTYLESS_UNKNOWN.test(c.column)));
+  const options = [...none, ...rowCells.filter(c => PARTYLESS_COMBINED.test(c.column) || /^★?무당/.test(c.column))];
+  if (none.length === 1 && unknown.length === 1 && !options.some(c => PARTYLESS_COMBINED.test(c.column))) {
+    const [a, b] = [none[0], unknown[0]];
+    const places = Math.max(...[a.raw, b.raw].map(r => (String(r).replace(/%$/, "").split(".")[1] || "").length));
+    options.push({ ...a, value: Number((a.value + b.value).toFixed(places)), raw: `${String(a.raw).replace(/%$/, "")}+${String(b.raw).replace(/%$/, "")}`,
+      column_label: `${a.column_label || a.column}+${b.column_label || b.column}`, partylessSum: true });
+  }
+  return options;
+}
+
 export function columnForms(column) {
   const base = column.replace(/\(.*?\)/g, "").replace(/[+]/g, "");
   const forms = new Set([column, base]);
@@ -109,7 +130,7 @@ export function columnForms(column) {
   const notStem = base.match(/^(.+[가-힣])아니다$/)?.[1];
   if (notStem && notStem.length >= 2) [`${notStem}이아니다`, `${notStem}가아니다`].forEach(f => forms.add(f));
   // "무당층"·"지지 정당이 없다"는 정당 지지 문항의 '없음'만 가리킨다("적합 후보 없음"에 붙이면 엉뚱한 표와 비교, 2026-11-22 17361)
-  if (/없/.test(base) && (/정당|지지/.test(base) || base === "없음")) ["지지정당이없", "지지하는정당이없", "지지정당없", "무당층"].forEach(f => forms.add(f));
+  if (/없/.test(base) && (/정당|지지/.test(base) || base === "없음" || PARTYLESS_COMBINED.test(base))) PARTYLESS_FORMS.forEach(f => forms.add(f));
   if (/평가$/.test(base) && base.length > 3) forms.add(base.replace(/평가$/, ""));
   // 결과표 "매우찬성하다" ↔ 기사 "매우 찬성한다"(2026-11-22 17361 — 표 표기 차이 때문에 '찬성한다' 합계 칸과 비교)
   if (/(?:한다|하다)$/.test(base) && base.length >= 4) { const stem = base.slice(0, -2); forms.add(stem + "한다"); forms.add(stem + "하다"); if (stem.length >= 2) forms.add(stem); }
@@ -206,7 +227,8 @@ function rowForms(label) {
 // 아닌지) 뒤따르는 글자로 확인한다. 인구학적 행(성·연령·지역·이념)은 조사만 붙으면 되고,
 // 그 외 행(지지 후보·국정평가 응답 등)은 "지지층/응답자" 같은 표현이 있어야 인정한다.
 // 숫자가 바로 오는 경우("조국혁신당은 남성 8.4%, 여성 7.0%")도 인정한다(2026-11-21, 천지일보 3449773).
-const DEMOGRAPHIC_TAIL = /^(?:지역|권역|권|연령층|연령대|세대|층|응답자|응답층|유권자)?(?:에서는|에서도|에서의|에선|에서|서는|서도|서|선|은|는|도|의|이|가|와|과|만|\(|~|,|:|대비|['"‘’“”]|\d)/;
+// "무당층 대상 조사에서는"(2026-12-02 시민일보 17388)처럼 집단 뒤에 '대상 (조사)'가 붙기도 한다.
+const DEMOGRAPHIC_TAIL = /^(?:지역|권역|권|연령층|연령대|세대|층|응답자|응답층|유권자)?(?:대상(?:조사)?)?(?:에서는|에서도|에서의|에선|에서|서는|서도|서|선|은|는|도|의|이|가|와|과|만|\(|~|,|:|대비|['"‘’“”]|\d)/;
 const OTHER_TAIL = /^(?:지지층|지지자|응답자|응답층|평가층|평가자|이라고응답한|라고응답한|응답한)/;
 const SUPPORTER_SUFFIXES = ["지지층", "지지자"];
 
@@ -243,6 +265,10 @@ function prepareTable(table) {
   for (const [form, set] of columnFormMap) {
     if (columns.includes(form)) table.columnForms.push({ form, key: form });
     else if (set.size === 1) table.columnForms.push({ form, key: [...set][0] });
+    else if (PARTYLESS_FORMS.includes(form)) {
+      const key = [...set].find(c => PARTYLESS_COMBINED.test(c)) || [...set].find(c => PARTYLESS_NONE.test(c));
+      if (key) table.columnForms.push({ form, key });
+    }
   }
   const allColumnForms = table.columnForms.map(f => f.form);
 
@@ -270,9 +296,11 @@ function prepareTable(table) {
   // "무당층"·"지지 정당이 없는" ↔ 지지정당별 '지지정당없음' 행, "부동층" ↔ 이념성향별 '모름' 행.
   // '무당층'은 정당 지지도 표에선 '없음' 열이기도 하므로 alias로 표시해 두고, 뒤에 다른 열 이름이
   // 없으면 열로 되돌린다(아래 compareNumbers).
+  // 리서치뷰 결과표의 지지정당별 묶음은 무당층을 '없음/모름' 행으로 적는다(2026-12-02 17388 11쪽). 같은 표에 정당 행이 있을 때만.
+  const partyRows = rows.some(r => /^(?:더불어민주당|국민의힘)$/.test(r)) && !rows.some(r => /지지정당없|무당/.test(squeeze(rawLabels.get(r))));
   rows.forEach(row => {
     const label = squeeze(rawLabels.get(row));
-    if (/지지정당없|무당/.test(label)) ["무당층", "무당파", "지지정당이없는", "지지하는정당이없는", "지지정당이없다는", "지지정당이없다고", "지지정당없는"].forEach(f => add(f, row, "alias"));
+    if (/지지정당없|무당/.test(label) || (partyRows && /^(?:없음모름|모름없음)$/.test(label))) ["무당층", "무당파", "지지정당이없는", "지지하는정당이없는", "지지정당이없다는", "지지정당이없다고", "지지정당없는"].forEach(f => add(f, row, "alias"));
     if (/^지지정당(?:모름|잘모름|무응답)$/.test(row)) ["지지정당을모른다는", "지지정당을모르는", "지지정당을잘모른다는"].forEach(f => add(f, row, "alias"));
     if (/^이념성향(?:모름|잘모름|무응답)$/.test(row)) {
       ["부동층", "이념성향모름", "성향모름"].forEach(f => add(f, row, "alias"));
@@ -1203,6 +1231,11 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         const led = p => rows.some(r => r.end <= p && p - r.end <= 2);
         if (later && !laterOwnsNext && between.length && between.every(led)) { column = later; columnVia = "list"; }
       }
+      // "진보당은 0.8%, 무당층은 4.3%"처럼 앞 숫자들이 정당(열) 이름을 달고 나열되다가 별칭(무당층)이 숫자 바로 앞에 오면,
+      // 그 별칭은 '진보당 열의 무당층 행'이 아니라 무당층 열이다(2026-12-02 여론조사꽃 17385).
+      if (column && columnVia === "list" && row?.type === "alias" && nPos - row.end <= 4 && !numberPositions.some(p => p >= row.end && p < nPos)
+        && table.columnForms.some(f => f.form === row.form)
+        && numberPositions.filter(p => p >= column.end && p < row.start).every(p => columns.some(c => c.end <= p && p - c.end <= 3))) column = null;
       // "무당층은 8.0%"처럼 별칭 행 뒤에 다른 열 이름이 없으면 그 표현은 열('없음')이다.
       if (!column && row?.type === "alias" && nPos - row.end <= 40 && !numberPositions.some(p => p >= row.end && p < nPos)) {
         const asColumn = table.columnForms.find(f => f.form === row.form);
@@ -1294,7 +1327,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
           const prev = sentences[sentenceIndex - back];
           if (!prev || prev.paragraph !== sentence.paragraph) break;
           const pStart = toCompact(map, prev.start), pEnd = toCompact(map, prev.end);
-          const inherited = rows.filter(r => r.start >= pStart && r.end <= pEnd).at(-1);
+          // "무당층 18.3%"처럼 숫자가 바로 붙은 별칭은 그 숫자의 응답(열)이었으므로 다음 문장이 집단(행)으로 이어받지 않는다(2026-12-02).
+          const inherited = rows.filter(r => r.start >= pStart && r.end <= pEnd && !(r.type === "alias" && /^\D{0,2}\d/.test(compact.slice(r.end, r.end + 3)))).at(-1);
           if (inherited) { rowKey = inherited.key; rowSource = back === 1 ? "inherited" : "far"; break; }
         }
       }
@@ -1318,6 +1352,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         const plain = cells.filter(c => /^지지정당없/.test(c.column) && (rowKey ? c.row === rowKey : TOTAL_ROW_LABELS.includes(c.row)));
         if (plain.some(c => Math.abs(c.value - number.value) <= tol) && !matched.some(c => Math.abs(c.value - number.value) <= tol)) matched = plain;
       }
+      // 결과표에 '무당층'이라는 칸이 따로 있으면(갤럽) 그 칸이 정의이므로 보통 규칙대로 비교한다(17369 실제 오류 26%↔28%).
+      const partyless = !tie && PARTYLESS_FORMS.includes(column?.form) && !/무당/.test(column.key);
+      if (partyless) {
+        const hit = partylessOptions(cells.filter(c => rowKey ? c.row === rowKey : TOTAL_ROW_LABELS.includes(c.row))).find(c => matches(c.value));
+        if (hit) matched = [hit];
+      }
       if (!hereLoose && !tie && !ordered && !response && otherLoose.length && !matched.some(c => Math.abs(c.value - number.value) <= tol)) {
         for (const r of [...otherLoose].reverse()) {
           const alt = cells.filter(c => c.column === column.key && c.row === r.key);
@@ -1337,7 +1377,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       const groupBefore = doubtGroup && (groupKind(doubtGroup.key) !== "other"
         || cells.some(c => c.row === doubtGroup.key && regionForms(c.row_label || c.row))) ? doubtGroup : null;
       candidates.push({
-        table, rowSource, crossLabel, tie, columnVia, saidAs: column?.form, rowKey, groupBefore, cells: matched, values: new Set(matched.map(c => c.value)),
+        table, rowSource, crossLabel, tie, columnVia, partyless, saidAs: column?.form, rowKey, groupBefore, cells: matched, values: new Set(matched.map(c => c.value)),
         columnGap: column ? (column.start >= nPos ? column.start - nEnd : nPos - column.end) : 99,
         unsureFallback: Boolean(column?.fallback), titledNear: titles.some(t => t >= nearStart && t < nPos),
         inSentence: titles.some(t => t >= sStart && t < sEnd), lastBefore: Math.max(-1, ...titles.filter(t => t < nPos)),
@@ -1431,7 +1471,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       return push({ pdf, expected: cell.raw, difference: diff, comparisonReason: "cell_connection_uncertain",
         detail: `${head}. 숫자 바로 앞에 '${label}' 집단이 있는데 그 집단의 칸 값과 달라, 전체 행과 비교한 결과로는 판단하지 않았습니다. 직접 대조하세요.` });
     }
-    if ((viaMeaning || guarded ? diff < 1e-9 : matches(cell.value)) && aiTableSure) {
+    if ((viaMeaning || guarded || pick.partyless ? diff < 1e-9 : matches(cell.value)) && aiTableSure) {
       if (!pick.tie && surveyScope === "own") resolved.push({ index: number.index, end: anchor.end, sentence: sentenceIndex, paragraph: sentence.paragraph, cell, exact: diff < 1e-9 });
       const meaningNote = viaMeaning ? ` 기사의 '${pick.saidAs}' 표현을 같은 뜻의 '${cell.column_label || cell.column}' 칸으로 보았습니다.` : "";
       return push({ pdf, status: "충족·일치", expected: cell.raw, difference: diff, detail: `${head} — 일치.${meaningNote}${rowNote}` });
@@ -1473,7 +1513,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       const named = new Set([...m.rows, ...m.looseRows, ...m.columns].filter(x => x.start >= sStart && x.end <= sEnd).map(x => x.key));
       return named.size && t.cells.some(c => c.unit === number.unit && matches(c.value) && (named.has(c.row) || named.has(c.column)));
     })());
-    const confident = !guarded && !otherPoll && !duplicateRow && !sameTableElsewhere.length && !altTable && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle && !crossTable && (pick.rowSource === "explicit"
+    const confident = !guarded && !pick.partyless && !otherPoll && !duplicateRow && !sameTableElsewhere.length && !altTable && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle && !crossTable && (pick.rowSource === "explicit"
       || (pick.rowSource === "default" && !SUBGROUP_CUE.test(sentenceText) && !sameColumnElsewhere.length)
       || (pick.rowSource === "inherited" && !sameColumnElsewhere.length));
     // PDF가 기사보다 덜 자세히 적혀 있으면(기사 41.5% ↔ PDF 42%) PDF 반올림 안의 차이는 단정하지 않는다.
@@ -1487,11 +1527,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // 갤럽처럼 정수로 적힌 표는 기사 값(26%)이 다른 줄·다른 표에도 우연히 있는 일이 흔하다. 그 '우연한 같은 값'만이
     // 의심 이유이고, 같은 문장이나 바로 앞 문장의 다른 수치가 같은 표·같은 행 칸과 정확히 일치했다면(진보당 1%)
     // 표와 행이 확인된 것으로 보고 빨강으로 한다. 다른 조사 인용·다른 응답 이름·다른 문항 제목 같은 의심은 그대로 회색.
-    const coincidenceOnly = !confident && !withinPdfRounding && !guarded && !otherPoll && !duplicateRow && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle
+    const coincidenceOnly = !confident && !withinPdfRounding && !guarded && !pick.partyless && !otherPoll && !duplicateRow && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle
       && (pick.rowSource === "explicit" || pick.rowSource === "inherited"
         || (pick.rowSource === "default" && !SUBGROUP_CUE.test(withoutLabels(sentenceText, [cell.column, cell.column_label]))));
     if (coincidenceOnly) confirmLater.push({ at: results.length, index: number.index, sentence: sentenceIndex, paragraph: sentence.paragraph, cell, mismatch });
     const why = reasonTable && !aiPage ? "평가 이유 목록은 긍정·부정 두 목록에 같은 항목이 있어 어느 목록의 수치인지 확실하지 않아 오류로 단정하지 않았습니다."
+      : pick.partyless ? "무당층은 결과표에 따라 '없음'만이거나 '없음'과 '모름'을 합친 값이라, 값이 같은 칸이 없으면 오류로 단정하지 않습니다."
       : viaMeaning ? `기사의 '${pick.saidAs}' 표현을 같은 뜻의 칸으로 보고 비교했지만 값이 정확히 같지 않아 판단하지 않았습니다.`
       : confident && withinPdfRounding ? `PDF 값(${cell.raw})이 기사보다 덜 자세히 적혀 있어 반올림 차이일 수 있습니다.`
       : altTable ? `다른 표(${altTable.table.title})의 같은 이름 칸 값과 같아, 표를 잘못 골랐을 수 있습니다.`

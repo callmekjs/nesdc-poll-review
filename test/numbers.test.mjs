@@ -325,3 +325,33 @@ console.log("numbers tests passed");
     assert.notEqual(f.status, "수치 불일치", `${value}: ${f.detail}`);
   }
 }
+
+// 2026-12-02 담당자 의견(리서치뷰 17388·여론조사꽃 17385): 무당층은 결과표에 따라 '없음'·'없음/모름'(합친 칸)·'없음+모름'(따로 있는 두 칸의 합)
+// 어느 쪽일 수도 있다. 값이 같은 쪽이 있으면 초록, 없으면 회색이다(빨강 금지). 지지정당별 '없음/모름' 행도 무당층이다.
+{
+  const status = (values, text, quote) => {
+    const f = compareNumbers(text, { statistics: { table_values: values } }).find(x => x.article?.quote === quote);
+    return [f.status, f.detail];
+  };
+  const viewTitle = "정당지지도";
+  const view = [["더불어민주당", 30.6], ["국민의힘", 34.9], ["없음", 17.2], ["모름", 1.1], ["없음/모름", 18.3]].map(([c, v]) => cell(viewTitle, "전 체", c, v, 8));
+  const viewText = "정당 지지도는 민주당 30.6%, 국민의힘 34.9%, 무당층 18.3%로 나타났다.";
+  assert.equal(status(view, viewText, "18.3%")[0], "충족·일치", status(view, viewText, "18.3%")[1]);
+  assert.equal(status(view, viewText.replace("18.3%", "17.2%"), "17.2%")[0], "충족·일치");
+  assert.notEqual(status(view, viewText.replace("18.3%", "19.4%"), "19.4%")[0], "수치 불일치");
+
+  const flower = [["더불어민주당", 36.6], ["국민의힘", 41.8], ["진보당", 0.8], ["지지정당없음", 3.7], ["잘모름", 0.6]].map(([c, v]) => cell("정당지지도", "전체", c, v, 8));
+  const flowerText = "정당 지지도는 국민의힘이 41.8%, 개혁신당은 2.8%, 진보당은 0.8%, 무당층은 4.3%로 조사됐다.";
+  const [sum, sumDetail] = status(flower, flowerText, "4.3%");
+  assert.equal(sum, "충족·일치", sumDetail);
+  assert.match(sumDetail, /3\.7.*0\.6/);
+  assert.equal(status(flower, flowerText.replace("4.3%", "3.7%"), "3.7%")[0], "충족·일치");
+  assert.notEqual(status(flower, flowerText.replace("4.3%", "5.0%"), "5.0%")[0], "수치 불일치");
+
+  const frame = "2028총선 프레임 공감도";
+  const frameValues = [["2026년 11월(11/28~30)", 32.5, 56.4], ["중도", 35.2, 53.4], ["더불어민주당", 76.7, 16.6], ["국민의힘", 3.5, 90.3], ["없음/모름", 16.5, 59.1]]
+    .flatMap(([row, a, b]) => [cell(frame, row, "정부·여당 지원론", a, 11), cell(frame, row, "정부·여당 심판론", b, 11)]);
+  const frameText = "총선 프레임 공감도에서 중도층에서는 지원론 35.2%, 심판론 53.4%로 심판론이 높았다. 무당층에서도 지원론 16.5%, 심판론 59.1%로 조사됐다.";
+  for (const q of ["16.5%", "59.1%"]) assert.equal(status(frameValues, frameText, q)[0], "충족·일치", `${q}: ${status(frameValues, frameText, q)[1]}`);
+}
+console.log("numbers 12-02 partyless tests passed");
