@@ -163,3 +163,23 @@ console.log("aiconfirm tests passed");
   assert.ok(far.every(f => f.status === "충족·일치"));
 }
 console.log("aiconfirm duplicate-cell tests passed");
+
+// 2026-12-02 담당자 의견(리얼미터 17383): 제목 "국힘 42.6%"와 본문 "국민의힘이 42.6%"는 같은 칸을 정당하게 두 번 가리킨다.
+// 서로 다른 문장이고 각 숫자 바로 앞(12자 안)에 그 칸의 이름(줄임말 포함)이 있으면 겹침으로 보지 않는다.
+{
+  const tablesParty = buildAiTables({ statistics: { table_values: [cell("전체", "국민의힘", 42.6), cell("전체", "더불어민주당", 41.8), cell("전체", "조국혁신당", 42.6)] } });
+  const text = "국힘 42.6% 민주 41.8% 접전\n리얼미터 조사에서 국민의힘이 42.6%로 집계됐다.";
+  const both = [gray("number-0", "42.6%"), gray("number-1", "42.6%")];
+  both[0].article = { start: text.indexOf("42.6%"), end: text.indexOf("42.6%") + 5, quote: "42.6%" };
+  both[1].article = { start: text.lastIndexOf("42.6%"), end: text.lastIndexOf("42.6%") + 5, quote: "42.6%" };
+  applyAiCellPicks(both, [{ id: "number-0", table_id: 0, row: "전체", column: "국민의힘" }, { id: "number-1", table_id: 0, row: "전체", column: "국민의힘" }], tablesParty, text);
+  assert.ok(both.every(f => f.status === "충족·일치"), both.map(f => f.detail).join(" / "));
+  // 같은 문장 안의 같은 값(다른 이름 앞)은 그대로 회색
+  const text2 = "국민의힘 42.6%, 조국혁신당 42.6%로 같았다.";
+  const pair = [gray("number-0", "42.6%"), gray("number-1", "42.6%")];
+  pair[0].article = { start: text2.indexOf("42.6%"), end: text2.indexOf("42.6%") + 5, quote: "42.6%" };
+  pair[1].article = { start: text2.lastIndexOf("42.6%"), end: text2.lastIndexOf("42.6%") + 5, quote: "42.6%" };
+  applyAiCellPicks(pair, [{ id: "number-0", table_id: 0, row: "전체", column: "국민의힘" }, { id: "number-1", table_id: 0, row: "전체", column: "국민의힘" }], tablesParty, text2);
+  assert.ok(pair.every(f => f.status === "추가 확인 필요"), pair.map(f => f.status).join(","));
+}
+console.log("aiconfirm same-cell-twice tests passed");

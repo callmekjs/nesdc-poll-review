@@ -150,9 +150,18 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "") {
     ...findings.filter(f => f.status === "충족·일치" && f.pdf?.role === "statistics" && f.article).map(f => ({ finding: f, key: cellKey(f.pdf) })),
     ...resolved.filter(r => r.same).map(r => ({ finding: r.finding, key: cellKey(r.pdf) })),
   ];
+  // 제목 "국힘 42.6%"와 본문 "국민의힘이 42.6%"(2026-12-02 리얼미터 17383)처럼 서로 다른 문장에서 두 숫자 모두 바로 앞(12자 안)에
+  // 그 칸 이름(줄임말 포함)을 달고 있으면, 같은 칸을 정당하게 두 번 가리킨 것이다.
+  const namedBefore = (f, column) => {
+    const near = squeeze(articleText.slice(Math.max(0, f.article.start - 12), f.article.start));
+    const forms = [...columnForms(squeeze(column)), ...(SHORT_PARTY[squeeze(column)] || [])];
+    return forms.some(form => form.length >= 2 && near.includes(form));
+  };
+  const sentenceOf = f => sentences.findIndex(s => f.article.start >= s.start && f.article.start < s.end);
+  const namedTwice = (a, b, column) => Boolean(articleText) && sentenceOf(a) !== sentenceOf(b) && namedBefore(a, column) && namedBefore(b, column);
   for (const { finding, cell, pdf, where, same } of resolved) {
     const clash = same && users.some(u => u.finding !== finding && u.key === cellKey(pdf)
-      && Math.abs(u.finding.article.start - finding.article.start) <= NEARBY);
+      && Math.abs(u.finding.article.start - finding.article.start) <= NEARBY && !namedTwice(u.finding, finding, pdf.column));
     if (same && !clash) {
       Object.assign(finding, { status: "충족·일치", aiConfirmed: true, pdf, expected: cell.raw, difference: 0,
         comparisonReason: undefined, ruleDetail: finding.detail,
