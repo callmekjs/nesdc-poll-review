@@ -406,3 +406,47 @@ console.log("numbers 12-02 period tests passed");
   assert.equal(single.status, "충족·일치", single.detail);
 }
 console.log("numbers 12-02 sum tests passed");
+
+// 2026-12-02 담당자 의견(리서치뷰 17388 11쪽): 줄 이름 "18/20대"·"70대+"를 기사 "20대"·"18·20대"·"70대 이상"과 맞추고,
+// "경기·인천 역시 심판론 59.4%, 지원론 29.3%"처럼 '역시' 뒤 숫자도 같은 집단(경기/인천)으로 본다.
+{
+  const title = "총선 프레임 공감도";
+  const rows = [["전체", 56.4, 32.5], ["서울", 60.4, 32.1], ["경기/인천", 59.4, 29.3], ["18/20대", 68.2, 15.2], ["30대", 68.0, 23.2],
+    ["60대", 52.4, 34.9], ["70대+", 50.3, 36.8]];
+  const values = rows.flatMap(([row, a, b]) => [cell(title, row, "정부·여당심판론", a, 11), cell(title, row, "정부·여당지원론", b, 11)]);
+  const judge = (text, quote) => compareNumbers(text, { statistics: { table_values: values } }).find(x => x.article?.quote === quote);
+  const green = (text, quote, row) => { const f = judge(text, quote); assert.equal(f.status, "충족·일치", `${quote}: ${f.detail}`); assert.equal(f.pdf.row, row, `${quote}: ${f.detail}`); };
+  const t1 = "서울은 심판론 60.4%, 지원론 32.1%로 각각 나타났다. 또 경기·인천 역시 심판론 59.4%, 지원론 29.3%로 각각 나타났다.";
+  green(t1, "29.3%", "경기/인천");
+  const t2 = "특히 20대(지원론 15.2% vs 심판론 68.2%)는 심판론이 무려 4배 이상, 30대(지원론 23.2% vs 심판론 68.0%)는 3배 정도 앞섰다. 70대 이상(지원론 36.8% vs 심판론 50.3%)도 심판론이 높았다.";
+  green(t2, "15.2%", "18/20대");
+  green(t2, "68.2%", "18/20대");
+  green(t2, "36.8%", "70대+");
+  green(t2, "50.3%", "70대+");
+  const wrong = judge("특히 20대(지원론 19.2% vs 심판론 68.2%)는 심판론이 무려 4배 이상이었다.", "19.2%");
+  assert.notEqual(wrong.status, "충족·일치", wrong.detail);
+}
+console.log("numbers 12-02 row label tests passed");
+
+// 2026-12-02 담당자 의견(여론조사꽃 17385): "권역별 긍정·부정평가는 서울 31.6%·67.9%, 인천·경기 36.5%·62.9%"는 앞의 응답 이름 두 개와
+// 집단마다 '·'로 이은 숫자 두 개를 순서대로 짝짓는다. 값이 같을 때만 초록이고, 다르면 회색(빨강 금지).
+// 안전장치: 앞 문장 행을 이어받았는데 이 문장에 다른 지역 낱말이 있으면 빨강을 내지 않는다.
+{
+  const title = "국정운영 평가";
+  const values = [["전체", 37.4, 62.2], ["서울", 31.6, 67.9], ["인천·경기", 36.5, 62.9], ["대전·세종·충청", 42.8, 57.2]]
+    .flatMap(([row, a, b]) => [cell(title, row, "잘하고있다", a, 12), cell(title, row, "잘못하고있다", b, 12)]);
+  const judge = (text, quote) => compareNumbers(text, { statistics: { table_values: values } }).find(x => x.article?.quote === quote);
+  const text = "권역별 긍정·부정평가는 서울 31.6%·67.9%, 인천·경기 36.5%·62.9%, 대전·세종·충청 42.8%·57.2%였다.";
+  for (const [quote, row, column] of [["31.6%", "서울", "잘하고있다"], ["67.9%", "서울", "잘못하고있다"], ["62.9%", "인천·경기", "잘못하고있다"], ["42.8%", "대전·세종·충청", "잘하고있다"]]) {
+    const f = judge(text, quote);
+    assert.equal(f.status, "충족·일치", `${quote}: ${f.detail}`);
+    assert.equal(f.pdf.row, row, f.detail);
+    assert.match(f.detail, new RegExp(column));
+  }
+  const wrong = judge(text.replace("62.9%", "66.9%"), "66.9%");
+  assert.notEqual(wrong.status, "수치 불일치", wrong.detail);
+  assert.notEqual(wrong.status, "충족·일치", wrong.detail);
+  const guard = judge("서울의 부정평가는 67.9%였다. 인천쪽 부정평가는 60.9%였다.", "60.9%");
+  assert.notEqual(guard.status, "수치 불일치", guard.detail);
+}
+console.log("numbers 12-02 paired list tests passed");

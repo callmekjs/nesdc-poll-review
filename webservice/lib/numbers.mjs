@@ -201,6 +201,17 @@ function rowForms(label) {
     if (a < 20) forms.add(`${decade}대이하`);
     return { forms, demographic: true };
   }
+  // 리서치뷰 "18/20대"(만 18~29세, 2026-12-02 17388): 기사는 "20대", "18·20대", "20대 이하"로 쓴다.
+  if ((m = row.match(/^(1[89])(20)대$/))) {
+    [`${m[1]}~${m[2]}대`, "20대", "20대이하", `만${m[1]}~${m[2]}대`, `${m[1]}세~${m[2]}대`, `${m[1]}~29세`].forEach(f => forms.add(f));
+    return { forms, demographic: true };
+  }
+  // 리서치뷰 "70대+"(70세 이상)
+  if ((m = row.match(/^(\d{2})(?:세|대)\+$/))) {
+    const n = Number(m[1]);
+    [`${n}세이상`, `${n}대이상`, `${n}대`].forEach(f => forms.add(f));
+    return { forms, demographic: true };
+  }
   if ((m = row.match(/^(?:만)?(\d{2})(?:세|대)(이상|이후)$/))) {
     const n = Number(m[1]);
     [`${n}세이상`, `${n}대이상`, `${n}세이후`].forEach(f => forms.add(f));
@@ -228,7 +239,7 @@ function rowForms(label) {
 // 그 외 행(지지 후보·국정평가 응답 등)은 "지지층/응답자" 같은 표현이 있어야 인정한다.
 // 숫자가 바로 오는 경우("조국혁신당은 남성 8.4%, 여성 7.0%")도 인정한다(2026-11-21, 천지일보 3449773).
 // "무당층 대상 조사에서는"(2026-12-02 시민일보 17388)처럼 집단 뒤에 '대상 (조사)'가 붙기도 한다.
-const DEMOGRAPHIC_TAIL = /^(?:지역|권역|권|연령층|연령대|세대|층|응답자|응답층|유권자)?(?:대상(?:조사)?)?(?:에서는|에서도|에서의|에선|에서|서는|서도|서|선|은|는|도|의|이|가|와|과|만|\(|~|,|:|대비|['"‘’“”]|\d)/;
+const DEMOGRAPHIC_TAIL = /^(?:지역|권역|권|연령층|연령대|세대|층|응답자|응답층|유권자)?(?:대상(?:조사)?)?(?:에서는|에서도|에서의|에선|에서|서는|서도|서|선|은|는|도|의|이|가|와|과|만|역시|또한|\(|~|,|:|대비|['"‘’“”]|\d)/;
 const OTHER_TAIL = /^(?:지지층|지지자|응답자|응답층|평가층|평가자|이라고응답한|라고응답한|응답한)/;
 const SUPPORTER_SUFFIXES = ["지지층", "지지자"];
 
@@ -911,6 +922,30 @@ function respectiveRows(text, compact, map, sentence, numbers, tableMentions, nu
   return { row: listedRows[position], column, ambiguous: listedRows.length !== listedNumbers.length };
 }
 
+// "권역별 긍정·부정평가는 서울 31.6%·67.9%, 인천·경기 36.5%·62.9%"(2026-12-02 여론조사꽃 17385): 앞에 응답 이름 두 개를 붙여 쓰고,
+// 집단마다 숫자 두 개를 '·'(또는 '/')로 이어 쓰면 숫자 순서대로 응답 이름과 짝짓는다. 집단 이름은 숫자 바로 앞에 있어야 한다.
+function pairedColumns(text, compact, map, sentence, numbers, tableMentions, number, table) {
+  if (number.unit !== "%") return null;
+  const joined = (a, b) => a && b && a.unit === "%" && b.unit === "%" && /^\s*[·ㆍ/]\s*$/.test(text.slice(a.index + a.raw.length, b.index));
+  const i = numbers.indexOf(number);
+  const position = joined(numbers[i - 1], number) ? 1 : joined(number, numbers[i + 1]) ? 0 : -1;
+  if (position < 0 || (position === 1 && joined(numbers[i - 2], numbers[i - 1])) || (position === 0 && joined(numbers[i + 1], numbers[i + 2]))) return null;
+  const first = numbers[i - position];
+  const firstPos = toCompact(map, first.index), sentenceStart = toCompact(map, sentence.start);
+  const row = tableMentions.rows.findLast(r => r.end === firstPos && r.start >= sentenceStart);
+  if (!row) return null;
+  // 한 단어 '긍정'처럼 뒤에 숫자가 바로 붙지 않아 평소엔 쓰지 않는 같은 뜻 이름도, 짝 나열 머리에서는 쓴다.
+  const said = (table.meaningForms || []).flatMap(({ form, key }) => findAll(compact, form).map(start => ({ start, end: start + form.length, key, form })));
+  const columns = dropContained([...tableMentions.columns, ...said].filter(c => c.start >= sentenceStart && c.end <= row.start)).sort((a, b) => a.start - b.start);
+  for (let k = columns.length - 1; k >= 1; k--) {
+    const [a, b] = [columns[k - 1], columns[k]];
+    if (a.key === b.key || !/^(?:과|와|및|,)?$/.test(compact.slice(a.end, b.start))) continue;
+    // 값이 맞을 때만 초록으로 쓴다(compareNumbers에서 rowSource "listed").
+    return { row, column: position === 0 ? a : b, paired: true };
+  }
+  return null;
+}
+
 export function compareNumbers(articleText, pdfs, locate = () => null, surveys = null) {
   const statistics = pdfs.statistics;
   const ownDates = registeredDates(pdfs);
@@ -1199,7 +1234,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       const { rows, columns, titles } = mentions.get(table);
       const rowsBefore = rows.filter(r => r.start >= sStart && r.end <= nPos);
       let row = rowsBefore.at(-1);
-      const ordered = respectiveRows(articleText, compact, map, sentence, numbers, mentions.get(table), number);
+      const ordered = respectiveRows(articleText, compact, map, sentence, numbers, mentions.get(table), number)
+        || pairedColumns(articleText, compact, map, sentence, numbers, mentions.get(table), number, table);
       if (ordered?.ambiguous) { ambiguousList = true; continue; }
       if (ordered) row = ordered.row;
       // 다른 시점의 숫자: 월별 줄이 있는 표에서 그 시점 줄과만 비교한다. 집단(행)을 함께 말하면 월별 줄(전체)과 비교할 수 없다.
@@ -1333,7 +1369,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       if (column?.phrase && columnVia === "before") columnVia = "phrase";
       let rowKey = null, rowSource = "default", crossLabel = null;
       if (row) {
-        rowKey = row.key; rowSource = "explicit";
+        rowKey = row.key; rowSource = ordered?.paired ? "listed" : "explicit";
         // "▲20대 이하 장동혁 21.7% … ▲30대 오세훈 20.1%"처럼 나열 기호가 행 이름과 숫자 사이에 끼면, 그 사이의
         // 집단 이름을 못 읽었을 수 있다. 이 행은 값이 맞을 때만 쓰고 틀려도 빨강으로 단정하지 않는다(2026-11-22).
         const rowEndOriginal = map[row.end - 1] + 1;
@@ -1341,6 +1377,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         // "부동층"은 이념성향 '모름' 행일 수도, 다른 문항('잘 모르겠다' 응답자)의 집단일 수도 있다("'잘 모르겠다'는
         // 부동층(138명)", 2026-11-22 뉴스핌). 값이 맞을 때만 초록으로 쓰고 틀려도 빨강으로 단정하지 않는다.
         if (row.type === "alias" && row.form === "부동층") rowSource = "listed";
+        // "경기·인천 역시 심판론 59.4%, 지원론 29.3%"(2026-12-02 17388): '역시·또한'으로 이어진 집단은 맞을 때만 초록(틀려도 빨강 아님).
+        if (/^(?:역시|또한)/.test(compact.slice(row.end, row.end + 2))) rowSource = "listed";
         // "30대 남성", "남성 30대"처럼 종류가 다른 두 집단(연령·성별)이 붙어 있으면 교차 집단이다. 결과표에 그 행이
         // 따로 없으면(있으면 더 긴 행 이름으로 잡힌다) 한쪽 행 값과 같거나 달라도 판정하지 않는다(2026-11-22 QA:
         // "30대 남성 44.6%"가 '남성' 행과 같아 초록, "20대 여성"은 '여성' 행과 비교돼 빨강 위험).
@@ -1363,6 +1401,13 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
           // "무당층 18.3%"처럼 숫자가 바로 붙은 별칭은 그 숫자의 응답(열)이었으므로 다음 문장이 집단(행)으로 이어받지 않는다(2026-12-02).
           const inherited = rows.filter(r => r.start >= pStart && r.end <= pEnd && !(r.type === "alias" && /^\D{0,2}\d/.test(compact.slice(r.end, r.end + 3)))).at(-1);
           if (inherited) { rowKey = inherited.key; rowSource = back === 1 ? "inherited" : "far"; break; }
+        }
+        // 안전장치(2026-12-02 17388 "경기·인천 역시 … 29.3%"가 앞 문장 '서울'로 빨강): 이어받았는데 이 문장(숫자 앞)에
+        // 다른 지역·연령 낱말이 있으면 그 집단일 수 있으므로 맞을 때만 초록으로 쓴다.
+        if (rowSource === "inherited") {
+          const here = compact.slice(sStart, nPos);
+          const keyText = squeeze(rowKey);
+          if (/\d{2}대/.test(here.replace(keyText, "")) || REGION_NAMES.some(r => r.length >= 2 && here.includes(r) && !keyText.includes(r))) rowSource = "far";
         }
       }
       // 행 이름(또는 이어받은 행)과 숫자 사이에 다른 행 이름이 조사 없이 끼어 있으면 행 연결을 확신할 수 없다.
@@ -1473,6 +1518,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const pdf = cellEvidence(cell);
     const rowNote = pick.rowSource === "inherited" ? ` 행은 앞 문장의 '${cell.row_label || cell.row}'에서 이어받았습니다.`
       : pick.rowSource === "far" ? ` 행은 같은 문단 앞쪽의 '${cell.row_label || cell.row}'에서 이어받았습니다.`
+      : pick.rowSource === "listed" && pick.columnVia === "ordered" ? ` 행은 숫자 바로 앞의 '${cell.row_label || cell.row}', 칸은 앞에 나란히 적은 응답 이름의 순서로 보았습니다.`
       : pick.rowSource === "listed" ? ` 행은 앞쪽의 '${cell.row_label || cell.row}'로 보았지만 확실하지 않습니다.`
       : pick.rowSource === "loose" ? ` 행은 숫자 앞의 '${cell.row_label || cell.row}'로 보았습니다.`
       : pick.rowSource === "default" ? " 하위집단 언급이 없어 전체(합계) 행과 비교했습니다."
