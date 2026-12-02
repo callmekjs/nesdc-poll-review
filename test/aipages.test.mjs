@@ -121,3 +121,16 @@ const seen = await Promise.all([
 assert.deepEqual(seen, ["gpt-5", defaultModel(), defaultModel()]);
 assert.equal(currentModel(), defaultModel());
 console.log("AI page reading tests passed");
+
+// 2026-12-02 속도(리얼미터 17383 뉴스1, 검토 122초): 4쪽 '지역·성·연령별 사례수' 표(남자·여자·계가 두 번)는 사람 수 표라
+// AI가 읽어도 % 칸이 하나도 없어 378칸을 모두 버렸다(80초). 이런 사례수 배분 쪽은 AI에게 보내지 않는다.
+{
+  const FIX = join(import.meta.dirname, "fixtures", "feedback-1202");
+  const stats17383 = run({ base64: readFileSync(join(FIX, "17383_3.pdf")).toString("base64") });
+  const reg = JSON.parse(readFileSync(join(FIX, "17383_registration.json"), "utf8"));
+  const text = readFileSync(join(FIX, "17383_17abb165.txt"), "utf8").split("\r\n").join("\n");
+  const found = reviewSources({ article: { text }, pdfs: { registration: reg, questionnaire: { pages: [] }, statistics: stats17383 }, kind: "citation" });
+  const pages = pagesNeedingAi(stats17383, found, 4, text);
+  assert.ok(!pages.includes(4), `고른 쪽 ${pages}`);
+}
+console.log("aipages 12-02 sample-size page tests passed");

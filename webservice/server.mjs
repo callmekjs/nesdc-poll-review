@@ -351,6 +351,10 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   // 근거 찾기 AI(질문지·등록현황 구절)는 숫자 판정이나 AI 쪽 읽기 결과를 쓰지 않으므로 쪽 읽기와 동시에 시작한다(2026-11-27 속도).
   // 칸 고르기·그림 숫자 AI는 쪽 읽기로 늘어난 칸을 함께 보므로 쪽 읽기가 끝난 뒤에 시작한다(판정이 바뀌지 않게).
   const evidence = timed("ai_evidence", () => suggestEvidence(aiArticle, pdfs, findings, priorCases));
+  // 그림 숫자 읽기도 프로그램이 읽은 표(pdfs)만 쓰고 쪽 읽기 결과를 쓰지 않으므로 함께 시작한다(2026-12-02 속도: 뉴스1 122초 = 쪽 읽기 80초 + 그림 39초).
+  // 그림 판정(applyImageReadings)은 지금처럼 아래에서 한다.
+  const imageReading = timed("ai_images", () => readImagesWithAi(aiArticle, imageFiles, pdfs, surveyInfo));
+  imageReading.catch(() => {});
   // 회색 숫자가 남았고 결과통계표에 못 읽은 쪽이 있으면, AI가 그 쪽을 읽고 프로그램이 위치를 확인한 칸으로 한 번 더 판정한다.
   // 처음 판정에서 회색이던 숫자가 그 칸과 값이 정확히 같을 때만 초록으로 바꾼다(다른 판정은 그대로).
   const pageRead = pdfs.statistics && statisticsFile ? await timed("aipages", () => addAiPageCells({
@@ -366,7 +370,7 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     // 작업별 시간(ai_*)도 남겨, 어느 AI 작업이 가장 오래 걸리는지 볼 수 있게 한다.
     const [suggestion, numeric, confirm, imageRead, answerPick] = await Promise.all([
       evidence, timed("ai_numeric", () => suggestNumericEvidence(aiArticle, findings, numericExamples)),
-      timed("ai_confirm", () => confirmNumbersWithAi(aiArticle, findings, pdfs)), timed("ai_images", () => readImagesWithAi(aiArticle, imageFiles, pdfs, surveyInfo)),
+      timed("ai_confirm", () => confirmNumbersWithAi(aiArticle, findings, pdfs)), imageReading,
       answer ? timed("ai_answer", () => matchAnswerSheet(article, answerTargets(findings, answer.numbers), answer.tagged)) : null,
     ]);
     if (answer) {
