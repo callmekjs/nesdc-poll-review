@@ -450,3 +450,14 @@ console.log("numbers 12-02 row label tests passed");
   assert.notEqual(guard.status, "수치 불일치", guard.detail);
 }
 console.log("numbers 12-02 paired list tests passed");
+
+// 2026-12-02 회귀 점검(갤럽 17380 AI 요약 기사): 본문 끝 "출처" 아래 번호 붙은 다른 기사 제목("尹 지지율 … 국힘 32% [한국갤럽]")의
+// 숫자는 이 기사 수치가 아니다. 대조하지 않는다.
+{
+  const values = [cell("정당지지도", "전체", "국민의힘", 30, 13)];
+  const text = "정당 지지도는 국민의힘 30%로 집계됐다고 합니다.\n출처\n1.\n‘순방 중’ 尹 지지율 1%p 내린 30%…민주 37%, 국힘 32% [한국갤럽]\n2.\n尹 지지도 34.5% 최대현안은 '경제'";
+  const f = compareNumbers(text, { statistics: { table_values: values } });
+  assert.ok(!f.some(x => x.article?.quote === "32%" && x.status === "수치 불일치"), JSON.stringify(f.map(x => [x.article?.quote, x.status])));
+  assert.equal(f.find(x => x.article?.quote === "30%").status, "충족·일치");
+}
+console.log("numbers 12-02 source list tests passed");

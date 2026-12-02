@@ -26,6 +26,8 @@ const KNOWN_AGENCIES = ["리얼미터", "한국갤럽", "갤럽", "엠브레인"
   "타임리서치", "국민리서치그룹", "전국지표조사", "NBS", "한국정책연구원", "여론조사기관 꽃"].map(squeeze);
 
 /** 등록현황에서 이번 조사를 가리키는 이름들(조사기관·의뢰자·공표 매체)을 읽는다. */
+const GENERIC_NAME_TAIL = /(?:자체조사|홈페이지|보도자료)$/;
+const GENERIC_NAME = /^(?:보도자료|자체조사|홈페이지|없음)$/;
 export function ownPollNames(pdfs) {
   const text = (pdfs?.registration?.pages || []).map(p => p.text).join(" ").replace(/\s+/g, " ");
   const between = (a, b, max = 60) => {
@@ -39,7 +41,11 @@ export function ownPollNames(pdfs) {
   const names = [between("조사기관명", "공동조사기관명"), requester, between("공표·보도 매체명", "최초 공표")]
     // "올리서치 (www.allResearch.kr)"처럼 매체명에 붙은 주소는 뺀다(2026-11-22, 17361)
     .flatMap(n => String(n || "").replace(/\(?\s*(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}[^\s)]*\s*\)?/gi, " ").split(/[,、]/)).map(core).filter(n => n.length >= 2);
-  return [...new Set(names)];
+  // 2026-12-02 위키트리(갤럽 17380): '한국갤럽조사연구소 자체조사', '한국갤럽 홈페이지', '보도자료' 같은 이름은 기사에 그대로 안 나오고
+  // 다른 조사 문장에도 걸릴 수 있다. 일반 낱말을 떼고, 이름에 든 알려진 기관 이름('한국갤럽', '갤럽')을 함께 쓴다.
+  const cleaned = names.map(n => n.replace(GENERIC_NAME_TAIL, "")).filter(n => n.length >= 2 && !GENERIC_NAME.test(n));
+  const short = cleaned.flatMap(n => KNOWN_AGENCIES.filter(agency => agency !== n && n.includes(agency)));
+  return [...new Set([...cleaned, ...short])];
 }
 
 // 여러 기관이 함께 하는 정기 조사의 이름(2026-12-02 키즈맘 17379): 등록현황엔 네 기관 이름만 있고 기사엔

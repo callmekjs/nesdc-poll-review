@@ -6,6 +6,7 @@ import { surveyProfile, surveySpans } from "../webservice/lib/surveys.mjs";
 import { reviewSources } from "../webservice/lib/review.mjs";
 import { imagePollScope } from "../webservice/lib/aiimages.mjs";
 import { computeAccuracy } from "../webservice/lib/accuracy.mjs";
+import { ownPollNames } from "../webservice/lib/pollscope.mjs";
 
 const entry = (name, size = 10) => ({ id: name, name, size });
 
@@ -229,6 +230,19 @@ assert.equal(judged(ars, [catiProfile]).find(item => item.id === "check-date").s
   const accuracy = computeAccuracy([{ id: "r", created_at: "2026-11-23", completed_at: "2026-11-23", result: { findings } }], []);
   assert.equal(accuracy.cases[0].total, findings.filter(item => item.comparisonReason !== "other_survey" && item.comparisonReason !== "statistics_unavailable").length);
   assert.ok(accuracy.cases[0].total < findings.length, "다른 조사 수치는 정확도에서 뺀다");
+}
+
+// 2026-12-02 위키트리(갤럽 17380 + 리서치뷰 17388): 등록 기관명은 한국갤럽조사연구소인데 기사는 한국갤럽으로 쓴다.
+// 짧은 이름도 이번 조사 이름으로 쓰고, 자체조사·홈페이지·보도자료 같은 일반 낱말은 이름으로 쓰지 않는다.
+{
+  const reg = text => ({ registration: { pages: [{ number: 1, text }] } });
+  const gallup = ownPollNames(reg("조사의뢰자 한국갤럽조사연구소 자체조사 조사기관명 한국갤럽조사연구소 공동조사기관명 없음 공표·보도 매체명 한국갤럽 홈페이지 최초 공표"));
+  assert.ok(gallup.includes("한국갤럽"), JSON.stringify(gallup));
+  assert.ok(gallup.includes("갤럽"), JSON.stringify(gallup));
+  assert.ok(!gallup.some(n => /자체조사$|홈페이지$/.test(n)), JSON.stringify(gallup));
+  const view = ownPollNames(reg("조사의뢰자 리서치뷰 조사기관명 (주)리서치뷰 공동조사기관명 없음 공표·보도 매체명 보도자료 최초 공표"));
+  assert.ok(!view.includes("보도자료"), JSON.stringify(view));
+  assert.ok(view.includes("리서치뷰"), JSON.stringify(view));
 }
 
 console.log("multi-survey tests passed");
