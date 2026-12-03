@@ -193,14 +193,17 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "") {
   // 예: "민주당 지지율은 지난주 대비 3.8%p 하락한 31.8%" … "리얼미터 조사 기준으로 민주당 지지율이 31.8%를"(미디어스),
   //     제목 "국힘 42.6%"와 본문 "국민의힘이 42.6%"(리얼미터 17383). "장동혁 7.5% 조국 7.5%"는 같은 문장이라 계속 겹침.
   const sentenceOf = f => sentences.findIndex(s => f.article.start >= s.start && f.article.start < s.end);
-  const lastName = (prefix, names, formsOf) => {
+  // skipEnd: 이미 열 이름으로 쓴 낱말 자리(같은 자리에서 끝나는 줄 이름은 무시). 2026-12-03 17385 "국민의힘이 41.8%"는
+  // 지지정당별 줄에도 '국민의힘'이 있어 열 이름을 줄 이름으로도 읽어 같은 사실 두 번 언급을 겹침으로 잘못 봤다.
+  const lastName = (prefix, names, formsOf, skipEnd = -1) => {
     let best = null;
     for (const name of names) for (const form of formsOf(name)) {
       if (form.length < 2) continue;
-      const i = prefix.lastIndexOf(form);
+      let i = prefix.lastIndexOf(form);
+      while (i >= 0 && i + form.length === skipEnd) i = i > 0 ? prefix.lastIndexOf(form, i - 1) : -1;
       if (i >= 0 && (!best || i + form.length > best.end || (i + form.length === best.end && form.length > best.length))) best = { name, end: i + form.length, length: form.length };
     }
-    return best?.name ?? null;
+    return best ?? null;
   };
   const columnFormsOf = column => [...columnForms(squeeze(column)), ...(SHORT_PARTY[squeeze(column)] || [])];
   const TOTAL_ROW = /^(?:전체|전체합계|합계|계|총계|소계|◈?전체◈?|■?전체■?)$/;
@@ -208,8 +211,9 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "") {
     const at = sentenceOf(f);
     if (at < 0) return false;
     const prefix = squeeze(articleText.slice(sentences[at].start, f.article.start));
-    if (lastName(prefix, table.columns, columnFormsOf) !== column) return false;
-    const rowNamed = lastName(prefix, table.rows.filter(r => !TOTAL_ROW.test(squeeze(r))), r => [squeeze(r.replace(/#\d+$/, ""))]);
+    const col = lastName(prefix, table.columns, columnFormsOf);
+    if (col?.name !== column) return false;
+    const rowNamed = lastName(prefix, table.rows.filter(r => !TOTAL_ROW.test(squeeze(r))), r => [squeeze(r.replace(/#\d+$/, ""))], col.end)?.name;
     return rowNamed ? rowNamed === row : TOTAL_ROW.test(squeeze(row));
   };
   const namedTwice = (a, b, table, row, column) => Boolean(articleText) && table && sentenceOf(a) !== sentenceOf(b)

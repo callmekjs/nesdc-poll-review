@@ -30,6 +30,15 @@ assert.deepEqual(run("장동혁 대표는 7.5%였다. 조국 대표도 7.5%였�
 // 다른 줄(서울) 이름이 한쪽에만 있음 → 겹침
 assert.deepEqual(run("민주당은 31.8%였다. 서울에서 민주당은 31.8%였다.", ["31.8%", "31.8%"], ["더불어민주당", "더불어민주당"]), [Y, Y]);
 
+// 지지정당별 줄에 '국민의힘'이 있어도, 열 이름으로 쓴 '국민의힘'을 줄 이름으로 다시 읽지 않는다(2026-12-03 17385 41.8%).
+{
+  const t2 = buildAiTables({ statistics: { table_values: [cell("전체", "국민의힘", 41.8, 10), cell("국민의힘", "국민의힘", 90.1, 20), cell("강원·제주", "국민의힘", 38.9, 30)] } });
+  const text = "국힘 41.8%· 민주 36.6%\n지역별로는 강원·제주에서 하락했다. 정당 지지도에서는 국민의힘이 41.8%로 오차범위 내 접전이었다.";
+  const a1 = gray(text, "41.8%", 0), a2 = gray(text, "41.8%", 1, a1.article.end);
+  applyAiCellPicks([a1, a2], [a1, a2].map(f => ({ id: f.id, table_id: 0, row: "전체", column: "국민의힘" })), t2, text);
+  assert.deepEqual([a1.status, a2.status], [G, G], a2.detail);
+}
+
 // 2) 정답지
 const sheets = [{ id: "s", title: "앞선 기사", parts: [{ origin: "text", label: "기사 글", text: "정당 지지율은 국민의힘 38.5%, 민주당 34.8%였다. 장동혁 7.5% 조국 7.5%." }] }];
 const { numbers } = tagAnswerSheets(sheets);
