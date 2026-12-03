@@ -67,6 +67,11 @@ const items = [
   { file: "17383_5eb8e034", near: "자동응답(ARS) 방식", quote: "2.0%p", want: "not-red" },
   { file: "17378_ae1537f8", near: "지난 8월 10~11일", quote: "79.8%", want: "outside" },
   { file: "17383_aad75c14", near: "지난 8월 1주 차", quote: "75.5%", want: "outside" },
+  // ⑦ 다른 조사(국정수행 23~27일·2504명)를 소개한 단락의 숫자는 이번 조사가 다시 나오기 전까지 '다른 조사'(연보라)
+  { file: "17383_5eb8e034", near: "▲전남광주·전북", quote: "59.6%", want: "outside" },
+  { file: "17383_5eb8e034", near: "▲강원", quote: "23.7%", want: "outside" },
+  { file: "17383_5eb8e034", near: "반면 부정 평가는", quote: "60.6%", want: "outside" },
+  { file: "17383_5eb8e034", near: "26일~27일", quote: "1003명", want: "green" },
 ];
 const failures = [];
 for (const item of items) {

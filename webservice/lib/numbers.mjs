@@ -1759,6 +1759,46 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     results[later.at] = { ...results[later.at], ...later.mismatch, comparisonReason: undefined,
       detail: `${later.mismatch.detail} 같은 문장·앞 문장의 ${neighbor}가 같은 표·같은 행 칸(${by.cell.column_label || by.cell.column} ${by.cell.raw})과 정확히 일치해 이 표로 확정했습니다.` };
   }
+  // 다른 조사 구간(2026-12-03 17383 민주신문): 기사 앞부분이 기간·표본이 다른 조사(국정수행 "23~27일 … 2504명")를 소개하고
+  // "함께 발표된 정당 지지도 조사 결과에서는 … 26일~27일 … 1003명"부터 이번 조사다. 다른 조사를 소개한 단락부터 이번 조사의
+  // 날짜·표본·조사 이름이 나오는 단락 전까지의 숫자는, 이번 PDF와 맞지 않으면(회색·빨강) '다른 조사'(연보라)로 둔다. 초록은 그대로.
+  {
+    const regName = squeeze((registration.match(/선거명[\s\S]{0,160}?조사의뢰자/) || [""])[0]);
+    const paragraphs = [...new Set(sentences.map(s => s.paragraph))];
+    const ownTopic = text => regName && [...text.matchAll(SURVEY_TOPIC)].some(m => {
+      const words = m[1].trim().split(/\s+/);
+      for (let k = words.length - 1; k >= 0; k--) { const t = squeeze(words.slice(k).join("")); if (TOPIC_END.test(t) && t.length >= 4) return regName.includes(t); }
+      return false;
+    });
+    const ownDate = text => [...text.matchAll(/(?:\d{1,2}\s*월\s*)?\d{1,2}\s*(?:일?\s*[~～∼〜\-–]|일\s*(?:부터|에서))\s*(?:\d{1,2}\s*월\s*)?\d{1,2}\s*일/g)]
+      .some(m => compareSurveyDate(m[0].replace(/일\s*에서/, "일부터"), pdfs)?.ok);
+    const paraState = new Map();
+    let state = null, otherLabel = "";
+    for (const p of paragraphs) {
+      const ks = sentences.map((s, k) => s.paragraph === p ? k : -1).filter(k => k >= 0);
+      const text = articleText.slice(sentences[ks[0]].start, sentences[ks.at(-1)].end);
+      const otherSample = numbers.find(n => n.unit === "명" && registeredSample != null && n.value !== registeredSample && n.value >= 100
+        && ks.includes(sentenceAt(n.index)) && otherDateSentences.has(sentenceAt(n.index)));
+      const ownSample = numbers.some(n => n.unit === "명" && n.value === registeredSample && ks.includes(sentenceAt(n.index)));
+      if (otherSample) { state = "other"; otherLabel = `${otherSample.raw} 대상`; }
+      else if (ownSample || ownDate(text) || ownTopic(text)) state = "own";
+      paraState.set(p, state);
+    }
+    // 숫자 앞(같은 문장)에 이번 결과표의 칸 이름(정당 이름 등)이 있으면 이번 조사 숫자일 수 있다("진보층의 민주당 지지도는 … 53.8%",
+    // "국민의힘은 55.9%"). 이런 숫자는 그대로 두어 AI 확인으로 넘긴다.
+    const ownForms = [...new Set(tables.flatMap(t => (t.columnForms || []).map(c => c.form)).filter(f => f.length >= 2 && !/^(?:전체|계|합계|모름|없음|기타|무응답)/.test(f)))];
+    results.forEach((f, k) => {
+      if (!f.article || !f.id?.startsWith("number-") || f.comparisonReason === "other_survey" || f.status === "충족·일치" || f.status === NOT_COMPARABLE) return;
+      const at = sentenceAt(f.article.start);
+      if (at < 0 || paraState.get(sentences[at].paragraph) !== "other") return;
+      const lead = squeeze(articleText.slice(sentences[at].start, f.article.start));
+      if (ownForms.some(form => lead.includes(form))) return;
+      // "혁신당 지지도는 최근 리얼미터 조사에서 8.5%"처럼 문장이 이번 조사 기관·의뢰자를 직접 말하고 다른 날짜가 없으면 이번 조사 숫자일 수 있다.
+      if (!otherDateSentences.has(at) && ownNames.some(name => squeeze(articleText.slice(sentences[at].start, sentences[at].end)).includes(name))) return;
+      results[k] = { ...f, status: "추가 확인 필요", comparisonReason: "other_survey",
+        detail: `기간·표본이 다른 조사(${otherLabel})를 설명하는 단락의 수치로 보여 이번 조사 PDF와 대조하지 않았습니다. (참고: ${f.detail})` };
+    });
+  }
   for (const later of aiPageLater) {
     const anchors = resolved.filter(r => r.exact && r.index !== later.index && r.paragraph === later.paragraph
       && r.cell.tableId === later.cell.tableId && r.cell.column === later.cell.column && r.cell.row !== later.cell.row);
