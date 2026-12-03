@@ -103,6 +103,20 @@ if (!browser) {
     assert.match(jtbc, /31\.8%/);
     for (const gone of ["구글 검색", "우선적으로", "음소거"]) assert.ok(!jtbc.includes(gone), jtbc);
     assert.equal(await page.locator("button.zoom img").count(), 1, "큰 사진 확대 버튼은 남김");
+    // 데일리안: itemprop="articleBody"가 글 없는 <meta>에 붙어 있다 → 건너뛰고 다른 방법으로 본문을 찾는다.
+    // 뉴스1: 본문 표시가 본문 글만 감싸 제목이 빠진다 → 기사 제목(og:title, " - 언론사" 뗌)을 첫 줄로 붙인다.
+    const body = "<p>리얼미터 조사 결과 민주당은 31.8%, 국민의힘은 42.6%로 나타났다. 표본오차는 95% 신뢰수준에서 ±3.1%포인트다.</p>"
+      + "<p>이번 조사는 무선 100% 자동응답 방식으로 진행됐다. 자세한 내용은 중앙선거여론조사심의위원회 홈페이지를 참조하면 된다.</p>"
+      + "<p>리얼미터는 국민의힘 지지율 상승에 대해 여권 내홍과 주가 하락 등에 따른 반사이익으로 풀이된다고 설명했다.</p>";
+    await page.setContent(`<head><meta property="og:title" content="민주 31.8%·국힘 42.6% - 데일리안"></head><body><meta itemprop="articleBody" content="요약">
+      <div class="view"><div class="article">${body}</div></div></body>`);
+    const dailian = await page.evaluate(readArticleInPage, { selectors: ['[itemprop="articleBody"]'], noise: NOISE_SELECTORS });
+    assert.match(dailian, /응답|자동응답/); assert.ok(dailian.length > 100, dailian);
+    await page.setContent(`<head><meta property="og:title" content="李대통령 지지율 36.3%…민주 31.8% 최저 [리얼미터] - 뉴스1"></head><body>
+      <main><h1>李대통령 지지율 36.3%…민주 31.8% 최저 [리얼미터]</h1><div itemprop="articleBody">${body}</div><section>이 시각 주요기사 다른 조사 55.5%</section></main></body>`);
+    const news1 = await page.evaluate(readArticleInPage, { selectors: ['[itemprop="articleBody"]'], noise: NOISE_SELECTORS, images: { minWidth: 1, minHeight: 1, minShown: 1 } });
+    assert.ok(news1.text.startsWith("李대통령 지지율 36.3%…민주 31.8% 최저 [리얼미터]\n\n리얼미터 조사"), news1.text);
+    assert.ok(!news1.text.includes("뉴스1") && !news1.text.includes("55.5%"), news1.text);
     console.log("articletext tests passed");
   } finally { await browser.close(); }
 }

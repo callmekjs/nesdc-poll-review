@@ -207,7 +207,17 @@ export function readArticleInPage({ selectors, noise, images }) {
     }
     return total;
   };
-  let root = selectors.map(sel => document.querySelector(sel)).find(Boolean), longest = null;
+  // 알려진 본문 표시가 글 없는 곳(<meta itemprop="articleBody"> 등)을 가리키면 건너뛴다(2026-12-03 데일리안: 0자).
+  let root = selectors.flatMap(sel => { try { return [...document.querySelectorAll(sel)]; } catch { return []; } })
+    .find(el => !/^(META|LINK|SCRIPT|STYLE|TEMPLATE)$/.test(el.tagName) && (el.innerText || "").trim().length >= 20) || null, longest = null;
+  // 웹 표준 표시([itemprop="articleBody"])는 본문 글만 감싸 제목이 빠진다. 제목 줄 숫자도 검토해야 하므로(2026-12-03 뉴스1·매일경제)
+  // 페이지의 기사 제목(og:title, 끝의 " - 언론사" 뗌)을 첫 줄로 붙인다. 감싼 큰 상자를 통째로 읽으면 다른 기사 목록까지 딸려 온다(헤럴드경제).
+  let headline = "";
+  if (root && root.matches("[itemprop='articleBody' i]") && !selectors.some(sel => !/itemprop/i.test(sel) && (() => { try { return root.matches(sel); } catch { return false; } })())) {
+    const title = (document.querySelector("meta[property='og:title']")?.content || "").trim().replace(/\s+(?:[-|ㅣ:]{1,2})\s+[^-|ㅣ:]{1,25}$/, "").trim();
+    const flat = t => t.replace(/\s+/g, "");
+    if (title.length >= 8 && !flat(root.innerText || "").includes(flat(title))) headline = title + "\n\n";
+  }
   if (!root) {
     // <article>이 여럿이면 글자가 가장 많은 것이 아니라 '문장 글'이 가장 많은 것을 고른다(2026-12-03 헤럴드경제: 많이 본 뉴스
     // <article> 2418자가 본문 <article id="articleText"> 729자보다 길었다). 문장 글이 거의 없으면(뉴데일리·에너지경제: <article>이
@@ -215,6 +225,14 @@ export function readArticleInPage({ selectors, noise, images }) {
     const candidates = [...document.querySelectorAll("article"), document.querySelector("main")].filter(Boolean)
       .map(el => ({ el, prose: proseOf(el) })).sort((a, b) => b.prose - a.prose);
     root = candidates[0]?.prose >= 150 ? candidates[0].el : null;
+    // 고른 것을 감싼 더 큰 <article>·<main>이 문장 글은 거의 같으면(제목·기자 이름·버튼만 더 있음) 큰 쪽을 쓴다. 제목 줄의
+    // 숫자도 검토해야 한다(2026-12-03 뉴스1·매일경제: 본문만 고르면 제목·부제가 빠졌다).
+    if (root) {
+      const pick = candidates[0];
+      const outer = candidates.filter(c => c.el !== pick.el && c.el.contains(pick.el) && c.prose <= pick.prose * 1.1 + 40)
+        .sort((a, b) => (a.el.contains(b.el) ? -1 : 1))[0];
+      if (outer) root = outer.el;
+    }
     if (!root) longest = candidates.map(c => c.el).sort((a, b) => (b.innerText?.length || 0) - (a.innerText?.length || 0))[0] || null;
   }
   // 알려진 위치도 <article>·<main>도 없으면(2026-11-25 국제신문) 페이지 전체 대신, 링크·목록·메뉴가 아닌 긴 글 덩어리가
@@ -243,7 +261,7 @@ export function readArticleInPage({ selectors, noise, images }) {
   } else {
     removeNoise(root);
   }
-  if (!images) return root.innerText || "";
+  if (!images) return headline + (root.innerText || "");
 
   const text = (root.innerText || "").trim();
   const outside = "aside,nav,header,footer,[class*='banner' i],[id*='banner' i]";
@@ -278,8 +296,8 @@ export function readArticleInPage({ selectors, noise, images }) {
     }
     return text.length;
   };
-  return { text, images: found.flatMap((img, i) => before.has(i) ? [{
-    src: img.currentSrc || img.src, offset: offsetOf(before.get(i)), width: img.naturalWidth, height: img.naturalHeight,
+  return { text: headline + text, images: found.flatMap((img, i) => before.has(i) ? [{
+    src: img.currentSrc || img.src, offset: headline.length + offsetOf(before.get(i)), width: img.naturalWidth, height: img.naturalHeight,
     alt: (img.alt || "").trim().slice(0, 200),
     caption: (img.closest("figure")?.querySelector("figcaption")?.innerText || "").trim().slice(0, 300),
   }] : []) };
