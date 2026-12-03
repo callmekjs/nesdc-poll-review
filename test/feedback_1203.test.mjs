@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { reviewSources } from "../webservice/lib/review.mjs";
+import { aiConfirmTargets } from "../webservice/lib/aicells.mjs";
 
 const FIX = join(import.meta.dirname, "fixtures", "feedback-1203"), OLD = join(import.meta.dirname, "fixtures", "feedback-1202");
 const pdfPath = reg => reg === "17378" ? join(FIX, "17378_3.pdf") : ["17383", "17385"].includes(reg) ? join(OLD, `${reg}_3.pdf`) : null;
@@ -43,6 +44,8 @@ const WANT = {
   green: f => f?.status === GREEN,
   "not-red": f => !f || !RED.has(f.status),
   outside: f => f?.outsidePdf && !RED.has(f.status) && f.status !== GREEN,
+  // 결과표 쪽이 그림이라(17383 5쪽 정당 지지도) 규칙만으로는 칸을 못 찾는다. 'AI 칸 확인' 대상에 들어가야 한다.
+  ai: (f, file) => Boolean(f) && aiConfirmTargets(review(file).findings).includes(f),
 };
 const items = [
   // ① 거짓 빨강
@@ -53,11 +56,17 @@ const items = [
   { file: "17390_db399c7b", id: "check-date", want: "green" },
   { file: "17385_889844e0", id: "check-date", want: "green" },
   { file: "17385_889844e0", near: "종전 최저치인", quote: "9월 11~12일", want: "outside" },
+  // ③ 읽기 실수: ▲ 나열 기호, '달했다'
+  { file: "17383_5eb8e034", near: "▲조국혁신당", quote: "8.5%", want: "ai" },
+  { file: "17383_5eb8e034", near: "▲개혁신당", quote: "2.5%", want: "ai" },
+  { file: "17383_5eb8e034", near: "▲진보당", quote: "2.0%", want: "ai" },
+  { file: "17383_5eb8e034", near: "▲기타 정당", quote: "2.7%", want: "ai" },
+  { file: "17383_a4d4a0a8", near: "국민의힘은 55.9%", quote: "55.9%", want: "ai" },
 ];
 const failures = [];
 for (const item of items) {
   const f = find(item);
-  const ok = WANT[item.want](f);
+  const ok = WANT[item.want](f, item.file);
   console.log(`${ok ? "통과" : "실패"} ${item.file} ${item.id || item.quote} (${item.want}) · ${f?.status ?? "(없음)"}`);
   if (!ok) failures.push(`${item.file} ${item.id || item.quote}: ${f?.detail}`);
 }

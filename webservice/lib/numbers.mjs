@@ -828,7 +828,8 @@ function evidenceCandidates(cells) {
 function isChangeValue(text, n) {
   if (n.unit === "%p") return true;
   const after = text.slice(n.index + n.raw.length, n.index + n.raw.length + 16), before = text.slice(Math.max(0, n.index - 2), n.index);
-  return /^\s*(?:→|->|⇒|➝|➡|[↑↓▲▼])/.test(after) || /[+＋−]\s*$/.test(before) || PRIOR_FROM.test(after);
+  // "▲조국혁신당 8.5% ▲개혁신당 2.5%"(2026-12-03 민주신문)의 ▲는 다음 항목의 나열 기호다(뒤에 이름이 오면 증감 아님).
+  return /^\s*(?:→|->|⇒|➝|➡|[↑↓]|[▲▼](?!\s*[가-힣A-Za-z]))/.test(after) || /[+＋−]\s*$/.test(before) || PRIOR_FROM.test(after);
 }
 // "긍정 평가는 36.5%에서 37.5%로"의 앞 값(36.5%)은 지난 조사 결과다(2026-11-22 뉴스토마토 17322).
 const PRIOR_FROM = /^\s*에서\s*\d+(?:\.\d+)?\s*%\s*(?:로|으로)/;
@@ -1103,7 +1104,9 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const tol = tolerance(number);
     const decimals = number.unit === "명" ? null : displayedDecimals(number.raw);
     const matches = value => matchesDisplayedValue(value, number.value, decimals);
-    const approximate = APPROX_AFTER.test(articleText.slice(anchor.end, anchor.end + 10)) ||
+    // "국민의힘은 55.9%에 달했다"(2026-12-03 시사위크): 소수점까지 적은 값에 붙은 '달했다'는 어림이 아니라 강조다.
+    const reached = (decimals ?? 0) >= 1 && /^\s*(?:를|을|이|가|에)?\s*달(?:하|했|한)/.test(articleText.slice(anchor.end, anchor.end + 10));
+    const approximate = (!reached && APPROX_AFTER.test(articleText.slice(anchor.end, anchor.end + 10))) ||
       APPROX_BEFORE.test(articleText.slice(Math.max(sentence.start, anchor.start - 6), anchor.start));
 
     // 1) 조사방법 수치 → 등록현황
@@ -1156,7 +1159,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const afterRaw = articleText.slice(anchor.end, anchor.end + 4), beforeRaw = articleText.slice(Math.max(0, anchor.start - 2), anchor.start);
     if (/^\s*(?:→|->|⇒|➝|➡)/.test(afterRaw)) return push({ status: NOT_COMPARABLE, detail: "화살표(→) 앞의 값은 지난 조사 결과로 보입니다. 이번 결과표에 없는 값이라 대조 대상이 아닙니다.", changeKind: "prior" });
     if (number.unit === "%" && PRIOR_FROM.test(articleText.slice(anchor.end, anchor.end + 16))) return push({ status: NOT_COMPARABLE, detail: "'○%에서 ○%로'의 앞 값은 지난 조사 결과로 보입니다. 이번 결과표에 없는 값이라 대조 대상이 아닙니다.", changeKind: "prior" });
-    if (/^\s*[↑↓▲▼]/.test(afterRaw) || /[+＋−]\s*$/.test(beforeRaw) || (number.unit === "%p" && /-\s*$/.test(beforeRaw) && /\(\s*-\s*$/.test(articleText.slice(Math.max(0, anchor.start - 3), anchor.start)))) {
+    if (/^\s*(?:[↑↓]|[▲▼](?!\s*[가-힣A-Za-z]))/.test(afterRaw) || /[+＋−]\s*$/.test(beforeRaw) || (number.unit === "%p" && /-\s*$/.test(beforeRaw) && /\(\s*-\s*$/.test(articleText.slice(Math.max(0, anchor.start - 3), anchor.start)))) {
       return push({ status: NOT_COMPARABLE, detail: "지난 조사 대비 증감 표시(↑↓·+/−)입니다. 이번 결과표에 없는 값이라 대조 대상이 아닙니다.", changeKind: "change" });
     }
 
