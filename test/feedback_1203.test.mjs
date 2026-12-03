@@ -62,6 +62,11 @@ const items = [
   { file: "17383_5eb8e034", near: "▲진보당", quote: "2.0%", want: "ai" },
   { file: "17383_5eb8e034", near: "▲기타 정당", quote: "2.7%", want: "ai" },
   { file: "17383_a4d4a0a8", near: "국민의힘은 55.9%", quote: "55.9%", want: "ai" },
+  // 남은 빨강 재검토(2026-12-03)에서 찾은 거짓 빨강: 다른 기간 조사의 표본·표본오차, 날짜가 끼어 있는 'A%에서 … B%로'의 지난 값
+  { file: "17383_5eb8e034", near: "23~27일", quote: "2504명", want: "not-red" },
+  { file: "17383_5eb8e034", near: "자동응답(ARS) 방식", quote: "2.0%p", want: "not-red" },
+  { file: "17378_ae1537f8", near: "지난 8월 10~11일", quote: "79.8%", want: "outside" },
+  { file: "17383_aad75c14", near: "지난 8월 1주 차", quote: "75.5%", want: "outside" },
 ];
 const failures = [];
 for (const item of items) {

@@ -728,7 +728,8 @@ function methodologyField(text, sentence, number, numbers, multiSurvey = false) 
 // "국정수행 지지도 조사의 표본오차는 ±2.0%포인트, 정당 지지도 조사의 표본오차는 ±3.1%포인트다. 응답률은 각각 2.6%, 2.9%였다."
 // 숫자가 어느 조사의 것인지 문장 속 조사 이름으로 정한다. 등록현황 조사 이름(선거명·여론조사 명칭)과 맞는 이름이 하나는
 // 있어야 쓴다. 반환: "own" | "other" | null(모름).
-const SURVEY_TOPIC = /([가-힣A-Za-z·]+(?:\s+[가-힣A-Za-z·]+){0,3}?)\s*조사(?:의|는|에서|에선|에서는|결과)/g;
+// "대통령 국정 수행 평가 조사 표본오차는"처럼 '조사' 바로 뒤에 다른 낱말이 와도 조사 이름으로 읽는다(2026-12-03 17383).
+const SURVEY_TOPIC = /([가-힣A-Za-z·]+(?:\s+[가-힣A-Za-z·]+){0,3}?)\s*조사(?:의|는|에서|에선|에서는|결과|\s)/g;
 const TOPIC_END = /(?:지지도|지지율|평가|적합도|선호도|호감도|신뢰도)$/;
 function surveyOfMethodNumber(articleText, sentences, sentenceIndex, number, registration) {
   const sentence = sentences[sentenceIndex];
@@ -736,15 +737,23 @@ function surveyOfMethodNumber(articleText, sentences, sentenceIndex, number, reg
   const name = squeeze((registration.match(/선거명[\s\S]{0,160}?조사의뢰자/) || [""])[0]);
   if (!name) return null;
   const from = sentenceIndex > 0 && sentences[sentenceIndex - 1].paragraph === sentence.paragraph ? sentences[sentenceIndex - 1].start : sentence.start;
-  const topics = [];
-  for (const m of articleText.slice(from, sentence.end).matchAll(SURVEY_TOPIC)) {
-    // "대통령 국정수행 지지도" → 끝이 '지지도'처럼 조사 주제로 끝나는 가장 짧은 꼬리 이름
-    const words = m[1].trim().split(/\s+/);
-    let topic = null;
-    for (let k = words.length - 1; k >= 0 && !topic; k--) { const t = squeeze(words.slice(k).join("")); if (TOPIC_END.test(t) && t.length >= 4) topic = t; }
-    if (topic && topics.at(-1)?.topic !== topic) topics.push({ topic, at: from + m.index, own: name.includes(topic) });
-  }
-  if (!topics.some(t => t.own) || !topics.some(t => !t.own)) return null;
+  const topicsIn = (start, end) => {
+    const list = [];
+    for (const m of articleText.slice(start, end).matchAll(SURVEY_TOPIC)) {
+      // "대통령 국정수행 지지도" → 끝이 '지지도'처럼 조사 주제로 끝나는 가장 짧은 꼬리 이름
+      const words = m[1].trim().split(/\s+/);
+      let topic = null;
+      for (let k = words.length - 1; k >= 0 && !topic; k--) { const t = squeeze(words.slice(k).join("")); if (TOPIC_END.test(t) && t.length >= 4) topic = t; }
+      // 같은 문장 안에서 같은 이름이 거듭 나온 것만 하나로 본다(다른 문장에 다시 나온 이름은 따로 센다).
+      const prev = list.at(-1), at = start + m.index;
+      if (topic && !(prev?.topic === topic && !/[.!?](?:\s|$)/.test(articleText.slice(prev.at, at)))) list.push({ topic, at, own: name.includes(topic) });
+    }
+    return list;
+  };
+  // 이번 조사 이름과 다른 조사 이름이 기사 어딘가에 둘 다 나와야 나눈다(2026-12-03: 같은 문단에 둘 다 있어야 하던 것을 기사 전체로).
+  const all = topicsIn(0, articleText.length);
+  if (!all.some(t => t.own) || !all.some(t => !t.own)) return null;
+  const topics = topicsIn(from, sentence.end);
   const before = articleText.slice(sentence.start, number.index);
   const each = before.lastIndexOf("각각");
   if (each >= 0 && !/[.!?]/.test(before.slice(each))) {
@@ -832,7 +841,8 @@ function isChangeValue(text, n) {
   return /^\s*(?:→|->|⇒|➝|➡|[↑↓]|[▲▼](?!\s*[가-힣A-Za-z]))/.test(after) || /[+＋−]\s*$/.test(before) || PRIOR_FROM.test(after);
 }
 // "긍정 평가는 36.5%에서 37.5%로"의 앞 값(36.5%)은 지난 조사 결과다(2026-11-22 뉴스토마토 17322).
-const PRIOR_FROM = /^\s*에서\s*\d+(?:\.\d+)?\s*%\s*(?:로|으로)/;
+// 사이에 날짜 같은 말이 끼어도 같다: "지난 8월 10~11일 79.8%에서 지난 23~24일 60.2%로"(2026-12-03 17378). 사이 말은 % 숫자·문장 끝 없이 30자까지.
+const PRIOR_FROM = /^\s*에서\s*[^%.!?\n]{0,30}?\d+(?:\.\d+)?\s*%\s*(?:로|으로)/;
 
 // 본문 뒤(또는 중간)에 붙은 '관련기사'·'이 기자의 최신글' 같은 다른 기사 제목 목록. 이 줄들의 숫자는 이 기사의
 // 수치가 아니므로 대조하지 않는다(2026-11-22 뉴스토마토 17322 — "(정기여론조사)③…"반대" 43.8%"가 빨강 오판).
@@ -1076,9 +1086,18 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       // 떨어진 경우(직전 조사 설명)만 다른 조사로 본다. 하루 이틀 틀린 날짜는 그대로 조사일 불일치로 잡는다.
       const gap = Math.min(...check.article.map(a => Math.min(...check.registered.map(r => Math.abs(a - r)))));
       const own = ownNames.some(name => squeeze(text).includes(name));
-      if (!own || check.reasons.includes("월") || check.reasons.includes("연도") || gap > 3) { otherDateSentences.add(k); break; }
+      // 등록 기간 밖의 날이 2일 이상이면(주간 집계 "23~27일" ↔ 이번 조사 26~27일) 다른 조사다(2026-12-03 17383 2504명).
+      // 하루만 다른 "26~28일"은 날짜를 잘못 쓴 것으로 보고 그대로 조사일 불일치로 잡는다.
+      const extra = check.article.filter(a => !check.registered.includes(a)).length;
+      if (!own || check.reasons.includes("월") || check.reasons.includes("연도") || gap > 3 || extra >= 2) { otherDateSentences.add(k); break; }
     }
   });
+  // 기사에 이번 조사와 기간이 다른 조사가 자기 표본 크기와 함께 나오면(2026-12-03 17383: 국정수행 "23~27일 … 2504명" + 정당 "1003명"),
+  // 어느 조사 것인지 문장에 없는 표본오차·응답률은 다른 조사 값일 수 있어 빨강으로 단정하지 않는다.
+  const registeredSample = registrationValue(registration, "sample")?.value;
+  const sentenceAt = index => sentences.findIndex(s => index >= s.start && index < s.end);
+  const otherSurveyCited = registeredSample != null && numbers.some(n => n.unit === "명" && n.value !== registeredSample && n.value >= 100
+    && otherDateSentences.has(sentenceAt(n.index)));
   const resolved = []; // %p(격차) 확인용: 표 칸과 연결된 % 수치들
   const confirmLater = []; // 이웃 수치로 표·행이 확인되면 빨강으로 바꿀 후보(아래 '우연한 같은 값' 참고)
   const aiPageLater = []; // AI가 그림에서 구조를 읽은 표의 불일치: 같은 표·같은 열 다른 줄 2개 이상이 정확히 맞아야 빨강(아래 참고)
@@ -1137,6 +1156,10 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       const pdf = locate(found.raw, "registration");
       const unit = field === "sample" ? "명" : "%";
       // "지난 조사는 … 500명을 대상으로"처럼 다른 조사의 방법을 설명한 문장이면 빨강 금지(2026-11-21).
+      if (diff > tol && field !== "sample" && otherSurveyCited && methodSurvey !== "own") {
+        return push({ item: `기사 수치(${label})`, registrationField: field, pdf, expected: `${found.value}${unit}`, difference: diff,
+          detail: `기사 ${number.raw} ↔ 등록현황 ${label} ${found.value}${unit} — 값이 다르지만, 이 기사에는 기간·표본이 다른 조사도 함께 나오고 이 문장에는 어느 조사 값인지 적혀 있지 않아 단정하지 않습니다.` });
+      }
       if (diff > tol && (OTHER_POLL_CUE.test(sentenceText) || otherDateSentences.has(sentenceIndex))) {
         return push({ item: `기사 수치(${label})`, registrationField: field, pdf, expected: `${found.value}${unit}`, difference: diff,
           detail: `기사 ${number.raw} ↔ 등록현황 ${label} ${found.value}${unit} — 값이 다르지만 다른 조사를 설명하는 문장일 수 있어 단정하지 않습니다.` });
@@ -1159,7 +1182,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // 지난 조사와의 비교 표시: "96.3%→78.2%"의 앞 값, "15.7%↑"·"(+10.4%p)"·"(1.4%p↑)" 같은 증감 값(2026-11-22 올리서치·디지털타임스).
     const afterRaw = articleText.slice(anchor.end, anchor.end + 4), beforeRaw = articleText.slice(Math.max(0, anchor.start - 2), anchor.start);
     if (/^\s*(?:→|->|⇒|➝|➡)/.test(afterRaw)) return push({ status: NOT_COMPARABLE, detail: "화살표(→) 앞의 값은 지난 조사 결과로 보입니다. 이번 결과표에 없는 값이라 대조 대상이 아닙니다.", changeKind: "prior" });
-    if (number.unit === "%" && PRIOR_FROM.test(articleText.slice(anchor.end, anchor.end + 16))) return push({ status: NOT_COMPARABLE, detail: "'○%에서 ○%로'의 앞 값은 지난 조사 결과로 보입니다. 이번 결과표에 없는 값이라 대조 대상이 아닙니다.", changeKind: "prior" });
+    if (number.unit === "%" && PRIOR_FROM.test(articleText.slice(anchor.end, anchor.end + 50))) return push({ status: NOT_COMPARABLE, detail: "'○%에서 ○%로'의 앞 값은 지난 조사 결과로 보입니다. 이번 결과표에 없는 값이라 대조 대상이 아닙니다.", changeKind: "prior" });
     if (/^\s*(?:[↑↓]|[▲▼](?!\s*[가-힣A-Za-z]))/.test(afterRaw) || /[+＋−]\s*$/.test(beforeRaw) || (number.unit === "%p" && /-\s*$/.test(beforeRaw) && /\(\s*-\s*$/.test(articleText.slice(Math.max(0, anchor.start - 3), anchor.start)))) {
       return push({ status: NOT_COMPARABLE, detail: "지난 조사 대비 증감 표시(↑↓·+/−)입니다. 이번 결과표에 없는 값이라 대조 대상이 아닙니다.", changeKind: "change" });
     }
