@@ -1,3 +1,4 @@
+import { checkGroupCounts } from "./groupcounts.mjs";
 import { DEFAULT_CHECKLISTS, checkArticleChecklist } from "../../engine/rules.mjs";
 import { compareNumbers, compareSurveyDate, segments } from "./numbers.mjs";
 import { ownPollNames, pollScope } from "./pollscope.mjs";
@@ -217,6 +218,8 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
   const engine = checkArticleChecklist(view, items, {}, engineOptions);
   const fullEngine = surveys.active ? checkArticleChecklist(text, items, {}, engineOptions) : engine;
   const numbers = compareNumbers(text, pdfs, (quote, role) => findPdfQuote(pdfs, quote, role), surveys);
+  // D4(2026-12-03): 집단 사람 수("중도층(390명)")는 결과통계표의 가중값 적용 사례수와 대조한다(같으면 초록, 다르면 회색).
+  if (pdfs.statistics) checkGroupCounts(numbers, text, pdfs.statistics, segments(text));
   const scope = pollScope(text, segments(text), ownPollNames(pdfs));
   const agencyCore = registeredName(pdfs, "agency")?.core;
   const published = numbers.filter(n => n.pdf?.role === "statistics" && (n.status === "충족·일치" || n.status === "수치 불일치")).map(n => n.pdf.table);
