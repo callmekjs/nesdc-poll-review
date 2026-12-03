@@ -112,6 +112,21 @@ export function answerSnippet(sheets, ref, before = 40, after = 15) {
   return oneLine(text.slice(Math.max(0, ref.start - before), ref.end + after));
 }
 
+// 같은 사실을 두 번 적은 경우(2026-12-03 담당자 결정, 뉴스토마토 "국민의힘 38.5%" … "국민의힘 지지율은 39.4%에서 38.5%로"):
+// 두 숫자가 서로 다른 문장에 있고, 각자 문장 안 숫자 앞에 정답지 숫자의 이름(낱말)이 있으면 같은 항목을 두 번 쓴 것이다.
+// "장동혁 7.5% 조국 7.5%"처럼 한 문장에 나란히 있으면 계속 겹침으로 본다.
+const sentenceStart = (text, at) => Math.max(0, ...[...text.slice(0, at).matchAll(/[.!?](?=\s)|\n/g)].map(m => m.index + 1));
+function namedTwice(text, a, b, refLabel) {
+  if (!text || !refLabel.stems.size) return false;
+  const [sa, sb] = [sentenceStart(text, a.article.start), sentenceStart(text, b.article.start)];
+  if (sa === sb) return false;
+  // 정당 줄임말("국힘"·"민주")은 원래 이름으로 바꿔 비교한다.
+  const full = value => value.replace(/국힘/g, "국민의힘").replace(/민주(?!당|주의)/g, "더불어민주당").replace(/혁신당/g, "조국혁신당");
+  const stems = [...refLabel.stems].flatMap(stem => [stem, full(stem).slice(0, 2)]);
+  const has = (start, at) => { const prefix = full(text.slice(start, at).replace(/[^가-힣A-Za-z]/g, "")); return stems.some(stem => prefix.includes(stem)); };
+  return has(sa, a.article.start) && has(sb, b.article.start);
+}
+
 // AI가 고른 짝을 확인해 판정을 바꾼다. picks: [{id, ref}] (ref는 "r12" 또는 빈 문자열)
 // withStatistics: 결과통계표가 있는 검토(D3). 정답지는 초록만 줄 수 있고, 값이 다르면 회색으로 두고 정답지 값을 알려 준다.
 export function applyAnswerPicks(findings, picks, sheets, numbers, articleText = "", { withStatistics = false, statisticsCells = [] } = {}) {
@@ -145,7 +160,8 @@ export function applyAnswerPicks(findings, picks, sheets, numbers, articleText =
     finding.answer = { sheetId: ref.sheetId, rid: ref.rid, part: ref.part, start: ref.start, end: ref.end,
       quote: ref.raw, snippet, origin: ref.origin, title: oneLine(sheet?.title) };
     // 더 물은 숫자(extra) 때문에 앞 80개의 기존 초록이 회색으로 바뀌지 않게, 앞 80개는 앞 80개끼리만 겹침을 본다.
-    const clash = users.some(u => u !== r && (r.extra || !u.extra) && u.ref.rid === ref.rid &&Math.abs(u.finding.article.start - finding.article.start) <= NEARBY);
+    const clash = users.some(u => u !== r && (r.extra || !u.extra) && u.ref.rid === ref.rid && Math.abs(u.finding.article.start - finding.article.start) <= NEARBY
+      && !namedTwice(articleText, u.finding, finding, refStems(sheets, ref)));
     if (r.same && !clash) {
       Object.assign(finding, { status: "충족·일치", answerConfirmed: true, expected: ref.raw, difference: 0,
         comparisonReason: undefined, ruleDetail: finding.detail,
