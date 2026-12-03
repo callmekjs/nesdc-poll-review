@@ -40,6 +40,17 @@ assert.equal(compareSurveyDate("11월 30∼12월 2일", monthEnd).ok, true);
 assert.equal(compareSurveyDate("11월 30∼12월 3일", monthEnd).ok, false);
 const yearEnd = { registration: { pages: [{ text: "조사일시 2026-12-31 2027-01-01 2027-01-02 조사일수 3일" }] } };
 assert.equal(compareSurveyDate("2026년 12월 31일부터 2027년 1월 2일까지", yearEnd).ok, true);
+// 날을 나열한 조사일 "29일과 30일"·"29·30일"(2026-12-03 17387 여론조사공정). 틀린 날을 나열하면 계속 불일치.
+const twoDays = { registration: { pages: [{ text: "조사일시 2026-11-29 2026-11-30 조사일수 2일" }] } };
+for (const q of ["29일과 30일", "11월 29·30일", "29, 30일", "11월 29일과 30일"]) assert.equal(compareSurveyDate(q, twoDays).ok, true, q);
+assert.equal(compareSurveyDate("28일과 30일", twoDays).ok, false);
+{
+  // 실제 등록현황(17387)으로 기사 전체 흐름에서도 조사일 초록
+  const reg = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "17387", "registration.json"), "utf8"));
+  const text = "여론조사공정이 펜앤마이크 의뢰로 지난달 29일과 30일 이틀간 전국 만 18세 이상 남녀 1003명을 대상으로 조사했다.";
+  const f = reviewSources({ article: { text }, pdfs: { registration: reg, questionnaire: { pages: [] } }, kind: "citation" }).find(x => x.id === "check-date");
+  assert.equal(f.status, "충족·일치", f.detail);
+}
 
 // 결과통계표(17369_3.pdf)를 읽는다.
 const extracted = spawnSync(process.env.PYTHON || "python", [join(import.meta.dirname, "..", "webservice", "extract_pdf.py")], {

@@ -1893,7 +1893,13 @@ function datesFrom(text) {
       }
       return " ".repeat(full.length);
     });
-    for (const m of rest.matchAll(/(?:(20\d{2})\s*년\s*)?(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*일(?![수시])/g)) {
+    // "11월 29일과 30일"·"29·30일": 나열한 날마다 앞의 연·월을 그대로 붙인다(2026-12-03 17387).
+    const listed = rest.replace(/(?:(20\d{2})\s*년\s*)?(?:(\d{1,2})\s*월\s*)?(\d{1,2})((?:\s*일?\s*(?:과|와|및|,|·|ㆍ)\s*\d{1,2})+)\s*일(?![수시])/g,
+      (full, year, month, first, more) => {
+        for (const day of [first, ...more.match(/\d{1,2}/g)]) add(Number(year) || null, Number(month) || null, Number(day));
+        return " ".repeat(full.length);
+      });
+    for (const m of listed.matchAll(/(?:(20\d{2})\s*년\s*)?(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*일(?![수시])/g)) {
       add(Number(m[1]) || null, Number(m[2]) || null, Number(m[3]));
     }
   }
