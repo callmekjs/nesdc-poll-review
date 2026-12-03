@@ -13,6 +13,11 @@ export const NOISE_SELECTORS = [
   ".ad-template", "[class*='ad-view' i]", "[id^='AD' i][id*='manager' i]",
   "aside", "nav", "footer", ".foot", "[id~='comments' i]", "[class~='comments' i]",
   "[class~='comment-area' i]", "[class~='list_box' i]",
+  // 버튼 글·동영상 재생기 조작 글(2026-12-03 JTBC: 본문 앞에 "구글 검색 선호 출처로 추가…", "음소거 해제 탭하여…"가 붙었다).
+  // 버튼은 readArticleInPage에서 따로 지운다(큰 그림을 감싼 확대 버튼은 그림을 살리려고 남긴다).
+  "[class*='player-container' i]", "[id$='video-player' i]",
+  // 'Google에서 이 언론사 팔로우·선호 출처 추가' 안내(JTBC GooglePreferredSource, 헤럴드경제 article.google_news)
+  "[data-sentry-component*='GooglePreferred' i]", "[class*='google_news' i]", "[class*='googlenews' i]",
 ];
 
 // 기사 끝 뒤에 붙는 안내 줄(2026-11-27 매일경제 17380). 이 줄부터 'AI 해설'·추천기사·주요뉴스가 이어지고,
@@ -185,6 +190,10 @@ export function readArticleInPage({ selectors, noise, images }) {
     for (const sel of noise) {
       try { area.querySelectorAll(sel).forEach(el => el.remove()); } catch { /* 지원하지 않는 선택자는 건너뜀 */ }
     }
+    // 버튼 글(2026-12-03 JTBC "구글 검색 선호 출처로 추가"). 아이콘 말고 너비 100 이상 그림을 감싼 버튼(사진 확대)은 남긴다.
+    area.querySelectorAll("button,[role='button']").forEach(el => {
+      if (![...el.querySelectorAll("img")].some(img => Math.max(img.getBoundingClientRect().width, img.naturalWidth || 0) >= 100)) el.remove();
+    });
   };
   // 링크·목록·메뉴가 아닌 글(문장) 글자 수. 메뉴·관련기사·많이 본 뉴스는 대부분 링크나 목록이다.
   const LISTY = "a,li,nav,header,footer,aside,script,style,noscript,form,button";

@@ -95,6 +95,14 @@ if (!browser) {
     await page.setContent(`<article class="card"><a href="#">짧은 카드</a></article><article class="story"><ul><li>리얼미터 조사 결과 민주당은 31.8%, 국민의힘은 42.6%로 나타났다. 이어 조국혁신당 8.5%, 개혁신당 2.5%였다. 무당층은 9.8%였다.</li></ul></article>`);
     const listed = await page.evaluate(readArticleInPage, { selectors: [], noise: NOISE_SELECTORS });
     assert.match(listed, /무당층은 9\.8%/);
+    // JTBC: 버튼 글·Google 선호 출처 안내·동영상 재생기 글은 본문이 아니다. 큰 사진을 감싼 확대 버튼은 사진을 남긴다.
+    await page.setContent(`<div id="article-body"><div data-sentry-component="GooglePreferredSource"><button><img width="16" height="16" src="data:,">구글 검색 선호 출처로 추가</button>
+      <p>Google 검색에서 JTBC 기사를 우선적으로 보여줍니다.</p></div><div class="jtbcplayer-container" id="jtbc-video-player"><button class="tabmute-btn">음소거 해제</button></div>
+      <button class="zoom"><img alt="사진" style="width:300px;height:200px" src="data:,"></button><p>리얼미터 조사 결과 민주당은 31.8%였다.</p></div>`);
+    const jtbc = await page.evaluate(readArticleInPage, { selectors: ["#article-body"], noise: NOISE_SELECTORS });
+    assert.match(jtbc, /31\.8%/);
+    for (const gone of ["구글 검색", "우선적으로", "음소거"]) assert.ok(!jtbc.includes(gone), jtbc);
+    assert.equal(await page.locator("button.zoom img").count(), 1, "큰 사진 확대 버튼은 남김");
     console.log("articletext tests passed");
   } finally { await browser.close(); }
 }
