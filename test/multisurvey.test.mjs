@@ -181,6 +181,13 @@ assert.equal(judged(ars, [catiProfile]).find(item => item.id === "check-date").s
   const checklist = reviewSources({ article: { text }, pdfs: ars, kind: "citation", siblings: [catiProfile] });
   assert.equal(checklist.find(f => f.id === "check-agency").status, "추가 확인 필요");
 }
+// 같은 기관의 두 조사를 함께 말한 문장("여론조사꽃의 정기여론조사 결과")의 기관 이름은 두 조사 모두에 맞다.
+// 이번 조사 구간에 사진 설명("출처 : 여론조사꽃")만 있어도 기관 이름은 초록(2026-12-03 굿모닝충청 17384).
+{
+  const text = "30일 발표된 여론조사꽃의 정기여론조사 결과가 나왔다. ARS 조사에선 민주당이 36.6%였고, 전화면접 조사에선 민주당이 38.1%였다.(출처 : 여론조사꽃)";
+  const agency = reviewSources({ article: { text }, pdfs: cati, kind: "citation", siblings: [arsProfile] }).find(f => f.id === "check-agency");
+  assert.equal(agency.status, "충족·일치", agency.detail);
+}
 {
   const web = surveyProfile(pdfsFor("17374", "인터넷 조사", 500));
   const text = "인터넷 조사에서 500명에게 물었다. 여론조사꽃이 실시한 CATI 조사와 ARS 조사 모두 표본오차는 95% 신뢰수준에서 ±3.1%p였다.";

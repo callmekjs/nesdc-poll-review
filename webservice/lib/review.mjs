@@ -219,6 +219,13 @@ function fromNumbers(id, numbers) {
 }
 
 const SAME_PERIOD = /같은\s*기간|같은\s*날|동일\s*기간/;
+// 이번 조사일 수도 있는 구간(mayBeOwn)만 남기고 나머지 글자는 공백으로(글자 위치 유지).
+const blankUnlessMaybeOwn = (text, surveys) => {
+  if (!surveys.mayBeOwn) return "";
+  let out = "";
+  for (let i = 0; i < text.length; i++) out += text[i] === "\n" || surveys.mayBeOwn(i) ? text[i] : " ";
+  return out;
+};
 
 export function reviewSources({ article, pdfs, kind, wirelessPercentage, siblings = [] }) {
   const text = article.text || "";
@@ -265,8 +272,15 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
         const findName = source => item.id === "agency"
           ? findNameInArticle(source, registered.core, /조사기관|여론조사|전문기관|의뢰로|실시|조사(?:했|한|를|결과|에서)/, NAME_CONDUCTED)
           : findNameInArticle(source, registered.core, /의뢰/);
-        const found = findName(view);
+        let found = findName(view);
         if (!found && surveys.active) otherNameAnchor = findName(text);
+        // 이름 자체가 등록된 기관·의뢰자 이름과 같고, 그 문장이 이번 조사일 수도 있는 곳(같은 기관의 두 조사를 함께 말한 문장)이면
+        // 어느 조사 것이든 이름은 맞다(2026-12-03 굿모닝충청: 여론조사꽃 ARS·전화면접).
+        // 이번 조사 구간에는 '(출처 : 여론조사 꽃)' 같은 사진 설명만 있을 때도 마찬가지다.
+        if (surveys.active && !found?.introduced) {
+          const shared = findName(blankUnlessMaybeOwn(text, surveys));
+          if (shared?.introduced) { found = shared; otherNameAnchor = null; }
+        }
         namePdf = findPdfQuote(pdfs, registered.raw, "registration");
         if (found && !found.introduced) {
           nameAnchor = found;

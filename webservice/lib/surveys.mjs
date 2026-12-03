@@ -211,11 +211,14 @@ export function surveySpans(text, own, siblings = []) {
   // 넣은 조사 중 기사에 나온 것이 하나뿐이면 기사 전체가 그 조사다.
   if (appearing.size === 1) {
     const single = appearing.has(0) ? "own" : "other";
-    return { active: true, single, at: () => single, ownText: single === "own" ? text : blank(text), identify, others };
+    return { active: true, single, at: () => single, mayBeOwn: () => single === "own", ownText: single === "own" ? text : blank(text), identify, others };
   }
-  if (!appearing.size) return { active: true, single: null, at: () => "unclear", ownText: blank(text), identify, others };
+  if (!appearing.size) return { active: true, single: null, at: () => "unclear", mayBeOwn: () => true, ownText: blank(text), identify, others };
   const ranges = buildRanges(text, sentences, markers);
   const at = index => ownerOf(ranges.find(range => index >= range.start && index < range.end)?.owners);
+  // 아직 하나로 좁혀지지 않았지만 이번 조사가 후보에 든 곳(예: 같은 기관의 두 조사를 함께 말한 '여론조사 꽃의 … 결과').
+  // 어느 조사인지 전혀 모르는 곳(owners 없음)도 이번 조사일 수 있다.
+  const mayBeOwn = index => { const owners = ranges.find(range => index >= range.start && index < range.end)?.owners; return !owners || owners.has(0); };
   const ownText = ranges.map(({ start, end, owners }) => ownerOf(owners) === "own" ? text.slice(start, end) : blank(text.slice(start, end))).join("");
-  return { active: true, single: null, at, ownText, identify, others };
+  return { active: true, single: null, at, mayBeOwn, ownText, identify, others };
 }
