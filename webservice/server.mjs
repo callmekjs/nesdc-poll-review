@@ -59,6 +59,15 @@ db.exec(`CREATE TABLE IF NOT EXISTS notes (
     FOREIGN KEY(review_id) REFERENCES reviews(id)
   );`);
 if (!db.prepare("PRAGMA table_info(notes)").all().some(row => row.name === "delivered_at")) db.exec("ALTER TABLE notes ADD COLUMN delivered_at TEXT");
+// 기사 가져오기에 실패했거나 본문이 아주 짧았던 주소(2026-12-03 담당자 요청: "실패 뜨는 url들 저장했다가 알려달라고 할 때 알려줘").
+db.exec(`CREATE TABLE IF NOT EXISTS failed_urls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, url TEXT NOT NULL, reason TEXT NOT NULL
+  );`);
+const SHORT_ARTICLE = 300;
+function rememberFailedUrl(url, reason) {
+  try { db.prepare("INSERT INTO failed_urls (created_at, url, reason) VALUES (?, ?, ?)").run(new Date().toISOString(), String(url).slice(0, 2000), String(reason).slice(0, 500)); }
+  catch (error) { console.error("[failed-urls]", error.message); }
+}
 // 정답지(2026-11-26): 결과통계표(_3)가 없는 조사의 결과 수치를 대조할, 담당자가 이미 확인한 같은 조사의 기사·사진.
 // 등록번호별로 저장하고 다음 검토에 자동으로 쓴다(lib/answersheet.mjs).
 db.exec(`CREATE TABLE IF NOT EXISTS answer_sheets (
@@ -459,7 +468,14 @@ app.post("/api/reviews", async (req, res) => {
       }
     };
     const readArticle = async () => {
-      if (articleUrl) return { ...(await captureUrl(articleUrl)), url: articleUrl, source: "url-copy" };
+      if (articleUrl) {
+        let captured;
+        try { captured = await captureUrl(articleUrl); }
+        catch (error) { rememberFailedUrl(articleUrl, error.message); throw error; }
+        const length = captured.text.replace(/\s+/g, "").length;
+        if (length < SHORT_ARTICLE) rememberFailedUrl(articleUrl, `본문이 ${length}자뿐이었습니다(본문을 제대로 못 읽었을 수 있음). 검토는 계속했습니다.`);
+        return { ...captured, url: articleUrl, source: "url-copy" };
+      }
       if (articleUploads.articlePdf) {
         const extracted = await pdfExtract(articleUploads.articlePdf);
         // 기사 PDF는 자르지 않는다: 쪽 정보(pages)와 글 위치가 함께 쓰이고, 인쇄본은 옆 칸 제목이 본문 사이에 끼기 쉽다.
@@ -539,6 +555,13 @@ app.post("/api/reviews", async (req, res) => {
   finally { if (progressId) setTimeout(() => progress.delete(progressId), 60_000).unref(); }
 });
 
+app.get("/api/failed-urls", (_req, res) => {
+  res.json(db.prepare("SELECT id, created_at, url, reason FROM failed_urls ORDER BY id DESC LIMIT 300").all());
+});
+app.delete("/api/failed-urls", (_req, res) => {
+  const info = db.prepare("DELETE FROM failed_urls").run();
+  res.json({ deleted: info.changes });
+});
 app.get("/api/reviews", (_req, res) => {
   res.json(db.prepare("SELECT id, created_at, registration_number, article_url, kind, model FROM reviews ORDER BY created_at DESC LIMIT 100").all());
 });
