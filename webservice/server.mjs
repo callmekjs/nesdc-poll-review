@@ -384,7 +384,7 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
       findings.push(...checkedImages.findings);
       suggestion.imageCheck = { state: imageRead.state, model: imageRead.model, usage: imageRead.usage, reason: imageRead.reason, ...checkedImages.stats };
     }
-    // AI가 고른 칸의 값이 기사 숫자와 같을 때만 초록(AI 확인)으로 바꾼다.
+    // AI가 고른 칸의 값이 기사 숫자와 같으면 초록(AI 확인). 다르면 회색, 단 프로그램이 줄·칸을 직접 확인한 경우만 빨강(D2).
     const checked = applyAiCellPicks(findings, confirm.picks, confirm.tables, article.text);
     suggestion.numberCheck = { state: confirm.state, model: confirm.model, asked: confirm.asked, failed: confirm.failed || 0,
       usage: confirm.usage, reason: confirm.reason, ...checked };

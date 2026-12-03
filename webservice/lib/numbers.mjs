@@ -1651,7 +1651,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       : ["listed", "far", "default-doubt", "loose"].includes(pick.rowSource) ? "어느 집단(행)의 수치인지 확실하지 않아 오류로 단정하지 않았습니다."
       : sameColumnElsewhere.length ? `기사 값이 같은 열의 다른 행(${sameColumnElsewhere[0].row_label || sameColumnElsewhere[0].row}) 값과 같아, 행 연결이 틀렸을 수 있습니다.`
       : "문장에 하위집단 표현이 있어 비교한 행이 맞는지 확실하지 않습니다.";
+    // D2(2026-12-03): 의심이 '다른 표에도 같은 값'(crossTable) 하나뿐이면(나란히 적은 응답 이름 순서로 고른 열은 허용) 표시해 둔다. AI가 같은 칸을 고르고 같은 열의
+    // 이웃 숫자가 같은 표에서 일치하면 빨강으로 할 수 있다(lib/aicells.mjs redAnchor).
+    const onlyCrossTable = crossTable && !confident && !withinPdfRounding && !guarded && !pick.partyless && !viaMeaning && !altTable
+      && !otherLabel && !mentionedRowMatch && !(weakColumn && pick.columnVia !== "list") && !otherTitle && !duplicateRow && !otherPoll && ["explicit", "listed"].includes(pick.rowSource);
     return push({ pdf, expected: cell.raw, difference: diff, comparisonReason: confident ? "pdf_rounding" : "cell_connection_uncertain",
+      ...(onlyCrossTable ? { doubt: "cross_table" } : {}),
       detail: `${head} — 차이 ${Number(diff.toFixed(3))}${number.unit}. ${why}${rowNote}` });
   });
   for (const later of confirmLater) {

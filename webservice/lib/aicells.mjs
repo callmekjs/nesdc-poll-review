@@ -1,6 +1,7 @@
 // 'AI 확인 초록'(2026-11-22): 규칙으로 칸을 확정하지 못한 회색 % 수치에 대해 AI가 결과통계표의
 // 표·행·열 이름만 보고 칸을 고르면(값은 보여 주지 않음), 프로그램이 그 칸의 실제 값을 다시 읽어
-// 기사 숫자와 같을 때만 초록으로 바꾼다. 값이 다르면 회색을 유지하고 위치만 알려 준다(빨강 금지).
+// 기사 숫자와 같을 때만 초록으로 바꾼다. 값이 다르면 회색을 유지하고 위치만 알려 준다.
+// 예외 D2(2026-12-03): 프로그램이 줄·열·표를 직접 확인한 경우만 빨강(redAnchor).
 
 // AI에게 맡길 회색 사유. 어림값·다른 조사·교차 집단·등록현황 값처럼 결과표 한 칸과 맞출 수 없는
 // 사유는 제외한다(그런 숫자를 우연히 같은 값의 칸에 붙이면 거짓 초록이 된다).
@@ -92,10 +93,47 @@ function unanchoredParty(table, column, finding, sentences, articleText) {
     && !found(SHORT_PARTY[base] || [], shortPartyMention);
 }
 
+// D2(2026-12-03 담당자 결정, "60대 38.3%는 38.6이어야 해 빨강이 와야 해"): AI가 고른 칸의 값이 다를 때 빨강으로 하는 조건.
+// AI 말만 믿지 않고 프로그램이 다음을 모두 확인한다. 하나라도 어긋나면 null(회색 유지).
+//  ① 숫자 바로 앞(같은 문장)에 나온 마지막 줄 이름이 고른 줄이다("60대도 8.1%포인트 하락한 38.3%")
+//  ② 같은 문장이나 앞 문장(같은 문단)의 다른 숫자가 규칙으로 같은 표·같은 열·다른 줄 칸과 일치(초록)했다("50대 … 43.4%")
+//  ③ 그 표 어디에도 기사 값과 같은 칸이 없다(다른 칸 값을 옮겨 적은 것이면 칸을 잘못 고른 것일 수 있다)
+//  ④ % 숫자이고(사람 수는 D4: 빨강 금지), 뒤에 "에서/→"가 붙은 지난 값이 아니다
+// 규칙 판정은 표 이름을 "table/12:0", AI 표 목록은 "12:0"으로 적는다.
+const sameTable = (a, b) => String(a ?? "").replace(/^table\//, "") === String(b ?? "").replace(/^table\//, "");
+const RED_REASONS = new Set(["unresolved_cell", "unresolved_response", "ambiguous_question", "cell_location_unverified"]);
+function redAnchor(finding, cell, table, findings, sentences, articleText) {
+  if (!articleText || !PERCENT.test(finding.article.quote)) return null;
+  if (!RED_REASONS.has(finding.comparisonReason) && !(finding.comparisonReason === "cell_connection_uncertain" && finding.doubt === "cross_table")) return null;
+  if (/^\s*(?:에서|→|->|⇒|~)/.test(articleText.slice(finding.article.end, finding.article.end + 4))) return null;
+  const value = quoteValue(finding.article.quote);
+  if (table.cells.some(c => c.unit === "%" && matchesDisplayedValue(c.value, value, null))) return null;
+  const at = sentences.findIndex(s => finding.article.start >= s.start && finding.article.start < s.end);
+  if (at < 0) return null;
+  // ① 숫자 앞 글자에서 가장 늦게 나온 줄 이름(같은 위치면 긴 이름)
+  const before = squeeze(articleText.slice(sentences[at].start, finding.article.start));
+  let last = null;
+  for (const name of table.rows) {
+    const form = squeeze(name.replace(/#\d+$/, ""));
+    const i = form ? before.lastIndexOf(form) : -1;
+    if (i >= 0 && (!last || i + form.length > last.end || (i + form.length === last.end && form.length > last.length)))
+      last = { name, end: i + form.length, length: form.length };
+  }
+  if (!last || last.name !== cell.row) return null;
+  // ② 같은 표·같은 열·다른 줄의 규칙 초록 이웃
+  const paragraph = sentences[at].paragraph;
+  // 이웃은 규칙 초록이거나, AI가 칸을 고르고 프로그램이 값이 같음을 확인한 초록(소수점 있는 값만 — 우연히 같을 일이 적다).
+  return findings.findLast(f => f !== finding && f.status === "충족·일치" && f.article && f.pdf?.role === "statistics"
+    && (!f.aiConfirmed || /\.\d/.test(f.article.quote))
+    && sameTable(f.pdf.tableId, table.key) && squeeze(f.pdf.column) === squeeze(cell.column) && squeeze(f.pdf.row) !== squeeze(cell.row) && f.article.start < finding.article.start
+    && (() => { const j = sentences.findIndex(s => f.article.start >= s.start && f.article.start < s.end);
+      return (j === at || j === at - 1) && sentences[j].paragraph === paragraph; })()) || null;
+}
+
 // AI가 고른 칸을 검증해 적용한다. picks: [{id, table_id, row, column}]
 // articleText를 주면 정당 칸 이름 확인(unanchoredParty)도 한다.
 export function applyAiCellPicks(findings, picks, tables, articleText = "") {
-  const stats = { confirmed: 0, mismatched: 0, unusable: 0, duplicate: 0, unanchored: 0 };
+  const stats = { confirmed: 0, mismatched: 0, red: 0, unusable: 0, duplicate: 0, unanchored: 0 };
   const sentences = articleText ? segments(articleText) : [];
   const eligible = new Set(aiConfirmTargets(findings).map(f => f.id));
   const resolved = [];
@@ -141,7 +179,7 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "") {
     }
     const pdf = { role: "statistics", page: cell.page, rect: cell.rect, quote: cell.raw, method: "text",
       table: table.title, tableId: table.key, row, column: cell.column };
-    resolved.push({ finding, cell, pdf, where: `${table.title} / ${row} / ${cell.column}, ${cell.page}쪽`,
+    resolved.push({ finding, cell, pdf, table, row, where: `${table.title} / ${row} / ${cell.column}, ${cell.page}쪽`,
       same: matchesDisplayedValue(cell.value, quoteValue(finding.article.quote), null) });
   }
   // "장동혁 7.5% 조국 7.5%"처럼 같은 값이 나란히 있으면, AI가 두 숫자를 한 칸에 붙여도 값 비교로는
@@ -159,7 +197,8 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "") {
   };
   const sentenceOf = f => sentences.findIndex(s => f.article.start >= s.start && f.article.start < s.end);
   const namedTwice = (a, b, column) => Boolean(articleText) && sentenceOf(a) !== sentenceOf(b) && namedBefore(a, column) && namedBefore(b, column);
-  for (const { finding, cell, pdf, where, same } of resolved) {
+  // 값이 같은 칸(초록)을 먼저 처리한다: 방금 초록이 된 이웃 숫자도 D2 빨강의 근거가 될 수 있다.
+  for (const { finding, cell, pdf, table, row, where, same } of [...resolved].sort((a, b) => b.same - a.same)) {
     const clash = same && users.some(u => u.finding !== finding && u.key === cellKey(pdf)
       && Math.abs(u.finding.article.start - finding.article.start) <= NEARBY && !namedTwice(u.finding, finding, pdf.column));
     if (same && !clash) {
@@ -167,6 +206,15 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "") {
         comparisonReason: undefined, ruleDetail: finding.detail,
         detail: `AI 확인 일치: 기사 ${finding.article.quote} ↔ 결과통계표 ${where} ${cell.raw}. AI가 문맥으로 칸을 고르고, 프로그램이 그 칸의 값이 같음을 확인했습니다.` });
       stats.confirmed++;
+      continue;
+    }
+    const anchor = !same && !clash && redAnchor(finding, cell, table, findings, sentences, articleText);
+    if (anchor) {
+      const neighbor = articleText.slice(anchor.article.start, anchor.article.end);
+      Object.assign(finding, { status: "수치 불일치", aiRed: true, pdf, aiCell: pdf, expected: cell.raw,
+        difference: Math.abs(quoteValue(finding.article.quote) - cell.value), comparisonReason: undefined, ruleDetail: finding.detail,
+        detail: `기사 ${finding.article.quote} ↔ 결과통계표 ${where} ${cell.raw}로 다릅니다. 문장의 '${row}'와 같은 문장·앞 문장의 ${neighbor}(같은 표·같은 열의 '${anchor.pdf.row}' 칸과 일치)로 칸을 확인했고, 그 표 어디에도 ${finding.article.quote}와 같은 값이 없습니다.` });
+      stats.red++;
       continue;
     }
     finding.aiCell = pdf;
