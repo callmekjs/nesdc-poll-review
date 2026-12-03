@@ -365,19 +365,16 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   }).catch(error => ({ state: "unavailable", reason: String(error.message || error), pages: [], cells: 0, adopted: 0 }))) : null;
   const ai = await timed("ai", async () => {
     const numericExamples = process.env.NESDC_AI_NUMBER_EVIDENCE === "1" && process.env.OPENAI_API_KEY ? verifiedNumericExamples() : [];
-    // 결과통계표가 없으면 저장된 정답지와 회색 % 수치를 대조한다(정답지가 없으면 건너뜀).
-    const answer = !pdfs.statistics && answerSheets.length ? tagAnswerSheets(answerSheets) : null;
+    // 저장된 정답지와 회색 % 수치를 대조한다(정답지가 없으면 건너뜀). D3(2026-12-03): 결과통계표가 있어도 _3으로 못 맞춘
+    // 회색·연보라 숫자는 정답지와 대조한다(초록만, 다르면 회색). AI 칸 고르기와 동시에 묻고, 적용은 칸 고르기 뒤에 한다.
+    const answerOpts = { withStatistics: Boolean(pdfs.statistics), statisticsCells: pdfs.statistics?.table_values || [] };
+    const answer = answerSheets.length ? tagAnswerSheets(answerSheets) : null;
     // 작업별 시간(ai_*)도 남겨, 어느 AI 작업이 가장 오래 걸리는지 볼 수 있게 한다.
     const [suggestion, numeric, confirm, imageRead, answerPick] = await Promise.all([
       evidence, timed("ai_numeric", () => suggestNumericEvidence(aiArticle, findings, numericExamples)),
       timed("ai_confirm", () => confirmNumbersWithAi(aiArticle, findings, pdfs)), imageReading,
-      answer ? timed("ai_answer", () => matchAnswerSheet(article, answerTargets(findings, answer.numbers), answer.tagged)) : null,
+      answer ? timed("ai_answer", () => matchAnswerSheet(article, answerTargets(findings, answer.numbers, answerOpts), answer.tagged)) : null,
     ]);
-    if (answer) {
-      const checked = applyAnswerPicks(findings, answerPick.picks, answerSheets, answer.numbers, article.text);
-      suggestion.answerCheck = { state: answerPick.state, model: answerPick.model, asked: answerPick.asked, failed: answerPick.failed || 0,
-        usage: answerPick.usage, reason: answerPick.reason, sheets: answerSheets.length, ...checked };
-    }
     // 그림 숫자는 표의 칸과 값이 같을 때만 초록, 달라도 회색이다(빨강 금지).
     if (article.images?.length) {
       const checkedImages = applyImageReadings(article.images, imageRead.answers, pdfs, article.text, spans);
@@ -388,6 +385,11 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     const checked = applyAiCellPicks(findings, confirm.picks, confirm.tables, article.text);
     suggestion.numberCheck = { state: confirm.state, model: confirm.model, asked: confirm.asked, failed: confirm.failed || 0,
       usage: confirm.usage, reason: confirm.reason, ...checked };
+    if (answer) {
+      const answered = applyAnswerPicks(findings, answerPick.picks, answerSheets, answer.numbers, article.text, answerOpts);
+      suggestion.answerCheck = { state: answerPick.state, model: answerPick.model, asked: answerPick.asked, failed: answerPick.failed || 0,
+        usage: answerPick.usage, reason: answerPick.reason, sheets: answerSheets.length, withStatistics: answerOpts.withStatistics, ...answered };
+    }
     if (numeric.length) {
       suggestion.suggestions.push(...numeric);
       suggestion.state = "used";
@@ -454,11 +456,13 @@ app.post("/api/reviews", async (req, res) => {
       }
       return { text: await readSavedHtml(articleUploads.articleHtml.raw.toString("utf8")), title: articleUploads.articleHtml.name, source: "html" };
     };
-    // 정답지(선택, 2026-11-26): 결과통계표(_3)가 없는 조사가 정확히 하나일 때만 받는다(어느 조사의 정답지인지 분명하게).
+    // 정답지(선택, 2026-11-26): 어느 조사의 정답지인지 분명할 때만 받는다 — 결과통계표(_3)가 없는 조사가 정확히 하나이거나,
+    // 조사가 하나뿐일 때(D3 2026-12-03: _3이 있어도 _3에 없는 숫자를 정답지와 대조한다).
     const wantsAnswer = Boolean(answerInput && (answerInput.url || answerInput.images?.length));
-    const answerSurvey = surveyFiles.findIndex(survey => !survey.statistics);
-    if (wantsAnswer && (answerSurvey < 0 || surveyFiles.filter(survey => !survey.statistics).length > 1)) {
-      throw new Error("정답지는 결과통계표(_3)가 없는 조사가 하나일 때만 넣을 수 있습니다. _3이 없는 조사를 하나씩 나누어 검토해 주세요.");
+    const withoutStats = surveyFiles.filter(survey => !survey.statistics).length;
+    const answerSurvey = withoutStats === 1 ? surveyFiles.findIndex(survey => !survey.statistics) : surveyFiles.length === 1 ? 0 : -1;
+    if (wantsAnswer && answerSurvey < 0) {
+      throw new Error("한 기사에 조사가 여럿이면 정답지는 결과통계표(_3)가 없는 조사가 하나일 때만 넣을 수 있습니다. 조사를 하나씩 나누어 검토해 주세요.");
     }
     if (wantsAnswer && answerInput.url && articleUrl && safeUrl(answerInput.url) === articleUrl) throw new Error("정답지 주소가 검토할 기사 주소와 같습니다. 이미 확인한 다른 기사의 주소를 넣어 주세요.");
     const pdfJobs = surveyFiles.flatMap((survey, k) => PDF_ROLES.filter(role => survey[role]).map(role => ({ k, role, file: survey[role] })));
@@ -481,7 +485,7 @@ app.post("/api/reviews", async (req, res) => {
     if (answerBuilt && answerBuilt.sha === createHash("sha256").update(article.text).digest("hex")) throw new Error("정답지 내용이 검토할 기사와 같습니다. 이미 확인한 다른 기사를 넣어 주세요.");
     if (answerBuilt && !profiles[answerSurvey].number) throw new Error("등록현황에서 등록번호를 읽지 못해 정답지를 저장할 수 없습니다.");
     const answerSaved = answerBuilt ? saveAnswerSheet(profiles[answerSurvey].number, answerBuilt) : null;
-    const sheetsFor = k => surveyPdfs[k].statistics ? [] : answerSheetsFor(profiles[k].number, article);
+    const sheetsFor = k => answerSheetsFor(profiles[k].number, article);
     // 화면에서 고른 AI 모델로 이 검토의 AI 단계(쪽 읽기·칸 고르기·그림 숫자·근거 찾기)를 모두 돌린다.
     const reviewed = await withModel(aiModel, () => mapLimit(surveyPdfs, 2, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, statisticsFile: surveyFiles[k].statistics, profile: profiles[k],
       siblings: profiles.filter((_, other) => other !== k), kind, wirelessPercentage, priorCases, timed, answerSheets: sheetsFor(k) })));

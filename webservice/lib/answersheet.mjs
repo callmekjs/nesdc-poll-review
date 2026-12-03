@@ -79,11 +79,25 @@ export function tagAnswerSheets(sheets) {
   return { tagged: tagged.slice(0, ANSWER_LIMITS.chars), numbers };
 }
 
-// 정답지와 대조할 숫자: 결과통계표가 없어 회색이 된 이번 조사의 % 수치.
+// 정답지와 대조할 숫자: 결과통계표가 없어 회색이 된 이번 조사의 % 수치(결과통계표가 있으면 아래 D3).
 // 숫자가 아주 많은 기사(2026-12-01 디지털타임스 17386, 190개)는 앞 80개만 묻고 나머지는 묻지도 않았다.
 // 정답지 숫자(numbers)를 주면 80개 뒤에서도 정답지에 같은 값이 있는 숫자는 더 묻는다. 이 숫자들은 초록만 될 수 있다.
-export function answerTargets(findings, numbers = []) {
-  const all = findings.filter(f => f.id.startsWith("number-") && f.comparisonReason === "statistics_unavailable" && f.article
+// D3(2026-12-03 담당자 결정): 결과통계표가 있으면(withStatistics) _3으로 맞추지 못한 회색·연보라(PDF에 없음) % 수치가 대상이다.
+// 어림값("약 40%")·등록현황 값은 빼고, 다른 조사 탭의 숫자(scope other)도 뺀다.
+const SKIP_WITH_STATISTICS = new Set(["approximate_expression", "registration_value_unavailable", "poll_scope_uncertain"]);
+// "_3에 없는 숫자"만: 연보라(지난 시점·다른 조사 값)이거나, 같은 값이 결과통계표 % 칸 어디에도 없는 % 숫자.
+// 2026-12-03 실측(시민일보 17388): 제목 "지원론 16.5%"(전체는 32.5, 16.5는 무당층 줄)를 AI가 정답지의 "무당층에서도 지원론
+// 16.5%"와 짝지어 거짓 초록이 됐다. _3에 같은 값이 있는 숫자는 _3의 판단(회색)을 정답지가 덮지 않는다. %p는 연보라만.
+function targetWithStatistics(f, cells) {
+  if (f.status !== "추가 확인 필요" || f.registrationField || SKIP_WITH_STATISTICS.has(f.comparisonReason)) return false;
+  if (f.outsidePdf) return true;
+  const [, raw, unit] = TARGET.exec(f.article.quote) || [];
+  return unit === "%" && !cells.some(c => c.unit === "%" && matchesDisplayedValue(c.value, Number(raw), decimalsOf(raw)));
+}
+// statisticsCells: 결과통계표의 칸 값(table_values). withStatistics일 때 필요하다.
+export function answerTargets(findings, numbers = [], { withStatistics = false, statisticsCells = [] } = {}) {
+  const all = findings.filter(f => f.id.startsWith("number-") && f.article && TARGET.test(f.article.quote || "")
+    && (withStatistics ? targetWithStatistics(f, statisticsCells) : f.comparisonReason === "statistics_unavailable")
     && TARGET.test(f.article.quote || "") && (!f.scope || f.scope === "own"));
   const extra = all.slice(ANSWER_LIMITS.targets).filter(f => {
     const [, raw, unit] = TARGET.exec(f.article.quote);
@@ -99,9 +113,10 @@ export function answerSnippet(sheets, ref, before = 40, after = 15) {
 }
 
 // AI가 고른 짝을 확인해 판정을 바꾼다. picks: [{id, ref}] (ref는 "r12" 또는 빈 문자열)
-export function applyAnswerPicks(findings, picks, sheets, numbers, articleText = "") {
+// withStatistics: 결과통계표가 있는 검토(D3). 정답지는 초록만 줄 수 있고, 값이 다르면 회색으로 두고 정답지 값을 알려 준다.
+export function applyAnswerPicks(findings, picks, sheets, numbers, articleText = "", { withStatistics = false, statisticsCells = [] } = {}) {
   const stats = { confirmed: 0, mismatched: 0, held: 0, unusable: 0, duplicate: 0 };
-  const eligible = new Map(answerTargets(findings, numbers).map((f, k) => [f.id, { extra: k >= ANSWER_LIMITS.targets }]));
+  const eligible = new Map(answerTargets(findings, numbers, { withStatistics, statisticsCells }).map((f, k) => [f.id, { extra: k >= ANSWER_LIMITS.targets }]));
   const byRid = new Map(numbers.map(n => [n.rid, n]));
   const resolved = [];
   for (const pick of picks || []) {
@@ -150,6 +165,13 @@ export function applyAnswerPicks(findings, picks, sheets, numbers, articleText =
     }
     // 기사 숫자의 이름이 정답지 숫자의 이름과 겹쳐야 같은 항목이라고 믿는다.
     // 기사 값과 같은 값이 정답지 다른 곳에 있고 그 이름도 기사와 겹치면 AI가 짝을 잘못 지었을 수 있다.
+    if (withStatistics) {
+      finding.detail += ` ${where}에는 같은 항목이 ${ref.raw}("${snippet}")로 보여 기사(${finding.article.quote})와 다릅니다. `
+        + "결과통계표에 없는 숫자이고 정답지는 다른 기사라 빨강으로 단정하지 않습니다. 직접 확인하세요.";
+      finding.answerDiffers = true;
+      stats.held++;
+      continue;
+    }
     const mine = labelStems(articleText, finding.article.start, finding.article.end);
     const unlabeled = !shares(refStems(sheets, ref), mine);
     const elsewhere = numbers.some(n => n !== ref && n.unit === r.unit && matchesDisplayedValue(n.value, r.value, r.decimals) && shares(refStems(sheets, n), mine));
