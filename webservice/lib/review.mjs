@@ -124,7 +124,8 @@ function registeredName(pdfs, id) {
   return core.length >= 2 ? { raw, core } : null;
 }
 // "여론조사꽃이 지난 20일부터 … 실시한"처럼 이름이 같은 문장의 주어로 조사를 실시한 경우도 소개로 본다.
-const NAME_CONDUCTED = /^(?:이|가|은|는)[^.!?]{0,60}?(?:실시|진행)(?:한|했|하였|됐|되었)/;
+// "여론조사 꽃의 ARS 자동응답조사는 전국 … 1008명을 대상으로 … 실시했다"처럼 '○○의 (방법) 조사는 … 실시'도 조사 소개다(2026-12-03 굿모닝충청).
+const NAME_CONDUCTED = /^(?:이|가|은|는|의[^.!?]{0,20}?조사(?:는|은|가))[^.!?]{0,60}?(?:실시|진행)(?:한|했|하였|됐|되었)/;
 function findNameInArticle(text, core, cue, conducted = null) {
   let compact = "";
   const map = [];

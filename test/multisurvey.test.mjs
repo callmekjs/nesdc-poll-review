@@ -245,4 +245,30 @@ assert.equal(judged(ars, [catiProfile]).find(item => item.id === "check-date").s
   assert.ok(view.includes("리서치뷰"), JSON.stringify(view));
 }
 
+// 2026-12-03 굿모닝충청: 리얼미터 ARS(1003명)·여론조사꽃 ARS(1008명)·여론조사꽃 전화면접(1004명) 세 조사.
+// 'ARS'·'여론조사꽃'은 각각 두 조사에 해당하지만, 둘이 겹치는 조사(꽃 ARS)로 좁혀 나눈다. 좁혀지지 않으면 어느 조사인지 모름.
+{
+  const realmeter = { number: "17383", modes: ["ARS"], sample: 1003, names: ["리얼미터", "아시아경제"] };
+  const flowerArs = { number: "17385", modes: ["ARS"], sample: 1008, names: ["여론조사꽃"] };
+  const flowerCati = { number: "17384", modes: ["전화면접"], sample: 1004, names: ["여론조사꽃"] };
+  const text = "리얼미터 조사에서 민주당은 31.8%였다. 조사 방법은 ARS 자동응답조사이며 응답률은 2.9%이다.\n\n"
+    + "같은 날 발표된 여론조사 꽃의 조사 결과에서도 하락했다. ARS 자동응답조사의 경우 민주당 지지율은 36.6%에 그쳤다. 전화면접조사 또한 민주당 지지율은 38.1%를 기록했다.\n\n"
+    + "여론조사 꽃 ARS 자동응답조사의 경우 당선 당시 45.9%였다.\n\n"
+    + "ARS 조사에서는 민주당이 40.0%였다.";
+  const at = (own, siblings, quote) => surveySpans(text, own, siblings).at(text.indexOf(quote));
+  assert.equal(at(flowerArs, [realmeter, flowerCati], "36.6%"), "own");
+  assert.equal(at(flowerArs, [realmeter, flowerCati], "38.1%"), "other");
+  assert.equal(at(flowerArs, [realmeter, flowerCati], "2.9%"), "other", "리얼미터 문단의 ARS는 리얼미터");
+  assert.equal(at(realmeter, [flowerArs, flowerCati], "2.9%"), "own");
+  assert.equal(at(flowerCati, [realmeter, flowerArs], "36.6%"), "other", "전화면접 조사와 비교하지 않는다(거짓 빨강 방지)");
+  assert.equal(at(flowerCati, [realmeter, flowerArs], "38.1%"), "own");
+  const named = surveySpans(text, flowerArs, [realmeter, flowerCati]);
+  assert.ok(named.ownText.includes("여론조사 꽃 ARS"), "이름과 ARS가 붙은 절은 이름부터 그 조사");
+  // 앞 문맥 없이 'ARS'만 → 리얼미터인지 꽃 ARS인지 모름(빨강 대상 아님)
+  const bare = "ARS 조사에서는 민주당이 40.0%였다.\n\n리얼미터 조사는 1003명, 여론조사꽃 전화면접 조사는 1004명이 대상이다.";
+  assert.equal(surveySpans(bare, flowerArs, [realmeter, flowerCati]).at(bare.indexOf("40.0%")), "unclear");
+  assert.equal(named.identify("여론조사꽃 ARS"), "own");
+  assert.equal(named.identify("여론조사꽃"), null);
+}
+
 console.log("multi-survey tests passed");

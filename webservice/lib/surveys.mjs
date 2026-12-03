@@ -50,20 +50,38 @@ function sampleWords(sample) {
   return new RegExp(`(?<![\\d,])(?:${comma}${korean})\\s*명`, "g");
 }
 
+// 표지 하나가 여러 조사에 해당할 수도 있다(2026-12-03 굿모닝충청: 리얼미터 ARS·여론조사꽃 ARS·여론조사꽃 전화면접).
+// 그런 표지는 버리지 않고 '후보 조사 묶음'(owners)으로 남겨, 앞뒤 표지와 겹치는 조사로 좁힌다
+// ('여론조사꽃'{17384·17385} + 'ARS'{17383·17385} → 17385). 끝까지 하나로 좁혀지지 않으면 어느 조사인지 모름이다.
+// 모든 조사에 해당하는 표지는 구분에 쓸모가 없어 넣지 않는다.
 function findMarkers(text, surveys) {
   const markers = [];
-  const add = (regex, owner) => { for (const m of text.matchAll(regex)) markers.push({ at: m.index, end: m.index + m[0].length, owner }); };
+  const add = (regex, owners) => {
+    if (!owners.length || owners.length === surveys.length) return;
+    for (const m of text.matchAll(regex)) markers.push({ at: m.index, end: m.index + m[0].length, owners: new Set(owners) });
+  };
+  const indexes = surveys.map((_, k) => k);
   const useNames = surveys.filter(survey => survey.names).length > 1;
-  surveys.forEach((survey, owner) => {
-    const others = surveys.filter((_, k) => k !== owner);
-    if (survey.modes.length === 1 && !others.some(other => other.modes.includes(survey.modes[0]))) add(MODE_WORDS[survey.modes[0]], owner);
-    if (survey.sample && !others.some(other => other.sample === survey.sample)) add(sampleWords(survey.sample), owner);
-    if (useNames) for (const name of survey.names || []) {
-      if (name.length >= 2 && !others.some(other => other.names?.some(o => o.includes(name) || name.includes(o)))) add(new RegExp(looseName(name), "g"), owner);
+  for (const mode of Object.keys(MODE_WORDS)) add(MODE_WORDS[mode], indexes.filter(k => surveys[k].modes.length === 1 && surveys[k].modes[0] === mode));
+  for (const sample of new Set(surveys.map(survey => survey.sample).filter(Boolean))) add(sampleWords(sample), indexes.filter(k => surveys[k].sample === sample));
+  if (useNames) {
+    const names = new Set(surveys.flatMap(survey => (survey.names || []).filter(name => name.length >= 2)));
+    for (const name of names) {
+      add(new RegExp(looseName(name), "g"), indexes.filter(k => surveys[k].names?.some(o => o.includes(name) || name.includes(o))));
     }
-  });
+  }
   return markers.sort((a, b) => a.at - b.at);
 }
+const shared = set => { const s = new Set(set); s.shared = true; return s; };
+// 여러 조사 묶음은 '모두·공통'처럼 함께 말한 경우(shared)에만 그 조사들 모두의 것이다. 아니면 아직 어느 조사인지 모른다.
+const ownerOf = owners => !owners || (owners.size > 1 && !owners.shared) ? "unclear" : owners.has(0) ? "own" : "other";
+// 새 표지가 지금까지의 조사 묶음과 겹치면 겹치는 조사로 좁히고, 겹치지 않으면 새 표지로 바꾼다.
+const narrow = (current, next) => {
+  if (!current || next.shared) return next;
+  const both = [...next].filter(k => current.has(k));
+  if (!both.length) return next;
+  return both.length === current.size ? current : new Set(both);
+};
 
 // 기사에 소개되었지만 PDF가 없는 조사도 구분한다.
 function impliedOthers(text, surveys, sentences) {
@@ -102,14 +120,14 @@ function sentenceMarkers(text, sentence, markers, previousOwners) {
     const at = sentence.start + all.index;
     const start = clauseStart(text, sentence.start, at);
     const listed = inside.filter(m => m.at >= start && m.end <= at);
-    const owners = new Set(listed.map(m => m.owner));
+    const owners = shared(listed.flatMap(m => m.owners.size === 1 ? [...m.owners] : []));
     if (owners.size > 1 && /(?:와|과|및)\s*/.test(text.slice(listed[0].end, listed.at(-1).at))) {
       return [{ at: listed[0].at, owners }, ...inside.filter(m => m.at >= at)];
     }
   }
   for (const m of body.matchAll(SHARED_WORDS)) {
     const end = m.index + m[0].length;
-    const owners = previousOwners.size === 2 && SHARED_AFTER.test(body.slice(end)) ? previousOwners : null;
+    const owners = previousOwners.size === 2 && SHARED_AFTER.test(body.slice(end)) ? shared(previousOwners) : null;
     inside.push({ at: sentence.start + m.index, owners });
   }
   return inside.sort((a, b) => a.at - b.at);
@@ -129,13 +147,13 @@ function buildRanges(text, sentences, markers) {
       paragraphOwners = new Set();
     }
     push(cursor, sentence.start, owners);
-    const previousOwners = owners?.size > 1 ? owners : paragraphOwners.size >= 2 ? paragraphOwners : previousParagraphOwners;
+    const previousOwners = owners?.size > 1 && owners.shared ? owners : paragraphOwners.size >= 2 ? paragraphOwners : previousParagraphOwners;
     const inside = sentenceMarkers(text, sentence, markers, previousOwners);
     let from = sentence.start;
     const mentioned = new Set();
     for (const [index, marker] of inside.entries()) {
-      const next = Object.hasOwn(marker, "owner") ? new Set([marker.owner]) : marker.owners;
-      for (const value of next || []) mentioned.add(value);
+      const next = marker.owners ? narrow(owners, marker.owners) : null;
+      if (next?.size === 1 || next?.shared) for (const value of next) mentioned.add(value);
       if (next === owners || (next && owners && next.size === owners.size && [...next].every(value => owners.has(value)))) continue;
       const first = index === 0;
       const boundary = clauseStart(text, from, marker.at, first ? from : marker.at);
@@ -148,6 +166,8 @@ function buildRanges(text, sentences, markers) {
           push(from, boundary, finished ? owners : null);
           from = boundary;
         }
+      } else if (owners?.size > 1 && !owners.shared && [...next || []].every(k => owners.has(k)) && !RESULT_NUMBER.test(text.slice(from, marker.at))) {
+        // "여론조사 꽃 ARS 자동응답조사의 경우"처럼 후보 묶음 표지 바로 뒤(수치 없이)에서 좁혀지면 앞 표지부터 그 조사다.
       } else {
         push(from, boundary, owners);
         // 다음 표지 앞의 같은 절에 수치가 있으면 어느 조사인지 단정하지 않는다.
@@ -178,12 +198,16 @@ export function surveySpans(text, own, siblings = []) {
   if (!others.length) return INACTIVE(text);
   const surveys = [own, ...others];
   const identify = label => {
-    const owners = new Set(findMarkers(String(label || ""), surveys).map(m => m.owner));
+    const found = findMarkers(String(label || ""), surveys);
+    if (!found.length) return null;
+    const owners = found.reduce((acc, m) => new Set([...acc].filter(k => m.owners.has(k))), found[0].owners);
     if (owners.size !== 1) return null;
     return owners.has(0) ? "own" : "other";
   };
   const markers = findMarkers(text, surveys);
-  const appearing = new Set(markers.map(m => m.owner));
+  // 기사에 나온 조사: 하나로 정해지는 표지가 가리키는 조사들.
+  const appearing = new Set(markers.filter(m => m.owners.size === 1).flatMap(m => [...m.owners]));
+  if (!appearing.size && markers.length) markers.forEach(m => m.owners.forEach(k => appearing.add(k)));
   // 넣은 조사 중 기사에 나온 것이 하나뿐이면 기사 전체가 그 조사다.
   if (appearing.size === 1) {
     const single = appearing.has(0) ? "own" : "other";
@@ -191,10 +215,7 @@ export function surveySpans(text, own, siblings = []) {
   }
   if (!appearing.size) return { active: true, single: null, at: () => "unclear", ownText: blank(text), identify, others };
   const ranges = buildRanges(text, sentences, markers);
-  const at = index => {
-    const owners = ranges.find(range => index >= range.start && index < range.end)?.owners;
-    return owners ? owners.has(0) ? "own" : "other" : "unclear";
-  };
-  const ownText = ranges.map(({ start, end, owners }) => owners?.has(0) ? text.slice(start, end) : blank(text.slice(start, end))).join("");
+  const at = index => ownerOf(ranges.find(range => index >= range.start && index < range.end)?.owners);
+  const ownText = ranges.map(({ start, end, owners }) => ownerOf(owners) === "own" ? text.slice(start, end) : blank(text.slice(start, end))).join("");
   return { active: true, single: null, at, ownText, identify, others };
 }
