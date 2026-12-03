@@ -186,10 +186,27 @@ export function readArticleInPage({ selectors, noise, images }) {
       try { area.querySelectorAll(sel).forEach(el => el.remove()); } catch { /* 지원하지 않는 선택자는 건너뜀 */ }
     }
   };
-  let root = selectors.map(sel => document.querySelector(sel)).find(Boolean);
+  // 링크·목록·메뉴가 아닌 글(문장) 글자 수. 메뉴·관련기사·많이 본 뉴스는 대부분 링크나 목록이다.
+  const LISTY = "a,li,nav,header,footer,aside,script,style,noscript,form,button";
+  const proseOf = area => {
+    let total = 0;
+    const walker = document.createTreeWalker(area, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const el = node.parentElement, inner = el?.closest(LISTY);
+      if (!el || (inner && area.contains(inner))) continue;
+      total += node.textContent.replace(/\s+/g, "").length;
+    }
+    return total;
+  };
+  let root = selectors.map(sel => document.querySelector(sel)).find(Boolean), longest = null;
   if (!root) {
-    const candidates = [...document.querySelectorAll("article"), document.querySelector("main")].filter(Boolean);
-    root = candidates.sort((a, b) => (b.innerText?.length || 0) - (a.innerText?.length || 0))[0];
+    // <article>이 여럿이면 글자가 가장 많은 것이 아니라 '문장 글'이 가장 많은 것을 고른다(2026-12-03 헤럴드경제: 많이 본 뉴스
+    // <article> 2418자가 본문 <article id="articleText"> 729자보다 길었다). 문장 글이 거의 없으면(뉴데일리·에너지경제: <article>이
+    // 모두 목록·카드) 아래의 '긴 글 덩어리' 찾기로 넘어간다.
+    const candidates = [...document.querySelectorAll("article"), document.querySelector("main")].filter(Boolean)
+      .map(el => ({ el, prose: proseOf(el) })).sort((a, b) => b.prose - a.prose);
+    root = candidates[0]?.prose >= 150 ? candidates[0].el : null;
+    if (!root) longest = candidates.map(c => c.el).sort((a, b) => (b.innerText?.length || 0) - (a.innerText?.length || 0))[0] || null;
   }
   // 알려진 위치도 <article>·<main>도 없으면(2026-11-25 국제신문) 페이지 전체 대신, 링크·목록·메뉴가 아닌 긴 글 덩어리가
   // 가장 많이 모인 요소를 본문으로 고른다. 메뉴·관련기사·많이 본 뉴스는 대부분 링크나 목록이라 점수에 들지 않는다.
@@ -208,10 +225,12 @@ export function readArticleInPage({ selectors, noise, images }) {
         if (block.matches("div,section,td,body")) score.set(block, (score.get(block) || 0) + text.length);
       }
     }
-    root = [...score].map(([block, prose]) => {
+    const best = [...score].map(([block, prose]) => {
       const extra = Math.max(0, block.innerText.trim().length - prose);
-      return { block, weight: prose - extra };
-    }).sort((a, b) => b.weight - a.weight || (a.block.contains(b.block) ? 1 : b.block.contains(a.block) ? -1 : 0))[0]?.block || document.body;
+      return { block, weight: prose - extra, prose };
+    }).sort((a, b) => b.weight - a.weight || (a.block.contains(b.block) ? 1 : b.block.contains(a.block) ? -1 : 0))[0];
+    // 긴 글 덩어리도 거의 없으면(문단이 목록 안에 있는 사이트) 예전처럼 가장 긴 <article>을 쓴다.
+    root = (best && best.prose >= 150 ? best.block : longest) || best?.block || document.body;
   } else {
     removeNoise(root);
   }

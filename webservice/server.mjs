@@ -159,7 +159,8 @@ function safeUrl(value) {
   return url.href;
 }
 
-const ARTICLE_SELECTORS = ["#article-view-content-div", "#articleBody", "#article-body", "#articleBodyContents", ".article_body", ".article-veiw-body"];
+// [itemprop="articleBody"]: 웹 표준 본문 표시(2026-12-03 뉴데일리 — 문단이 목록(li) 안에 있어 '긴 글 덩어리' 찾기로는 못 찾았다).
+const ARTICLE_SELECTORS = ["#article-view-content-div", "#articleBody", "#article-body", "#articleBodyContents", ".article_body", ".article-veiw-body", '[itemprop="articleBody"]'];
 
 // 브라우저는 한 번 켜서 계속 쓴다(검토마다 켜면 1~8초가 더 걸린다). 검토마다 새 창(context)을 열고 닫는다.
 let sharedBrowser = null;
@@ -208,7 +209,17 @@ async function captureUrl(url) {
     // 못 찾던 문제를 고침). 본문 안의 관련기사·저작권·광고는 지운다(lib/articletext.mjs).
     // 본문 그림도 함께 보존한다(2026-11-23). 그림 수집이 실패해도 글자 검토는 계속한다.
     await page.evaluate(loadImagesInPage, 2500).catch(() => {});
-    const read = await page.evaluate(readArticleInPage, { selectors: ARTICLE_SELECTORS, noise: NOISE_SELECTORS, images: IMAGE_LIMITS });
+    let read = await page.evaluate(readArticleInPage, { selectors: ARTICLE_SELECTORS, noise: NOISE_SELECTORS, images: IMAGE_LIMITS });
+    // 본문을 페이지가 뜬 뒤 스크립트로 채우는 사이트(2026-12-03 JTBC: 처음엔 "이슈 맨 위로" 8자뿐, 4초 뒤 본문)는
+    // 글이 짧으면 화면 글자가 늘어날 때까지 최대 8초 기다린 뒤 다시 읽는다.
+    if (read.text.trim().length < 300) {
+      const before = await page.evaluate(() => document.body?.innerText.length || 0).catch(() => 0);
+      await page.waitForFunction(n => (document.body?.innerText.length || 0) > n + 300, before, { timeout: 8000 }).catch(() => {});
+      await page.waitForTimeout(800);
+      await page.evaluate(loadImagesInPage, 2500).catch(() => {});
+      const again = await page.evaluate(readArticleInPage, { selectors: ARTICLE_SELECTORS, noise: NOISE_SELECTORS, images: IMAGE_LIMITS });
+      if (again.text.trim().length > read.text.trim().length) read = again;
+    }
     const meta = await page.evaluate(() => ({ title: document.title || "",
       ogTitle: document.querySelector('meta[property="og:title"]')?.content || "",
       outlet: document.querySelector('meta[property="og:site_name"]')?.content || "",

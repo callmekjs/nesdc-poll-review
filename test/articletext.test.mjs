@@ -69,6 +69,32 @@ if (!browser) {
     const separate = await page.evaluate(readArticleInPage, { selectors: [], noise: NOISE_SELECTORS });
     for (const quote of ["1000명", "40%", "50%", "±3.1%p"]) assert.ok(separate.includes(quote), separate);
     assert.ok(!separate.includes("95.0%"), separate);
+    // 2026-12-03 담당자 의견 "왼쪽 기사 화면에 글이 안 나온다"
+    // 헤럴드경제: 많이 본 뉴스 <article>(링크 목록)이 본문 <article>보다 길다 → 문장 글이 많은 본문을 고른다.
+    const links = Array.from({ length: 30 }, (_, k) => `<li><a href="#">많이 본 뉴스 제목 ${k}번 기사는 이렇게 길게 적혀 있습니다</a></li>`).join("");
+    await page.setContent(`<article class="popular_news"><ul>${links}</ul></article>
+      <article id="articleText"><p>더불어민주당 정당지지도가 4년10개월 만에 최저치로 내려오면서 국민의힘과 격차가 벌어졌다.</p>
+      <p>리얼미터 조사에서 민주당은 31.8%, 국민의힘은 42.6%였다. 표본오차는 95% 신뢰수준에서 ±3.1%포인트다.</p>
+      <p>이번 조사는 무선 100% 자동응답 방식으로 진행됐다. 자세한 내용은 중앙선거여론조사심의위원회 홈페이지를 참조하면 된다.</p>
+      <p>리얼미터는 국민의힘 지지율 상승에 대해 여권 내홍과 주가 하락 등에 따른 반사이익으로 풀이된다고 설명했다.</p></article>`);
+    const herald = await page.evaluate(readArticleInPage, { selectors: [], noise: NOISE_SELECTORS });
+    assert.match(herald, /31\.8%/); assert.ok(!herald.includes("많이 본 뉴스"), herald);
+    // 에너지경제: <article>은 모두 짧은 카드, 본문은 그냥 div → 긴 글 덩어리를 찾는다.
+    await page.setContent(`${Array.from({ length: 8 }, (_, k) => `<article class="live-top-news"><a href="#">실시간 뉴스 ${k} 제목입니다</a></article>`).join("")}
+      <div class="view-wrap"><h1>민주 31.8%·국힘 42.6%</h1><div class="view-cont"><p>더불어민주당과 국민의힘 지지율이 10%포인트 이상 벌어졌다는 여론조사 결과가 나왔다.</p>
+      <p>리얼미터 조사에서 민주당은 31.8%, 국민의힘은 42.6%를 기록했다. 응답률은 2.9%다.</p><p>무선 자동응답 방식으로 조사했으며 자세한 내용은 홈페이지를 참조하면 된다.</p>
+      <p>리얼미터는 국민의힘 지지율 상승에 대해 여권 내홍과 주가 하락 등에 따른 반사이익으로 풀이된다고 설명했다.</p></div></div>`);
+    const ekn = await page.evaluate(readArticleInPage, { selectors: [], noise: NOISE_SELECTORS });
+    assert.match(ekn, /응답률은 2\.9%/); assert.ok(!ekn.includes("실시간 뉴스"), ekn);
+    // 뉴데일리: 문단이 목록(li) 안에 있지만 웹 표준 본문 표시(itemprop="articleBody")가 있다.
+    await page.setContent(`<article class="best"><ol>${links}</ol></article><div class="article-body"><div itemprop="articleBody"><ul>
+      <li class="par"><p>리얼미터 조사 결과 민주당은 31.8%, 국민의힘은 42.6%로 나타났다.</p><p>이어 조국혁신당 8.5%, 개혁신당 2.5%였다.</p></li></ul></div></div>`);
+    const newdaily = await page.evaluate(readArticleInPage, { selectors: ['[itemprop="articleBody"]'], noise: NOISE_SELECTORS });
+    assert.match(newdaily, /조국혁신당 8\.5%/); assert.ok(!newdaily.includes("많이 본 뉴스"), newdaily);
+    // 문단이 목록 안에 있고 표시도 없으면 예전처럼 가장 긴 <article>
+    await page.setContent(`<article class="card"><a href="#">짧은 카드</a></article><article class="story"><ul><li>리얼미터 조사 결과 민주당은 31.8%, 국민의힘은 42.6%로 나타났다. 이어 조국혁신당 8.5%, 개혁신당 2.5%였다. 무당층은 9.8%였다.</li></ul></article>`);
+    const listed = await page.evaluate(readArticleInPage, { selectors: [], noise: NOISE_SELECTORS });
+    assert.match(listed, /무당층은 9\.8%/);
     console.log("articletext tests passed");
   } finally { await browser.close(); }
 }
