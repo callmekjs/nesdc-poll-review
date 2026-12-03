@@ -1366,7 +1366,10 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         // "'매우 잘함' 23.3%, '잘하는 편' 13.3%"처럼 뒤 이름 바로 뒤에 자기 숫자가 있으면 그 이름은
         // 다음 숫자의 것이다(2026-11-21, 천지일보 3449949).
         const ownsNext = after && numberPositions.some(p => p >= after.end && p - after.end <= 6);
-        if (after && !ownsNext && !numberPositions.some(p => p > nPos && p < after.start)) column = after;
+        // 숫자 뒤에서 가져온 이름은 확실한 연결이 아니다(맞을 때만 초록). "…"·쉼표 같은 구절 구분을 넘은 이름은 쓰지 않는다
+        // (2026-12-03 리서치뷰 제목 "수도권 '여당 심판론' 60%…민주당, 차기 총선"의 60%를 민주당 지지율과 비교해 거짓 빨강).
+        const crossesClause = after && /[…,;·|]|\.{2,}/.test(compact.slice(nEnd, after.start));
+        if (after && !ownsNext && !crossesClause && !numberPositions.some(p => p > nPos && p < after.start)) { column = after; columnVia = "after"; }
       }
       // "국민의힘 지지층 93.0%, 개혁신당 지지층 71.7%, 조국혁신당 지지층에서 59.4%로 각 정당의 '부정평가'가"처럼
       // 집단(값) 나열 뒤에 응답 이름이 한 번 나오면 나열된 값은 모두 그 응답이다. 사이의 숫자가 모두 집단 이름을 바로

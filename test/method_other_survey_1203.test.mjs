@@ -34,4 +34,15 @@ const RED = /불일치/;
   const text = "이번 조사는 리얼미터가 지난 26~28일 전국 성인 1003명을 대상으로 무선 자동응답 방식으로 실시했다. 민주당은 31.8%였다.";
   assert.equal(at(review(text), text, "26~28일", "1003명").status, "충족·일치");
 }
+// 숫자 앞에 칸 이름이 없을 때 뒤에서 가져온 이름은 불확실한 연결: "…"를 넘으면 쓰지 않고, 가까워도 다르면 빨강 대신 회색
+{
+  let y = 0;
+  const cell = (row, column, value) => ({ value, unit: "%", raw: String(value), table_title: "정당 지지도", row_label: row, column_label: column,
+    page: 8, rect: [100, (y += 12), 120, y + 8], table_index: 0, table_id: "8:0", source: "detected_table" });
+  const statistics = { pages: [], table_values: [cell("전체", "더불어민주당", 30.6), cell("전체", "국민의힘", 34.9)] };
+  const run = text => reviewSources({ article: { text }, pdfs: { registration, questionnaire: { pages: [] }, statistics }, kind: "citation" });
+  for (const text of ["수도권 ‘여당 심판론’ 60%…민주당, 차기 총선 참패 우려", "수도권 심판 여론 60% 민주당 참패 우려"]) {
+    assert.ok(!RED.test(at(run(text), text, "60%", "60%")?.status ?? ""), text);
+  }
+}
 console.log("두 조사 기사의 방법 숫자 시험 통과");

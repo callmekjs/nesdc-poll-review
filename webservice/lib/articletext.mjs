@@ -210,14 +210,6 @@ export function readArticleInPage({ selectors, noise, images }) {
   // 알려진 본문 표시가 글 없는 곳(<meta itemprop="articleBody"> 등)을 가리키면 건너뛴다(2026-12-03 데일리안: 0자).
   let root = selectors.flatMap(sel => { try { return [...document.querySelectorAll(sel)]; } catch { return []; } })
     .find(el => !/^(META|LINK|SCRIPT|STYLE|TEMPLATE)$/.test(el.tagName) && (el.innerText || "").trim().length >= 20) || null, longest = null;
-  // 웹 표준 표시([itemprop="articleBody"])는 본문 글만 감싸 제목이 빠진다. 제목 줄 숫자도 검토해야 하므로(2026-12-03 뉴스1·매일경제)
-  // 페이지의 기사 제목(og:title, 끝의 " - 언론사" 뗌)을 첫 줄로 붙인다. 감싼 큰 상자를 통째로 읽으면 다른 기사 목록까지 딸려 온다(헤럴드경제).
-  let headline = "";
-  if (root && root.matches("[itemprop='articleBody' i]") && !selectors.some(sel => !/itemprop/i.test(sel) && (() => { try { return root.matches(sel); } catch { return false; } })())) {
-    const title = (document.querySelector("meta[property='og:title']")?.content || "").trim().replace(/\s+(?:[-|ㅣ:]{1,2})\s+[^-|ㅣ:]{1,25}$/, "").trim();
-    const flat = t => t.replace(/\s+/g, "");
-    if (title.length >= 8 && !flat(root.innerText || "").includes(flat(title))) headline = title + "\n\n";
-  }
   if (!root) {
     // <article>이 여럿이면 글자가 가장 많은 것이 아니라 '문장 글'이 가장 많은 것을 고른다(2026-12-03 헤럴드경제: 많이 본 뉴스
     // <article> 2418자가 본문 <article id="articleText"> 729자보다 길었다). 문장 글이 거의 없으면(뉴데일리·에너지경제: <article>이
@@ -260,6 +252,15 @@ export function readArticleInPage({ selectors, noise, images }) {
     root = (best && best.prose >= 150 ? best.block : longest) || best?.block || document.body;
   } else {
     removeNoise(root);
+  }
+  // 본문 상자에는 제목이 빠지는 일이 많다(2026-12-03 뉴스1·매일경제·국제신문: 제목 "…민주 36%·국힘 28%"의 숫자를 검토 못 함).
+  // 페이지의 기사 제목(og:title, 끝의 " - 언론사" 뗌)이 화면에 실제로 보이고 본문에는 없으면 첫 줄로 붙인다.
+  // 큰 상자를 통째로 읽어 제목을 넣지 않는 것은 다른 기사 목록이 딸려 오기 때문이다(헤럴드경제).
+  let headline = "";
+  {
+    const flat = t => String(t || "").replace(/\s+/g, "");
+    const title = (document.querySelector("meta[property='og:title']")?.content || "").trim().replace(/\s+(?:[-|ㅣ:]{1,2})\s+[^-|ㅣ:]{1,25}$/, "").trim();
+    if (title.length >= 8 && !flat(root.innerText).includes(flat(title)) && flat(document.body?.innerText).includes(flat(title))) headline = title + "\n\n";
   }
   if (!images) return headline + (root.innerText || "");
 

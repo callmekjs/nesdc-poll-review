@@ -117,6 +117,14 @@ if (!browser) {
     const news1 = await page.evaluate(readArticleInPage, { selectors: ['[itemprop="articleBody"]'], noise: NOISE_SELECTORS, images: { minWidth: 1, minHeight: 1, minShown: 1 } });
     assert.ok(news1.text.startsWith("李대통령 지지율 36.3%…민주 31.8% 최저 [리얼미터]\n\n리얼미터 조사"), news1.text);
     assert.ok(!news1.text.includes("뉴스1") && !news1.text.includes("55.5%"), news1.text);
+    // 모든 사이트: 본문 상자 밖에 제목이 화면에 보이면 첫 줄로 붙인다(국제신문 "…민주 36%·국힘 28%"). 화면에 없는 제목 정보는 쓰지 않는다.
+    await page.setContent(`<head><meta property="og:title" content="이 대통령 지지율 40%…민주 36%·국힘 28% - 국제신문"></head><body>
+      <div class="news_title"><h1>이 대통령 지지율 40%…민주 36%·국힘 28%</h1></div><div id="article-body">${body}</div></body>`);
+    const kookjeTitle = await page.evaluate(readArticleInPage, { selectors: ["#article-body"], noise: NOISE_SELECTORS });
+    assert.ok(kookjeTitle.startsWith("이 대통령 지지율 40%…민주 36%·국힘 28%\n\n리얼미터"), kookjeTitle);
+    await page.setContent(`<head><meta property="og:title" content="오늘의 주요 뉴스 모음 - 어느신문"></head><body><div id="article-body">${body}</div></body>`);
+    const noTitle = await page.evaluate(readArticleInPage, { selectors: ["#article-body"], noise: NOISE_SELECTORS });
+    assert.ok(noTitle.startsWith("리얼미터"), noTitle);
     console.log("articletext tests passed");
   } finally { await browser.close(); }
 }
