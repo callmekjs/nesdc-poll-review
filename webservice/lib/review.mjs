@@ -8,7 +8,10 @@ import { surveyProfile, surveySpans } from "./surveys.mjs";
 // "11월 13일~14일"뿐 아니라 "11월 16~17일"(첫 날짜 뒤 '일' 생략)도 잡는다(2026-11-21).
 const DATE = /(?:20\d{2}\s*년\s*)?\d{1,2}\s*월\s*(?:\d{1,2}\s*(?:일?\s*[~～∼〜\-–]|일\s*(?:부터|에서))\s*(?:20\d{2}\s*년\s*)?(?:\d{1,2}\s*월\s*)?\d{1,2}\s*일(?:\s*까지)?|\d{1,2}\s*일)/g;
 // 월 없이 일만 쓴 조사일자("지난 16~17일", "이달 13일") — 2026-11-21, 17368 기사에서 누락 의심 오판정
-const DAY_ONLY = /(?:지난|이달|오는|이번\s*달)\s*\d{1,2}\s*(?:(?:일?\s*[~～∼〜\-–]|일\s*(?:부터|에서))\s*\d{1,2}\s*일(?:\s*까지)?|일)?/g;
+// "지난달 30일부터 지난 1일까지"(2026-12-03 뉴스토마토)처럼 끝 날짜 앞에도 '지난'이 붙는다.
+const DAY_ONLY = /(?:지난\s*달|지난|이달|오는|이번\s*달)\s*\d{1,2}\s*(?:(?:일?\s*[~～∼〜\-–]|일\s*(?:부터|에서))\s*(?:(?:지난|이달|오는|이번\s*달)\s*)?\d{1,2}\s*일(?:\s*까지)?|일)?/g;
+// 날짜 비교 전에 '지난달'·'지난'·'이달' 같은 말을 뺀다("30일부터 1일까지"로 읽게).
+const dateQuote = quote => quote.replace(/일\s*에서/, "일부터").replace(/(?:지난\s*달|지난|이달|이번\s*달|오는)\s*(?=\d)/g, "");
 const SAMPLE = /(?<!\d)(?:\d{1,3}(?:,\d{3})+|\d{3,6})\s*명(?!\w)/g;
 const MARGIN = /(?:95\s*%\s*신뢰수준.{0,20})?±\s*\d+(?:\.\d+)?\s*%p/g;
 
@@ -144,15 +147,26 @@ function ownFirst(matches, scope) {
   return scope?.multi ? [...list.filter(m => scope.at(m.index) === "own"), ...list.filter(m => scope.at(m.index) !== "own")] : list;
 }
 
+// "직전 조사(10월 31일~11월 1일) 대비", "지난 22차(10월 16~17일·1055명) 당시"처럼 지난 조사의 날짜는
+// 이번 조사일이 아니다(2026-11-22 올리서치 — 이 날짜를 조사일로 읽어 거짓 빨강).
+function priorDate(text, match) {
+  const before = text.slice(Math.max(0, match.index - 16), match.index), after = text.slice(match.index + match[0].length, match.index + match[0].length + 30);
+  return /(?:지난|직전|이전|앞선)\s*(?:\d+\s*차|조사|주|달)[^()]{0,6}\(\s*$/.test(before) || /^[^()]{0,16}\)\s*(?:대비|보다|에\s*비해|와\s*비교|과\s*비교|당시)/.test(after)
+    // "이 조사의 종전 최저치인 9월 11~12일 조사 37.3%"(2026-12-03 위키트리): 지난 조사의 날짜.
+    || /(?:종전|이전|역대|직전|당시)[^.]{0,10}$|(?:최저치|최고치|최저|최고)(?:인|였던|이던|를\s*기록한)?\s*$/.test(before);
+}
+// 지난 조사 날짜(연보라 'PDF에 없음'으로 따로 표시, 2026-12-03 담당자 의견 "9월 11~12일 이건 보라색이 나와야 해").
+function priorSurveyDates(text) {
+  return [...text.matchAll(DATE)].filter(match => /\d\s*일/.test(match[0]) && priorDate(text, match)).map((match, k) => ({
+    id: `date-prior-${k}`, item: "지난 조사 날짜", status: "비해당", outsidePdf: true, changeKind: "prior",
+    article: { start: match.index, end: match.index + match[0].length, quote: match[0] }, pdf: null,
+    detail: "지난 조사의 날짜입니다. 이번 조사 PDF에는 원래 없는 정보라 조사일자 판정에 쓰지 않았습니다." }));
+}
+
 function matchingArticleQuote(text, item, engineFinding, scope, pdfs) {
   const id = item.id;
   if (id === "date") {
-    // "직전 조사(10월 31일~11월 1일) 대비", "지난 22차(10월 16~17일·1055명) 당시"처럼 지난 조사의 날짜는
-    // 이번 조사일이 아니다(2026-11-22 올리서치 — 이 날짜를 조사일로 읽어 거짓 빨강).
-    const prior = match => {
-      const before = text.slice(Math.max(0, match.index - 16), match.index), after = text.slice(match.index + match[0].length, match.index + match[0].length + 30);
-      return /(?:지난|직전|이전|앞선)\s*(?:\d+\s*차|조사|주|달)[^()]{0,6}\(\s*$/.test(before) || /^[^()]{0,16}\)\s*(?:대비|보다|에\s*비해|와\s*비교|과\s*비교|당시)/.test(after);
-    };
+    const prior = match => priorDate(text, match);
     // "방송일 : 2026년 11월 17일"처럼 조사일이 아닌 날짜 항목
     const labeled = match => /(?:방송|발표|공표|보도|게재|입력|수정|등록|송고|기사)\s*(?:일|일시|날짜)?\s*[:：]?\s*$/.test(text.slice(Math.max(0, match.index - 10), match.index));
     const found = [];
@@ -165,7 +179,7 @@ function matchingArticleQuote(text, item, engineFinding, scope, pdfs) {
       if (/조사|실시|진행|여론|대상/.test(context) && !prior(match) && !labeled(match)) found.push(match[0].trim());
     }
     // 기사에 날짜가 여럿이면(지난 조사·다른 조사 날짜 등) 등록현황 조사일시와 맞는 것을 먼저 쓴다(2026-11-22).
-    return found.find(q => compareSurveyDate(q.replace(/일\s*에서/, "일부터"), pdfs)?.ok) || found[0] || null;
+    return found.find(q => compareSurveyDate(dateQuote(q), pdfs)?.ok) || found[0] || null;
   }
   if (id === "sample_size") {
     for (const match of ownFirst(text.matchAll(SAMPLE), scope)) {
@@ -235,8 +249,11 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
     let dateCheck = null;
     if (item.id === "date" && articleEvidence) {
       // 등록현황 조사일시와 실제 날짜(일)를 비교한다. 비교가 되면 그 결과로 판정한다.
-      dateCheck = compareSurveyDate(articleEvidence.quote.replace(/일\s*에서/, "일부터"), pdfs);
+      dateCheck = compareSurveyDate(dateQuote(articleEvidence.quote), pdfs);
       if (dateCheck) status = dateCheck.ok ? "충족·일치" : "수치 불일치";
+      // 기사 날짜가 조사일시의 일부만 잡힌 경우(조사일 30·1일 중 '1일'만)는 틀렸다고 단정하지 않는다(2026-12-03 뉴스토마토).
+      if (dateCheck && !dateCheck.ok && dateCheck.article.length < dateCheck.registered.length
+        && dateCheck.article.every(day => dateCheck.registered.includes(day))) { status = "추가 확인 필요"; dateCheck.partial = true; }
     }
     let nameDetail = null, namePdf = null, nameAnchor = null, otherNameAnchor = null;
     if ((item.id === "agency" || item.id === "requester") && status !== "비해당") {
@@ -294,6 +311,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
       }
     }
     const dateDetail = dateCheck ? (dateCheck.ok ? `기사 조사일(${dateCheck.articleLabel})이 등록현황 조사일시(${dateCheck.registeredLabel})와 같습니다.`
+      : dateCheck.partial ? `기사에서 찾은 조사일(${dateCheck.articleLabel})은 등록현황 조사일시(${dateCheck.registeredLabel})의 일부입니다. 조사 기간 전체가 적혔는지 직접 확인하세요.`
       : `기사 조사일(${dateCheck.articleLabel})이 등록현황 조사일시(${dateCheck.registeredLabel})와 다릅니다(다른 부분: ${dateCheck.reasons.join("·")}).`) : null;
     if (status !== "비해당" && !pdfs.registration?.pages?.some(page => page.method === "text")) status = "추출 실패";
     if (!text.trim()) status = "추출 실패";
@@ -303,7 +321,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
     if (surveys.active && status === "누락 의심") {
       surveyAnchor = otherNameAnchor || articleAnchor(text, matchingArticleQuote(text, item, fullEngine[index], scope, pdfs));
       if (surveyAnchor) {
-        const shared = item.id === "date" && SAME_PERIOD.test(view) ? compareSurveyDate(surveyAnchor.quote.replace(/일\s*에서/, "일부터"), pdfs) : null;
+        const shared = item.id === "date" && SAME_PERIOD.test(view) ? compareSurveyDate(dateQuote(surveyAnchor.quote), pdfs) : null;
         if (shared?.ok) {
           status = "충족·일치";
           surveyDetail = `기사가 '같은 기간'으로 적은 조사일(${shared.articleLabel})이 등록현황 조사일시(${shared.registeredLabel})와 같습니다.`;
@@ -334,7 +352,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
       article: referenceAnchor || surveyAnchor || (field ? (field.article || (field.status ? null : articleEvidence)) : nameAnchor || articleEvidence),
       pdf: fieldPdf || namePdf || (dateCheck && findPdfField(pdfs, "date")) || pdfEvidence };
   });
-  return [...checklist, ...numbers];
+  return [...checklist, ...priorSurveyDates(text), ...numbers];
 }
 
 export function applyAiSuggestions(findings, ai, article, pdfs) {

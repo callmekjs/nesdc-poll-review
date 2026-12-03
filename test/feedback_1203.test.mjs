@@ -1,0 +1,65 @@
+// 2026-12-03 담당자 의견 16건 회귀 시험(의견 꾸러미 auto-20261203-193511). 기사 본문은 fixtures/feedback-1203,
+// 결과통계표는 17383·17385는 feedback-1202, 17378은 feedback-1203 폴더의 _3 PDF.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { reviewSources } from "../webservice/lib/review.mjs";
+
+const FIX = join(import.meta.dirname, "fixtures", "feedback-1203"), OLD = join(import.meta.dirname, "fixtures", "feedback-1202");
+const pdfPath = reg => reg === "17378" ? join(FIX, "17378_3.pdf") : ["17383", "17385"].includes(reg) ? join(OLD, `${reg}_3.pdf`) : null;
+const cache = new Map();
+function statistics(reg) {
+  if (!pdfPath(reg)) return undefined;
+  if (!cache.has(reg)) {
+    const out = spawnSync(process.env.PYTHON || "python", [join(import.meta.dirname, "..", "webservice", "extract_pdf.py")], {
+      input: JSON.stringify({ base64: readFileSync(pdfPath(reg)).toString("base64") }), encoding: "utf8", maxBuffer: 200 * 1024 * 1024 });
+    assert.equal(out.status, 0, out.stderr);
+    cache.set(reg, JSON.parse(out.stdout));
+  }
+  return cache.get(reg);
+}
+const reviews = new Map();
+function review(file) {
+  if (!reviews.has(file)) {
+    const reg = file.split("_")[0];
+    const text = readFileSync(join(FIX, `${file}.txt`), "utf8").split("\r\n").join("\n");
+    const pdfs = { registration: JSON.parse(readFileSync(join(FIX, `${reg}_registration.json`), "utf8")), questionnaire: { pages: [] }, statistics: statistics(reg) };
+    reviews.set(file, { text, findings: reviewSources({ article: { text }, pdfs, kind: "citation" }) });
+  }
+  return reviews.get(file);
+}
+const GREEN = "충족·일치", RED = new Set(["수치 불일치", "내용 불일치"]);
+// near: 기사 속 문장 조각, quote: 그 뒤 첫 숫자. id를 주면 그 항목(check-date 등).
+function find({ file, near, quote, id }) {
+  const { text, findings } = review(file);
+  if (id) return findings.find(f => f.id === id);
+  const at = text.indexOf(near);
+  assert.ok(at >= 0, `${file}: 문장을 못 찾음 "${near}"`);
+  const start = text.indexOf(quote, at);
+  return findings.find(f => f.article?.start === start && f.article.quote === quote);
+}
+const WANT = {
+  green: f => f?.status === GREEN,
+  "not-red": f => !f || !RED.has(f.status),
+  outside: f => f?.outsidePdf && !RED.has(f.status) && f.status !== GREEN,
+};
+const items = [
+  // ① 거짓 빨강
+  { file: "17383_6164846d", near: "응답률은 각각", quote: "2.6%", want: "outside" },
+  { file: "17383_6164846d", near: "응답률은 각각", quote: "2.9%", want: "green" },
+  { file: "17383_6164846d", near: "국정수행 지지도 조사의 표본오차는", quote: "2.0%포인트", want: "outside" },
+  { file: "17383_6164846d", near: "정당 지지도 조사의 표본오차는", quote: "3.1%포인트", want: "green" },
+  { file: "17390_db399c7b", id: "check-date", want: "green" },
+  { file: "17385_889844e0", id: "check-date", want: "green" },
+  { file: "17385_889844e0", near: "종전 최저치인", quote: "9월 11~12일", want: "outside" },
+];
+const failures = [];
+for (const item of items) {
+  const f = find(item);
+  const ok = WANT[item.want](f);
+  console.log(`${ok ? "통과" : "실패"} ${item.file} ${item.id || item.quote} (${item.want}) · ${f?.status ?? "(없음)"}`);
+  if (!ok) failures.push(`${item.file} ${item.id || item.quote}: ${f?.detail}`);
+}
+assert.deepEqual(failures, []);
+console.log(`feedback_1203: ${items.length}개 통과`);

@@ -724,6 +724,42 @@ function methodologyField(text, sentence, number, numbers, multiSurvey = false) 
   return between.length > 2 ? null : best.field;
 }
 
+// 한 기사가 두 조사(예: 국정수행 지지도 조사·정당 지지도 조사)의 조사방법을 함께 적은 경우(2026-12-03 매일신문):
+// "국정수행 지지도 조사의 표본오차는 ±2.0%포인트, 정당 지지도 조사의 표본오차는 ±3.1%포인트다. 응답률은 각각 2.6%, 2.9%였다."
+// 숫자가 어느 조사의 것인지 문장 속 조사 이름으로 정한다. 등록현황 조사 이름(선거명·여론조사 명칭)과 맞는 이름이 하나는
+// 있어야 쓴다. 반환: "own" | "other" | null(모름).
+const SURVEY_TOPIC = /([가-힣A-Za-z·]+(?:\s+[가-힣A-Za-z·]+){0,3}?)\s*조사(?:의|는|에서|에선|에서는|결과)/g;
+const TOPIC_END = /(?:지지도|지지율|평가|적합도|선호도|호감도|신뢰도)$/;
+function surveyOfMethodNumber(articleText, sentences, sentenceIndex, number, registration) {
+  const sentence = sentences[sentenceIndex];
+  if (!sentence) return null;
+  const name = squeeze((registration.match(/선거명[\s\S]{0,160}?조사의뢰자/) || [""])[0]);
+  if (!name) return null;
+  const from = sentenceIndex > 0 && sentences[sentenceIndex - 1].paragraph === sentence.paragraph ? sentences[sentenceIndex - 1].start : sentence.start;
+  const topics = [];
+  for (const m of articleText.slice(from, sentence.end).matchAll(SURVEY_TOPIC)) {
+    // "대통령 국정수행 지지도" → 끝이 '지지도'처럼 조사 주제로 끝나는 가장 짧은 꼬리 이름
+    const words = m[1].trim().split(/\s+/);
+    let topic = null;
+    for (let k = words.length - 1; k >= 0 && !topic; k--) { const t = squeeze(words.slice(k).join("")); if (TOPIC_END.test(t) && t.length >= 4) topic = t; }
+    if (topic && topics.at(-1)?.topic !== topic) topics.push({ topic, at: from + m.index, own: name.includes(topic) });
+  }
+  if (!topics.some(t => t.own) || !topics.some(t => !t.own)) return null;
+  const before = articleText.slice(sentence.start, number.index);
+  const each = before.lastIndexOf("각각");
+  if (each >= 0 && !/[.!?]/.test(before.slice(each))) {
+    // "각각 2.6%, 2.9%": 몇 번째 숫자인지 세어 조사 이름 순서와 짝짓는다(개수가 같을 때만).
+    const listed = [...articleText.slice(sentence.start + each, sentence.end).matchAll(/\d+(?:\.\d+)?\s*%/g)];
+    const k = listed.findIndex(m => sentence.start + each + m.index === number.index);
+    const named = topics.filter(t => t.at < sentence.start + each);
+    if (k < 0 || listed.length !== named.length) return null;
+    return named[k].own ? "own" : "other";
+  }
+  // 같은 문장 안에서 숫자 바로 앞의 조사 이름
+  const last = topics.filter(t => t.at >= sentence.start && t.at < number.index).at(-1);
+  return last ? (last.own ? "own" : "other") : null;
+}
+
 // "무당층은 26%였다"의 '층은'처럼, 비교하는 칸(열) 이름 자체가 하위집단 표현으로 잡히지 않게 그 이름을 지운다.
 function withoutLabels(text, labels) {
   let out = text;
@@ -1076,7 +1112,19 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       || /\d\s*명\s*(?:중|가운데)\s*$/.test(articleText.slice(Math.max(0, number.index - 12), number.index)))) return;
     const surveyScope = surveys?.at(number.index) || "own";
     if (surveyScope === "other") return push({}); // 조사 범위에 따라 비해당으로 표시되며 대조 근거로도 쓰지 않는다.
-    const field = methodologyField(articleText, sentence, number, numbers, Boolean(surveys?.active));
+    let field = methodologyField(articleText, sentence, number, numbers, Boolean(surveys?.active));
+    // "응답률은 각각 2.6%, 2.9%"의 두 번째 숫자도 응답률이다.
+    if (!field && number.unit === "%") {
+      const before = articleText.slice(sentence.start, number.index), each = before.lastIndexOf("각각");
+      const word = each >= 0 && /(응답률|접촉률)[^.]{0,6}$/.exec(before.slice(0, each));
+      if (word && /^\s*\d+(?:\.\d+)?\s*%(?:\s*[,·]\s*\d+(?:\.\d+)?\s*%)*\s*[,·]\s*$/.test(before.slice(each + 2))) field = word[1] === "응답률" ? "response_rate" : "contact_rate";
+    }
+    // 신뢰수준(95%)은 두 조사가 같은 게 보통이라 나누지 않는다.
+    const methodSurvey = field && field !== "sample" && field !== "confidence" ? surveyOfMethodNumber(articleText, sentences, sentenceIndex, number, registration) : null;
+    if (field && methodSurvey === "other") {
+      return push({ item: `기사 수치(${REGISTRATION_FIELDS[field].label})`, comparisonReason: "other_survey",
+        detail: `기사에 함께 나온 다른 조사의 ${REGISTRATION_FIELDS[field].label}입니다(문장 속 조사 이름으로 판단). 이번 조사 PDF에는 원래 없는 값이라 대조하지 않았습니다.` });
+    }
     if (field) {
       const label = REGISTRATION_FIELDS[field].label;
       const found = registrationValue(registration, field);
