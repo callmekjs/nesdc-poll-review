@@ -1081,6 +1081,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
   });
   const resolved = []; // %p(격차) 확인용: 표 칸과 연결된 % 수치들
   const confirmLater = []; // 이웃 수치로 표·행이 확인되면 빨강으로 바꿀 후보(아래 '우연한 같은 값' 참고)
+  const aiPageLater = []; // AI가 그림에서 구조를 읽은 표의 불일치: 같은 표·같은 열 다른 줄 2개 이상이 정확히 맞아야 빨강(아래 참고)
   const results = [];
   const related = relatedRanges(articleText);
 
@@ -1651,7 +1652,15 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const otherLabel = labeledAfter.find(key => key !== cell.column);
     // - 기사에 이름이 나온 다른 행의 값과 같다("호남 … 국민의힘은 TK 급락(61.0→53.0%)").
     const sentenceCompact = compact.slice(sStart, sEnd);
-    const mentionedRowMatch = pick.rowSource === "explicit" && sameColumnElsewhere.find(c => pick.table.rowForms.some(f => f.key === c.row && sentenceCompact.includes(f.form)));
+    // 2026-12-03 MBN: "▲대전·세종·충청 민주31.3%·국힘46.4% … ▲부산·울산·경남 민주 31.3%·국힘 46.4%"는 앞 지역 숫자를 그대로
+    // 베껴 쓴 기사 오류다(PDF 부울경 31.8·47.2). 숫자가 ▲ 같은 나열 항목 안에 있고 그 항목 안에 줄 이름이 직접 적혀 있으면,
+    // 다른 집단 이름은 그 항목 안에 있을 때만 의심한다(다른 항목의 집단과 값이 같은 것은 '베껴 쓴 오류' 유형).
+    const bulletCut = sentenceCompact.slice(0, Math.max(0, nPos - sStart)).search(/[▲▶■●◆][^▲▶■●◆]*$/);
+    const itemEnd = (() => { const rest = sentenceCompact.slice(Math.max(0, nPos - sStart)); const k = rest.search(/[▲▶■●◆]/); return k < 0 ? sentenceCompact.length : nPos - sStart + k; })();
+    const item = bulletCut >= 0 ? sentenceCompact.slice(bulletCut, itemEnd) : null;
+    const rowInItem = item && pick.rowSource === "explicit" && pick.table.rowForms.some(f => f.key === cell.row && item.includes(f.form));
+    const mentionArea = rowInItem ? item : sentenceCompact;
+    const mentionedRowMatch = pick.rowSource === "explicit" && sameColumnElsewhere.find(c => pick.table.rowForms.some(f => f.key === c.row && mentionArea.includes(f.form)));
     const weakColumn = ["list", "tight", "after", "aux", "size", "hanja", "phrase", "meaning"].includes(pick.columnVia);
     // - 문장에 다른 표의 제목(문항)이 나왔는데 고른 표의 제목은 없다("누구의 검찰개혁 방향에 동의?…유시민 26.6%"를
     //   대척점 인물 표의 '유시민'과 비교, 2026-11-22 뉴스토마토 17322).
@@ -1675,6 +1684,11 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       detail: `${head} — 차이 ${Number(diff.toFixed(3))}${number.unit}.${rowNote}` +
         (sameRow.length ? ` 참고: 기사 값은 같은 행의 '${sameRow[0].column_label || sameRow[0].column}' 칸 값(${sameRow[0].raw})과 같습니다(항목이 뒤바뀌었을 수 있음).` : "") };
     if (confident && !withinPdfRounding) return push(mismatch);
+    // AI가 그림에서 표 구조를 읽은 칸(값 자체는 PDF 글자)은 원래 빨강 금지. 다만 줄 이름이 숫자 바로 앞에 직접 적혀 있고 다른 의심이
+    // 하나도 없으며, 같은 문단에서 같은 표·같은 열의 다른 줄 수치가 2개 이상 정확히 맞았다면(표 구조가 맞다는 증거) 빨강으로 한다.
+    const aiPageCandidate = aiPage && !reasonTable && pick.rowSource === "explicit" && !withinPdfRounding && !pick.partyless && !otherPoll && !duplicateRow
+      && !sameTableElsewhere.length && !altTable && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle && !crossTable && !approximate;
+    if (aiPageCandidate) aiPageLater.push({ at: results.length, index: number.index, paragraph: sentence.paragraph, cell, mismatch });
     // 2026-11-25 연합인포맥스(17369): "이어 개혁신당 3%, 조국혁신당 2%, 진보당 1% 순이었다. 무당층은 26%였다."
     // 갤럽처럼 정수로 적힌 표는 기사 값(26%)이 다른 줄·다른 표에도 우연히 있는 일이 흔하다. 그 '우연한 같은 값'만이
     // 의심 이유이고, 같은 문장이나 바로 앞 문장의 다른 수치가 같은 표·같은 행 칸과 정확히 일치했다면(진보당 1%)
@@ -1718,6 +1732,13 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const neighbor = articleText.slice(by.index, by.end);
     results[later.at] = { ...results[later.at], ...later.mismatch, comparisonReason: undefined,
       detail: `${later.mismatch.detail} 같은 문장·앞 문장의 ${neighbor}가 같은 표·같은 행 칸(${by.cell.column_label || by.cell.column} ${by.cell.raw})과 정확히 일치해 이 표로 확정했습니다.` };
+  }
+  for (const later of aiPageLater) {
+    const anchors = resolved.filter(r => r.exact && r.index !== later.index && r.paragraph === later.paragraph
+      && r.cell.tableId === later.cell.tableId && r.cell.column === later.cell.column && r.cell.row !== later.cell.row);
+    if (new Set(anchors.map(r => r.cell.row)).size < 2) continue;
+    results[later.at] = { ...results[later.at], ...later.mismatch, comparisonReason: undefined,
+      detail: `${later.mismatch.detail} 결과표의 이 쪽은 그림이라 AI가 표 구조를 읽었지만, 같은 문단의 같은 열 다른 줄 수치 ${anchors.length}개(${anchors.slice(0, 3).map(r => `${r.cell.row_label || r.cell.row} ${r.cell.raw}`).join(", ")})가 정확히 일치해 표 구조가 맞다고 보고 불일치로 판정했습니다.` };
   }
   // 여러 조사를 함께 다룬 기사: 이번 조사 문장(own)이 아닌 곳의 수치는 빨간색으로 단정하지 않고,
   // 다른 조사 문장(other)의 우연한 일치도 초록으로 두지 않는다(lib/pollscope.mjs).
