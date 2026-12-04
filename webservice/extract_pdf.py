@@ -795,7 +795,7 @@ ROUND_ROW = re.compile(r"^(\d+)차\((\d{1,2})/(\d{1,2})~(\d{1,2})/(\d{1,2})\)$")
 def merged_cells_table(table, grid, words, above, page_number, table_index):
     """점선 칸 경계를 못 잡아 숫자가 한 칸에 가로로 뭉친 표('36.6 41.8 3.7', 여론조사꽃 17384·17385 추이·지난 조사 대비 쪽,
     2026-12-04). 맨 아래 머리글 줄의 칸 위치로 숫자 단어 하나하나를 칸에 다시 놓는다. 줄마다 모든 칸에 숫자가 정확히 하나씩
-    있어야 하고 하나라도 어긋나면 None(칸 밀림 방지). 'A차 - B차 격차' 묶음이 있는 비교표는 맨 왼쪽(이번 조사) 묶음만,
+    있어야 하고 하나라도 어긋나면 None(칸 밀림 방지). 'A차 - B차 격차' 비교표는 [](읽지 않음),
     줄 이름이 '179차(11/27~11/28)'인 추이표는 '2026년 11월(11/27~11/28) 179차'처럼 시점 이름으로 쓴다. 이 모양이 아니면 None."""
     if not any(len(re.findall(r"(?<!\S)[+-]?\d+\.\d(?!\S)", part)) >= 2
                for row in grid for c in row if c for part in str(c).split("\n")):
@@ -877,14 +877,23 @@ def merged_cells_table(table, grid, words, above, page_number, table_index):
                     return None
                 parsed["unit"] = "%"
             values.append({**parsed, "context": f"{title} / {label} / {name}", "table_title": title, "row_label": label, "column_label": name,
-                           "page": page_number, "rect": w["rect"], "table_index": table_index, "source": "detected_table", "verified": False})
+                           "page": page_number, "rect": w["rect"], "table_index": table_index, "source": "detected_table", "verified": False,
+                           **({"_round": int(trend.group(1))} if trend else {})})
     # 차수 추이표의 가장 최근 차수 줄은 이번 조사 값이라 본 교차표와 겹친다. 겹치면 '어느 표인지' 모호해져 맞던 초록이 회색이 되므로
     # (2026-12-04 회귀 6개) 버리고 지난 차수 줄만 남긴다(갤럽 추이표를 교차표가 있을 때 버리는 keep_current_period와 같은 원칙).
-    rounds = [int(m.group(1)) for v in values for m in [re.search(r"\s(\d+)차$", v["row_label"])] if m]
-    if rounds:
-        latest = f" {max(rounds)}차"
-        values = [v for v in values if not v["row_label"].endswith(latest)]
+    values = drop_latest_round(values)
     return values or None
+
+
+def drop_latest_round(values):
+    """차수 추이표에서 가장 최근 차수(_round 최댓값) 줄을 버리고 _round 표시를 지운다. 연도를 못 찾아 줄 이름이
+    '179차(11/27~11/28)' 그대로여도 동작한다(2026-12-04 검토 지적)."""
+    rounds = [v["_round"] for v in values if "_round" in v]
+    latest = max(rounds) if rounds else None
+    kept = [v for v in values if v.get("_round") != latest or latest is None]
+    for v in kept:
+        v.pop("_round", None)
+    return kept
 
 
 def stacked_body_rows(grid, header_rows, label_columns, allowed=True):
@@ -901,7 +910,9 @@ def stacked_body_rows(grid, header_rows, label_columns, allowed=True):
             parts = [x.strip() for x in str(cell or "").split("\n") if x.strip()]
             if not parts:
                 continue
-            if len(parts) != n or not all(clean_number(p) or re.fullmatch(r"\(\s*[\d,]+\s*\)", p) for p in parts):
+            # 한 칸 안은 모두 숫자이거나 모두 '(사람 수)'여야 한다. '45.2\n(301)'처럼 섞이면 줄이 아니라 한 줄의 비율·사람 수다(검토 지적).
+            counts = [bool(re.fullmatch(r"\(\s*[\d,]+\s*\)", p)) for p in parts]
+            if len(parts) != n or not all(counts[i] or clean_number(p) for i, p in enumerate(parts)) or (any(counts) and not all(counts)):
                 ok = False
                 break
             stacks.append(parts)
