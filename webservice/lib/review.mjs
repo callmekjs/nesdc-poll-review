@@ -10,7 +10,11 @@ import { surveyProfile, surveySpans } from "./surveys.mjs";
 const DATE = /(?:20\d{2}\s*년\s*)?\d{1,2}\s*월\s*(?:\d{1,2}\s*(?:일?\s*[~～∼〜\-–]|일\s*(?:부터|에서))\s*(?:20\d{2}\s*년\s*)?(?:\d{1,2}\s*월\s*)?\d{1,2}\s*일(?:\s*까지)?|\d{1,2}(?:\s*일?\s*(?:과|와|및|,|·|ㆍ)\s*\d{1,2})+\s*일|\d{1,2}\s*일)/g;
 // 월 없이 일만 쓴 조사일자("지난 16~17일", "이달 13일") — 2026-11-21, 17368 기사에서 누락 의심 오판정
 // "지난달 30일부터 지난 1일까지"(2026-12-03 뉴스토마토)처럼 끝 날짜 앞에도 '지난'이 붙는다.
-const DAY_ONLY = /(?:지난\s*달|지난|이달|오는|이번\s*달)\s*\d{1,2}\s*(?:(?:일?\s*[~～∼〜\-–]|일\s*(?:부터|에서))\s*(?:(?:지난|이달|오는|이번\s*달)\s*)?\d{1,2}\s*일(?:\s*까지)?|(?:\s*일?\s*(?:과|와|및|,|·|ㆍ)\s*\d{1,2})+\s*일|일)?/g;
+// "지난 10월 3주차"의 '지난 10'은 날이 아니다(2026-12-04 신아일보) — 숫자 뒤에 월·주·년·차 등이 오면 빼고 본다.
+const DAY_ONLY = /(?:지난\s*달|지난|이달|오는|이번\s*달)\s*\d{1,2}(?!\d|\s*(?:월|주|년|차|개|명|%|시))\s*(?:(?:일?\s*[~～∼〜\-–]|일\s*(?:부터|에서))\s*(?:(?:지난|이달|오는|이번\s*달)\s*)?\d{1,2}\s*일(?:\s*까지)?|(?:\s*일?\s*(?:과|와|및|,|·|ㆍ)\s*\d{1,2})+\s*일|일)?/g;
+// "한국갤럽이 1~3일 전국 성인 1000명에게"(2026-12-04 조선·뷰스앤뉴스·신아일보)처럼 '지난' 없이 기간만 쓴 조사일.
+// 하루짜리("3일")는 발표일·기사일과 헷갈리므로 두 날을 잇는 기간만 잡는다.
+const RANGE_ONLY = /(?<![\d.월]\s*)(?<![\d.])\d{1,2}\s*(?:일?\s*[~～∼〜\-–]|일\s*부터)\s*\d{1,2}\s*일(?:\s*까지)?/g;
 // 날짜 비교 전에 '지난달'·'지난'·'이달' 같은 말을 뺀다("30일부터 1일까지"로 읽게).
 const dateQuote = quote => quote.replace(/일\s*에서/, "일부터").replace(/(?:지난\s*달|지난|이달|이번\s*달|오는)\s*(?=\d)/g, "");
 const SAMPLE = /(?<!\d)(?:\d{1,3}(?:,\d{3})+|\d{3,6})\s*명(?!\w)/g;
@@ -120,13 +124,31 @@ function registeredName(pdfs, id) {
   const end = text.indexOf(next, at + label.length);
   let raw = text.slice(at + label.length, end > at ? end : at + label.length + 60).trim();
   if (id === "requester" && raw.includes(":")) raw = raw.slice(raw.lastIndexOf(":") + 1).trim();
-  const core = coreName(raw);
-  return core.length >= 2 ? { raw, core } : null;
+  let core = coreName(raw);
+  // "한국갤럽 자체 조사"(2026-12-04 담당자 의견 "갤럽은 자체 조사야, 의뢰가 없을 거야"): 의뢰자가 곧 조사기관이다.
+  // 기사에 그 기관 이름이 조사기관으로 소개되면 ① 조사의뢰자도 충족으로 본다(사용자 결정).
+  const self = id === "requester" && /자체\s*조사$/.test(core);
+  if (self) core = core.replace(/자체\s*조사$/, "");
+  return core.length >= 2 ? { raw, core, self } : null;
+}
+// 등록 이름의 줄임 표기: "한국갤럽조사연구소" → 기사 "한국갤럽"(2026-12-04, 갤럽 기사 10건 모두). 끝의 '(여론)조사연구소·연구소'만
+// 떼고, 남은 이름이 3글자 이상일 때만 쓴다("한국" 같은 흔한 말로 줄지 않도록).
+function nameForms(core) {
+  const stem = core.match(/^(.{3,}?)(?:여론조사연구소|조사연구소|연구소)$/)?.[1];
+  return stem ? [core, stem] : [core];
 }
 // "여론조사꽃이 지난 20일부터 … 실시한"처럼 이름이 같은 문장의 주어로 조사를 실시한 경우도 소개로 본다.
 // "여론조사 꽃의 ARS 자동응답조사는 전국 … 1008명을 대상으로 … 실시했다"처럼 '○○의 (방법) 조사는 … 실시'도 조사 소개다(2026-12-03 굿모닝충청).
 const NAME_CONDUCTED = /^(?:이|가|은|는|의[^.!?]{0,20}?조사(?:는|은|가))[^.!?]{0,60}?(?:실시|진행)(?:한|했|하였|됐|되었)/;
-function findNameInArticle(text, core, cue, conducted = null) {
+// "한국갤럽이 4일 공개한 … 조사에서", "4일 한국갤럽에 따르면", "<한국갤럽>의 … 조사결과", "한국갤럽 여론조사(1~3일 …)"처럼
+// 이름 바로 뒤 조사(이·가·은·는·의)가 붙고 같은 문장(40자 안)에 조사·발표·공개·따르면·대상으로·결과가 오면 조사기관으로 소개한 것이다(2026-12-04).
+const NAME_SOURCE = /^[>」』’'"]?(?:이|가|은|는|의|에따르면|측은)[^.!?[\]]{0,40}?(?:조사|발표|공개|따르면|대상으로|결과)/;
+function findNameInArticle(text, core, cue, conducted = null, source = null) {
+  const forms = nameForms(core);
+  const found = forms.map(form => findNameForm(text, form, cue, conducted, source)).filter(Boolean);
+  return found.find(f => f.introduced) || found[0] || null;
+}
+function findNameForm(text, core, cue, conducted, source) {
   let compact = "";
   const map = [];
   for (let i = 0; i < text.length; i++) if (!/\s/.test(text[i])) { compact += text[i]; map.push(i); }
@@ -137,7 +159,8 @@ function findNameInArticle(text, core, cue, conducted = null) {
   // 이름 자체("○○리서치")는 빼고 앞뒤 글자만 본다. 사진 설명("(○○리서치 제공)")처럼 단서 없이
   // 나온 이름은 introduced=false로 돌려 확정하지 않는다.
   const cued = hits.find(at => cue.test(compact.slice(Math.max(0, at - 14), at) + " " + compact.slice(at + core.length, at + core.length + 14))
-    || conducted?.test(compact.slice(at + core.length, at + core.length + 70)));
+    || conducted?.test(compact.slice(at + core.length, at + core.length + 70))
+    || source?.test(compact.slice(at + core.length, at + core.length + 50)));
   const at = cued ?? hits[0];
   const start = map[at], end = map[at + core.length - 1] + 1;
   return { start, end, quote: text.slice(start, end), introduced: cued !== undefined };
@@ -179,6 +202,12 @@ function matchingArticleQuote(text, item, engineFinding, scope, pdfs) {
     for (const match of ownFirst(text.matchAll(DAY_ONLY), scope)) {
       const context = text.slice(Math.max(0, match.index - 40), match.index + match[0].length + 60);
       if (/조사|실시|진행|여론|대상/.test(context) && !prior(match) && !labeled(match)) found.push(match[0].trim());
+    }
+    for (const match of ownFirst(text.matchAll(RANGE_ONLY), scope)) {
+      const context = text.slice(Math.max(0, match.index - 40), match.index + match[0].length + 60);
+      // "1~3일 전국 성인 1000명에게 … 물은 결과"처럼 바로 뒤에 조사 대상(전국·성인·유권자·N명)이 와도 조사일이다.
+      const after = text.slice(match.index + match[0].length, match.index + match[0].length + 30);
+      if ((/조사|실시|진행|여론|대상/.test(context) || /전국|성인|유권자|\d\s*명/.test(after)) && !prior(match) && !labeled(match)) found.push(match[0].trim());
     }
     // 기사에 날짜가 여럿이면(지난 조사·다른 조사 날짜 등) 등록현황 조사일시와 맞는 것을 먼저 쓴다(2026-11-22).
     return found.find(q => compareSurveyDate(dateQuote(q), pdfs)?.ok) || found[0] || null;
@@ -269,8 +298,8 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
       const registered = registeredName(pdfs, item.id);
       const [label, topic, as] = item.id === "agency" ? ["조사기관명", "조사기관명은", "조사기관으로"] : ["조사의뢰자", "조사의뢰자는", "조사의뢰자로"];
       if (registered) {
-        const findName = source => item.id === "agency"
-          ? findNameInArticle(source, registered.core, /조사기관|여론조사|전문기관|의뢰로|실시|조사(?:했|한|를|결과|에서)/, NAME_CONDUCTED)
+        const findName = source => item.id === "agency" || registered.self
+          ? findNameInArticle(source, registered.core, /조사기관|여론조사|전문기관|의뢰로|실시|조사(?:했|한|를|결과|에서)/, NAME_CONDUCTED, NAME_SOURCE)
           : findNameInArticle(source, registered.core, /의뢰/);
         let found = findName(view);
         if (!found && surveys.active) otherNameAnchor = findName(text);
@@ -288,7 +317,9 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
         } else if (found) {
           nameAnchor = found;
           status = "충족·일치";
-          nameDetail = `기사의 '${found.quote}'가 등록현황 ${label} '${registered.raw}'와 같습니다((주) 같은 법인 표기는 빼고 비교).`;
+          nameDetail = registered.self
+            ? `등록현황 조사의뢰자는 '${registered.raw}'(자체 조사)라 의뢰자가 곧 조사기관입니다. 기사에 '${found.quote}'가 조사기관으로 나옵니다.`
+            : `기사의 '${found.quote}'가 등록현황 ${label} '${registered.raw}'와 같습니다((주) 같은 법인 표기와 '조사연구소' 같은 끝말은 빼고 비교).`;
         } else {
           nameDetail = `등록현황 ${topic} '${registered.raw}'입니다. 기사에서 이 이름을 찾지 못했습니다. 다른 표기로 적혔는지 직접 확인하세요.`;
         }
