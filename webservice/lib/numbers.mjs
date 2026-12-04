@@ -226,7 +226,8 @@ function rowForms(label) {
     return { forms, demographic: true };
   }
   if ((m = row.match(/^만?(\d{2})대$/))) { [`${m[1]}대`, `만${m[1]}대`, `${m[1]}~${Number(m[1]) + 9}세`].forEach(f => forms.add(f)); return { forms, demographic: true }; }
-  if ((m = row.match(/^(진보|중도|보수)(층|성향)?$/))) {
+  // 갤럽 장래 지도자 표의 "(매우+약간)진보"·"(매우+약간)보수"도 기사에서는 "진보층"·"보수층"이다(2026-12-04 폴리뉴스).
+  if ((m = row.match(/^(?:\(매우\+약간\))?(진보|중도|보수)(층|성향)?$/))) {
     [`${m[1]}층`, `${m[1]}성향`, `${m[1]}`, `${m[1]}응답층`, `${m[1]}응답자`, `${m[1]}성향층`, `${m[1]}성향응답자`, `${m[1]}유권자`].forEach(f => forms.add(f));
     return { forms, demographic: true };
   }
@@ -1355,7 +1356,10 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       // 이 숫자의 열로 쓰지 않는다(2026-11-22 뉴스토마토 17322 — 30.1%를 '잘 모름'과 비교해 빨강 오판).
       // "잘모르겠다"는 겹치는 두 표현("잘모르겠"·"모르겠다")으로 잡히므로 같은 응답 이름의 맨 앞 위치를 쓴다.
       const labelStart = nearest ? Math.min(nearest.start, ...columnsBefore.filter(c => c.key === nearest.key && c.start < nearest.start && c.end > nearest.start).map(c => c.start)) : 0;
-      const ownedByPrevious = nearest && numberEnds.some(e => e <= labelStart && /^(?:[가이은는의도]|으로|로)?['"‘’“”]?$/.test(compact.slice(e, labelStart)));
+      // 단 "한동훈 16% 오세훈 14% 장동혁 11%"처럼 앞 숫자가 이미 자기 이름을 바로 앞에 달고 있으면, 그 뒤 이름은 다음 숫자의 것이다
+      // (2026-12-04 폴리뉴스 — '오세훈'을 16%의 말로 보고 14%를 장동혁 칸과 비교했다).
+      const ownName = k => { const st = numberPositions[k]; return columns.some(c => c.end <= st && st - c.end <= 1 && c.start >= sStart); };
+      const ownedByPrevious = nearest && numberEnds.some((e, k) => e <= labelStart && /^(?:[가이은는의도]|으로|로)?['"‘’“”]?$/.test(compact.slice(e, labelStart)) && !ownName(k));
       // "57%가 '내란이다', 31%는 '내란이 아니다'"처럼 조사 뒤에 따옴표가 끼어도 바로 뒤 이름이다(2026-11-27 갤럽 17380 매경).
       const rightAfter = columns.find(c => c.start >= nEnd && c.start - nEnd <= 2 && /^[가이은는의]?['"‘’“”]?$/.test(compact.slice(nEnd, c.start)));
       if (ownedByPrevious && rightAfter && rightAfter.key !== nearest.key) { nearest = null; column = rightAfter; columnVia = "after"; }
@@ -1620,6 +1624,29 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       || /:\s*$/.test(articleText.slice(Math.max(0, number.index - 3), number.index));
     if (chosen.length > 1 && !colonPair && chosen.some(c => PARTYLESS_FORMS.includes(c.saidAs) && /정당/.test(c.table.title || "") && !partylessAsGroup(c))) {
       chosen = chosen.filter(c => !PARTYLESS_FORMS.includes(c.saidAs) || /정당/.test(c.table.title || ""));
+    }
+    // 갤럽 결과표는 14쪽 '장래 정치 지도자 선호도'와 15쪽 같은 문항의 추이 표에 이번 조사 값이 두 번 실린다(2026-12-04).
+    // 후보 표들의 칸 값이 모두 하나로 같고 기사 값과도 정확히 같으면 어느 표든 같은 사실이라 초록으로 둔다.
+    // 값이 기사와 다르면 다른 문항일 가능성을 배제할 수 없으므로 지금처럼 회색.
+    // 문장이 집단(행)을 직접 말했는데("중도층에서는 … 김민석 4%") 어떤 표에는 그 행이 있고 다른 표(추이 표)에는 없어 전체 행으로
+    // 대신 잡혔다면, 그 행이 있는 표의 수치다.
+    // 두 규칙 모두 후보 표들이 같은 문항(괄호 속 설명만 다른 제목)일 때만 쓴다. 다른 문항이면 값이 같아도 회색(안전 규칙).
+    const questionOf = c => squeeze(String(c.table.title || "").replace(/\(.*?\)/g, ""));
+    const sameQuestion = chosen.length > 1 && questionOf(chosen[0]).length >= 4 && chosen.every(c => questionOf(c) === questionOf(chosen[0]));
+    // 추이 표: 같은 이름 칸에 시기별 값이 여러 개(values 2개 이상). 제목까지 똑같은 두 표에 같은 값이 하나씩이면 여전히 회색이다.
+    const trendLike = c => c.values.size > 1;
+    if (sameQuestion && chosen.some(c => c.rowSource === "explicit" && c.rowKey)
+      && chosen.filter(c => !c.rowKey && c.rowSource === "default").length && chosen.filter(c => !c.rowKey && c.rowSource === "default").every(trendLike)) {
+      chosen = chosen.filter(c => c.rowKey || c.rowSource !== "default");
+    }
+    // 한 표의 값이 하나로 정해지고 기사 값과 정확히 같으며, 나머지 표들도 그 값을 품고 있으면(추이 표처럼 같은 이름 칸이 여러 줄)
+    // 같은 사실이다. 기사 값과 다르면 다른 문항일 수 있어 회색 그대로.
+    if (sameQuestion && chosen.length > 1) {
+      const exact = chosen.filter(c => c.values.size === 1 && matchesDisplayedValue(number.value, [...c.values][0], null));
+      if (exact.length && chosen.every(c => exact.includes(c) ? c === exact[0] || exact.length === 1 : trendLike(c))
+        && chosen.every(c => [...c.values].some(v => matchesDisplayedValue(number.value, v, null)))) {
+        chosen = [[...exact].sort((a, b) => (a.cells[0]?.page ?? 0) - (b.cells[0]?.page ?? 0))[0]];
+      }
     }
     if (chosen.length > 1) return push({ comparisonReason: "ambiguous_question", ...evidenceCandidates(chosen.flatMap(c => c.cells)),
       detail: `같은 항목이 여러 표(${chosen.map(c => c.table.label).join(", ")})에 있어 어느 표의 수치인지 확정하지 못했습니다.` });
