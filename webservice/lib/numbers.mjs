@@ -558,6 +558,8 @@ function tableMentions(table, compact, labelForms, globalForms) {
       if (INTENSIFIER.test(compact.slice(Math.max(0, start - 6), start))) continue;
       // "장동혁 체제로 총선을 치르면"·"김민석 대표 체제"의 이름은 후보 칸이 아니라 다른 문항(체제별 총선 전망)이다.
       if (/^[가-힣]{2,4}$/.test(key) && /^(?:당?대표|위원장|원내대표|지도부)?체제/.test(compact.slice(end, end + 8))) continue;
+      // "이재명 대통령의 국정 지지율이 40%"의 이재명은 현직 대통령이라 장래 지도자 추이표(예전 후보 이재명 칸)의 칸이 아니다(2026-12-04).
+      if (/^[가-힣]{3}$/.test(key) && /^대통령/.test(compact.slice(end, end + 3)) && !/직무|국정|대통령/.test(table.title || "")) continue;
       // "조국혁신당"의 "조국"처럼 다른 표의 더 긴 다른 이름 안에 들어 있으면 이 칸이 아니다.
       // "유시민 등 강경파"·"'유시민 방향 동의'"의 '유시민'은 후보 '유시민' 칸이 아니라 더 긴 다른 응답 이름의
       // 일부다(2026-11-22 뉴스토마토 17322 ④ — 대척점 인물 표 '유시민'과 비교해 빨강 12건 오판).
@@ -1337,7 +1339,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       if (ordered) row = ordered.row;
       // 다른 시점의 숫자: 월별 줄이 있는 표에서 그 시점 줄과만 비교한다. 집단(행)을 함께 말하면 월별 줄(전체)과 비교할 수 없다.
       const periodKey = pastPeriod && !row ? periodRowFor(table, pastPeriod, ownDates) : null;
-      if (pastPeriod && !periodKey) continue;
+      if (pastPeriod && !periodKey && !pastPeriod.sameAsNow) continue;
       const inContext = context?.table === table && !otherDateSentences.has(sentenceIndex);
       let response = inContext && contextualResponse(compact, questionColumns.get(table), sStart, sEnd, nPos, nEnd, numberPositions);
       if (inContext && !response && /국정운영|직무수행/.test(table.key)) {
@@ -1586,6 +1588,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       if (c.periodTotal && !c.titledNear && !c.inSentence && c.table !== context?.table) candidates.splice(i, 1);
     }
     let chosen = candidates;
+    // 갤럽 분야별 평가 표(제목 속 분야 이름)는 문장·앞 문장에 그 분야 이름이 없으면 이 숫자의 표가 아니다(2026-12-04).
+    const areaOf = c => String(c.table.title || "").match(/^분야별\s*평가\s*\[\s*\d+\s*\/\s*\d+\s*\]\s*(.+)$/)?.[1];
+    const areaText = squeeze(articleText.slice(previousSentence ? previousSentence.start : sentence.start, sentence.end));
+    const unnamedArea = c => { const a = areaOf(c); if (!a) return false; const name = squeeze(a).replace(/정책$/, ""); return !areaText.includes(name) && !(/인사$/.test(name) && areaText.includes("인사")); };
+    // "직전 조사와 같은 34.0%": 월별 줄이 있는 표(지난 줄과 비교)가 있으면 그것을 쓴다(2026-12-03 리서치뷰 17388 초록 유지).
+    if (pastPeriod?.sameAsNow && chosen.some(c => c.rowSource === "period")) chosen = chosen.filter(c => c.rowSource === "period");
     const orderedCandidates = chosen.filter(c => c.columnVia === "ordered");
     if (orderedCandidates.length) chosen = orderedCandidates;
     const contextMatch = chosen.find(c => c.table === context?.table && c.columnVia === "context");
@@ -1648,6 +1656,11 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         chosen = [[...exact].sort((a, b) => (a.cells[0]?.page ?? 0) - (b.cells[0]?.page ?? 0))[0]];
       }
     }
+    // 갤럽 '분야별 평가 [k/7] 복지 정책' 표들도 '잘하고 있다' 칸을 가진다. 문장(또는 앞 문장)에 그 분야 이름이 없으면
+    // 대통령 직무 평가의 '잘하고 있다'다(2026-12-04 연합인포맥스 "'잘하고 있다'는 응답은 … 40%").
+    if (chosen.length > 1) {
+      if (chosen.some(c => !areaOf(c)) && chosen.some(unnamedArea)) chosen = chosen.filter(c => !unnamedArea(c));
+    }
     if (chosen.length > 1) return push({ comparisonReason: "ambiguous_question", ...evidenceCandidates(chosen.flatMap(c => c.cells)),
       detail: `같은 항목이 여러 표(${chosen.map(c => c.table.label).join(", ")})에 있어 어느 표의 수치인지 확정하지 못했습니다.` });
     const pick = chosen[0];
@@ -1693,7 +1706,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // 2026-11-27 최종 검토: 이유 목록 표(갤럽 긍정·부정 평가 이유)는 좌우 두 표에 같은 항목 이름('경제/민생')이 있어
     // 문장만으로 어느 목록인지 확정하기 어렵다. AI 칸처럼 값이 정확히 같고 표가 확실할 때만 초록, 그 밖은 회색(빨강 금지).
     const reasonTable = /이유/.test(pick.table.title || cell.table_title || "");
-    const guarded = aiPage || reasonTable;
+    // 월별 줄 없이 "직전 조사와 같은 X%"를 이번 값으로 비교한 경우는 맞을 때만 초록(빨강 금지).
+    const guarded = aiPage || reasonTable || Boolean(pastPeriod?.sameAsNow && pick.rowSource !== "period");
     // AI 칸은 표를 글(표 제목이 문장에 나옴)로 확정했거나 후보 표가 하나뿐일 때만 초록으로 본다. 두 표에 같은 이름의
     // 칸이 있으면(긍정 이유·부정 이유의 '경제/민생') 값이 우연히 같은 다른 표 칸에 붙을 수 있기 때문이다.
     const aiTableSure = !guarded || new Set(candidates.map(c => c.table)).size === 1
@@ -1727,7 +1741,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // 2026-11-22 새 기사 46건 점검에서 나온 거짓 빨강 방지:
     // - 다른 표의 같은 이름 칸이 기사 값과 같으면 표를 잘못 골랐을 수 있다("보수 대권 지지는 연령별 ▲40대 …").
     // 문장 안에 표 제목이 나와 그 표를 고른 경우는 제외한다("장동혁 체제 … 낮다 60.6%"는 김민석 체제 표 값과 같아도 빨강).
-    const altTable = candidates.find(c => c !== pick && c.table !== pick.table && (!pick.inSentence || c.inSentence)
+    const altTable = candidates.find(c => c !== pick && c.table !== pick.table && (!pick.inSentence || c.inSentence) && (!areaOf(c) || areaOf(pick) || !unnamedArea(c))
       && [...c.values].some(matches));
     // - 숫자 바로 뒤 따옴표 속 응답 이름이 비교한 칸과 다르다("조국 73.8% '반대'").
     const otherLabel = labeledAfter.find(key => key !== cell.column);
@@ -2042,11 +2056,13 @@ const PART_DAYS = { 초: [1, 10], 초순: [1, 10], 중: [11, 20], 중순: [11, 2
 const MONTH_NEAR = /(?:(20\d{2})\s*년\s*|(올해|지난해|작년)\s*)?(?:지난\s*)?(\d{1,2})\s*월\s*(초순|중순|하순|초|중|말)?([^.%\d]{0,8})$/;
 const RELATIVE_NEAR = /(지난\s*달|전월|전달|직전\s*조사|지난\s*조사|직전)\s*(초순|중순|하순|초|중|말)?([^.%\d]{0,8})$/;
 const NOT_PERIOD_GAP = /대비|보다|비해|비교|이후|부터/;
+// "직전 조사와 같은 50%"는 이번 값이 지난번과 같다는 말이다(2026-12-04 연합인포맥스). 월별 줄이 있는 표는 지난 줄과, 없는 표는 이번 값으로 비교한다.
+const SAME_AS_BEFORE = /같은|동일한|똑같은/;
 export function articlePeriod(before, own) {
   const ownMonth = own?.dates?.find(d => d.month);
   if (!ownMonth) return null;
   const relative = before.match(RELATIVE_NEAR);
-  if (relative && !NOT_PERIOD_GAP.test(relative[3])) return { current: false, relative: "previous", part: relative[2] || null, label: `${relative[1]}${relative[2] ? ` ${relative[2]}` : ""}` };
+  if (relative && !NOT_PERIOD_GAP.test(relative[3])) return { current: false, relative: "previous", sameAsNow: SAME_AS_BEFORE.test(relative[3]), part: relative[2] || null, label: `${relative[1]}${relative[2] ? ` ${relative[2]}` : ""}` };
   const m = before.match(MONTH_NEAR);
   if (!m || NOT_PERIOD_GAP.test(m[5])) return null;
   const month = Number(m[3]);
