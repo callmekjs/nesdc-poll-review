@@ -14,7 +14,8 @@ import sys
 import fitz
 
 
-NUMBER = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:%p|%|명)?$")
+# '.3'처럼 앞 0을 생략한 소수도 숫자다(리얼미터 17383 결과표, 2026-12-04).
+NUMBER = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+|(?=\.\d))(?:\.\d+)?\s*(?:%p|%|명)?$")
 
 
 def clean_number(raw):
@@ -787,6 +788,53 @@ def drop_repeated_tables(values):
         cell.pop("_layout", None)
 
 
+def stacked_body_rows(grid, header_rows, label_columns, allowed=True):
+    """점선으로만 나뉜 줄들이 표 찾기에서 한 줄로 합쳐져 칸마다 '27.9\\n33.3\\n…'처럼 뭉친 경우(리얼미터 17383, 2026-12-04)
+    줄 이름 칸과 숫자 칸의 줄 수가 모두 같을 때만 그 수만큼 줄을 나눈다. 하나라도 다르면 나누지 않는다(칸 밀림 방지).
+    (row_index, row, (k, n) 또는 None)을 내놓는다."""
+    for row_index, row in enumerate(grid[header_rows:], start=header_rows):
+        label_col = 1 if label_columns == 2 and len(row) > 1 and row[1] else 0
+        labels = [x.strip() for x in str(row[label_col] or "").split("\n") if x.strip()]
+        n = len(labels)
+        stacks = []
+        ok = n >= 2
+        for cell in row[label_columns:]:
+            parts = [x.strip() for x in str(cell or "").split("\n") if x.strip()]
+            if not parts:
+                continue
+            if len(parts) != n or not all(clean_number(p) or re.fullmatch(r"\(\s*[\d,]+\s*\)", p) for p in parts):
+                ok = False
+                break
+            stacks.append(parts)
+        if not allowed or not ok or len(stacks) < 2:
+            yield row_index, row, None
+            continue
+        for k in range(n):
+            sub = list(row)
+            sub[label_col] = labels[k]
+            for col in range(label_columns, len(row)):
+                parts = [x.strip() for x in str(row[col] or "").split("\n") if x.strip()]
+                if parts:
+                    sub[col] = parts[k]
+            yield row_index, sub, (k, n)
+
+
+def sub_cell_rect(rect, words, raw, k, n):
+    """뭉친 칸 속 k번째(0부터, 모두 n개) 숫자의 위치. 칸 안에서 같은 글자의 단어가 위→아래로 n개 있으면 그 단어,
+    아니면 칸 높이를 n등분한 자리."""
+    x0, y0, x1, y1 = rect
+    text = raw.rstrip("%")
+    inside = sorted((w for w in words if w["text"] == text and _inside(w["rect"], x0 - 1, y0 - 1, x1 + 1, y1 + 1)), key=lambda w: w["rect"][1])
+    lines = sorted({round(w["rect"][1]) for w in words if _inside(w["rect"], x0 - 1, y0 - 1, x1 + 1, y1 + 1) and clean_number(w["text"])})
+    if len(lines) == n:
+        top = lines[k]
+        hit = [w for w in inside if abs(round(w["rect"][1]) - top) <= 1]
+        if hit:
+            return hit[0]["rect"]
+    step = (y1 - y0) / n
+    return (x0, y0 + step * k, x1, y0 + step * (k + 1))
+
+
 def extract_range(raw, start, end):
     """start~end-1 쪽의 개별 표를 추출한다."""
     doc = fitz.open(stream=raw, filetype="pdf")
@@ -900,6 +948,9 @@ def extract_range(raw, start, end):
                     # 경우가 있다(17368 결과표). 이 경우도 놓치면 표 제목이 전부 빈 문자열이 되어
                     # 서로 다른 표의 같은 이름 열("국민의힘" 등)이 구분되지 않는다(2026-11-20).
                     title_match = list(re.finditer(r"(?:^|\n)\s*\d{1,2}\.\s*([^\n]{2,40}?)\s*(?:\n|$)", above))
+                if not title_match:
+                    # 리얼미터(2026-12-04 17383): 표 위 제목이 "◈ 정당 지지도"처럼 ◈ 표시 줄로만 나온다.
+                    title_match = list(re.finditer(r"^\s*◈\s*([^\n◈]{2,30}?)\s*$", above, re.M))
                 table_title = title_match[-1].group(1).strip() if title_match else ""
                 if not table_title and grid and grid[0]:
                     # 리서치뷰(2026-12-02 17388): 제목 "1. 이재명 대통령 직무평가 (%)"가 표 위가 아니라 표 첫 줄 첫 칸에
@@ -909,7 +960,9 @@ def extract_range(raw, start, end):
                     if in_cell and not any(str(c or "").strip() for c in grid[0][1:]):
                         table_title = in_cell.group(1).strip()
                 label_columns = 2 if table.col_count >= 4 else 1
-                for row_index, row in enumerate(grid[header_rows:], start=header_rows):
+                # 줄 나누기는 제목이 있고 숫자 칸 이름이 깨끗한(숫자 없는) 표에서만(갤럽 표준오차 쪽처럼 칸 이름이 깨진 표 제외)
+                clean_headers = bool(table_title) and all(h and not re.search(r"\d", h) for h in headers[label_columns:])
+                for row_index, row, sub in stacked_body_rows(grid, header_rows, label_columns, clean_headers):
                     label = str((row[1] if label_columns == 2 and len(row) > 1 and row[1] else row[0]) or "").strip().replace("\n", " ")
                     if not label:
                         continue
@@ -928,6 +981,8 @@ def extract_range(raw, start, end):
                         if parsed["unit"] not in ("%", "명"):
                             continue
                         rect = table.rows[row_index].cells[col_index] if row_index < len(table.rows) else None
+                        if rect and sub:
+                            rect = sub_cell_rect(rect, words, parsed["raw"], *sub)
                         column_label = re.sub(r"[①-⑳]", "", headers[col_index]).replace(" ", "")
                         values.append({
                             **parsed, "context": f"{table_title} / {label} / {column_label}",

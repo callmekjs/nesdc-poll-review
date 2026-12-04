@@ -1220,6 +1220,10 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         detail: `${cellLabel({ title: cell.title }, cell)}의 ${cell.value}%는 기사에서 말한 ${number.raw} ${above ? "초과" : "미만"}에 해당합니다.` });
     }
 
+    // "국민의힘과 민주당의 지지율 격차는 37.4%였다"(2026-12-04 리얼미터 17383): %p를 %로 적은 두 값의 차이다. 칸 값과 비교하지 않는다.
+    if (number.unit === "%" && /(?:격차|차이)\s*(?:는|가|은|도)?\s*$/.test(articleText.slice(Math.max(sentence.start, number.index - 12), number.index)))
+      return push({ comparisonReason: "gap_as_percent", detail: "두 수치의 격차(차이)를 %로 적은 것으로 보여 표 칸과 비교하지 않았습니다. 두 값의 차이를 직접 확인하세요." });
+
     // 2) %p — 같은 문장(없으면 같은 문단의 앞 문장)의 두 수치 차이(격차)인지 확인
     if (number.unit === "%p") {
       // 증감 단서가 있어도 먼저 이번 조사 두 수치의 격차인지 확인한다("'부정평가'가 '긍정평가' 대비 26.9%p 앞서",
