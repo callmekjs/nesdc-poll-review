@@ -1,5 +1,6 @@
 import { checkGroupCounts } from "./groupcounts.mjs";
 import { checkAreaPairs } from "./areapairs.mjs";
+import { checkTrendFigures } from "./trendpages.mjs";
 import { DEFAULT_CHECKLISTS, checkArticleChecklist } from "../../engine/rules.mjs";
 import { compareNumbers, compareSurveyDate, segments } from "./numbers.mjs";
 import { ownPollNames, pollScope } from "./pollscope.mjs";
@@ -275,6 +276,8 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
   if (pdfs.statistics) checkGroupCounts(numbers, text, pdfs.statistics, segments(text));
   // 분야별 정책 평가 "복지(47%:33%)"(2026-12-04): 분야 이름으로 표를 정해 같으면 초록(빨강 금지).
   if (pdfs.statistics) checkAreaPairs(numbers, text, pdfs.statistics, segments(text));
+  // 지난 시점 값이 결과표 추이 그림 쪽에 있으면 'PDF에 없음' 대신 회색 + 그 쪽 안내(2026-12-04, 초록 금지).
+  if (pdfs.statistics) checkTrendFigures(numbers, text, pdfs.statistics, segments(text));
   const scope = pollScope(text, segments(text), ownPollNames(pdfs));
   const agencyCore = registeredName(pdfs, "agency")?.core;
   const published = numbers.filter(n => n.pdf?.role === "statistics" && (n.status === "충족·일치" || n.status === "수치 불일치")).map(n => n.pdf.table);
