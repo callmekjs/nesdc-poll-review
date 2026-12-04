@@ -1149,6 +1149,18 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       return push({ item: `기사 수치(${REGISTRATION_FIELDS[field].label})`, comparisonReason: "other_survey",
         detail: `기사에 함께 나온 다른 조사의 ${REGISTRATION_FIELDS[field].label}입니다(문장 속 조사 이름으로 판단). 이번 조사 PDF에는 원래 없는 값이라 대조하지 않았습니다.` });
     }
+    // "민주당 지지층(371명, ±5%포인트)"(2026-12-04 폴리뉴스·뷰스앤뉴스): 괄호 안 사람 수가 전체 표본 수와 다르면 그 집단만의
+    // 표본오차다. 등록현황에는 전체 표본오차만 있으므로 비교하지 않는다(거짓 빨강이었음).
+    if (field === "margin") {
+      const open = articleText.lastIndexOf("(", number.index);
+      const inside = open >= sentence.start ? articleText.slice(open + 1, number.index) : "";
+      const count = !inside.includes(")") && /([\d,]+)\s*명/.exec(inside);
+      const total = registrationValue(registration, "sample")?.value;
+      if (count && Number(count[1].replace(/,/g, "")) !== total) {
+        return push({ item: "기사 수치(집단 표본오차)", comparisonReason: "subgroup_margin",
+          detail: `괄호 안 ${count[0].replace(/\s+/g, "")}의 집단만 따로 적은 표본오차로 보입니다. 등록현황에는 전체(${total ?? "?"}명) 표본오차만 있어 대조하지 않았습니다.` });
+      }
+    }
     if (field) {
       const label = REGISTRATION_FIELDS[field].label;
       const found = registrationValue(registration, field);
