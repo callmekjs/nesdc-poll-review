@@ -86,7 +86,8 @@ const STRENGTH_PREFIX = /^(?:매우|대체로|다소|약간|전혀|별로|조금
 
 // 무당층(2026-12-02 리서치뷰 17388·여론조사꽃 17385): 결과표에 따라 '없음'만, '없음/모름'(합친 칸), '없음'+'모름'(따로 있는 두 칸) 중
 // 어느 것일 수도 있다. 기사 값과 같은 쪽이 있으면 초록이고, 하나도 같지 않으면 회색이다(빨강 금지, partylessOptions).
-const PARTYLESS_FORMS = ["지지정당이없", "지지하는정당이없", "지지정당없", "무당층", "무당파"];
+// "특정 정당을 지지하지 않는 유권자가 38%"(2026-12-04 갤럽 기사 3건)도 무당층이다.
+const PARTYLESS_FORMS = ["지지정당이없", "지지하는정당이없", "지지정당없", "무당층", "무당파", "정당을지지하지않"];
 const PARTYLESS_COMBINED = /없.*(?:모름|무응답)|(?:모름|무응답).*없/;
 export const PARTYLESS_NONE = /^(?:지지(?:하는)?정당)?없(?:음|다)$/;
 const PARTYLESS_UNKNOWN = /^(?:잘)?(?:모름|모르겠(?:다|음)?)$|^무응답$/;
@@ -279,6 +280,11 @@ function prepareTable(table) {
     else if (PARTYLESS_FORMS.includes(form)) {
       const key = [...set].find(c => PARTYLESS_COMBINED.test(c)) || [...set].find(c => PARTYLESS_NONE.test(c));
       if (key) table.columnForms.push({ form, key });
+    } else {
+      // 갤럽 정당 표에는 '사회민주당' 칸도 있어 '민주당'이 두 칸의 뒷부분이 된다(2026-12-04 — 갤럽 기사 '민주당 38%'를 한 번도
+      // 대조하지 못함). 정해 둔 줄임말(COLUMN_ALIASES: 더불어민주당 → 민주당)이면 그 칸으로 본다.
+      const named = [...set].filter(c => (COLUMN_ALIASES[c.replace(/\(.*?\)/g, "").replace(/[+]/g, "")] || []).includes(form));
+      if (named.length === 1) table.columnForms.push({ form, key: named[0] });
     }
   }
   const allColumnForms = table.columnForms.map(f => f.form);
@@ -552,7 +558,6 @@ function tableMentions(table, compact, labelForms, globalForms) {
       // "장동혁 체제로 총선을 치르면"·"김민석 대표 체제"의 이름은 후보 칸이 아니라 다른 문항(체제별 총선 전망)이다.
       if (/^[가-힣]{2,4}$/.test(key) && /^(?:당?대표|위원장|원내대표|지도부)?체제/.test(compact.slice(end, end + 8))) continue;
       // "조국혁신당"의 "조국"처럼 다른 표의 더 긴 다른 이름 안에 들어 있으면 이 칸이 아니다.
-      if (globalForms && longerOther(compact, start, form, key, globalForms)) continue;
       // "유시민 등 강경파"·"'유시민 방향 동의'"의 '유시민'은 후보 '유시민' 칸이 아니라 더 긴 다른 응답 이름의
       // 일부다(2026-11-22 뉴스토마토 17322 ④ — 대척점 인물 표 '유시민'과 비교해 빨강 12건 오판).
       // 사람 이름 칸(3글자, '승리 가능성 낮다'의 '낮다' 같은 응답 말은 제외)에만 적용한다.
@@ -1559,7 +1564,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       const groupBefore = doubtGroup && (groupKind(doubtGroup.key) !== "other"
         || cells.some(c => c.row === doubtGroup.key && regionForms(c.row_label || c.row))) ? doubtGroup : null;
       candidates.push({
-        table, rowSource, crossLabel, tie, columnVia, partyless, periodTotal: matched.some(c => c.periodTotal), saidAs: column?.form, rowKey, groupBefore, cells: matched, values: new Set(matched.map(c => c.value)),
+        table, rowSource, crossLabel, tie, columnVia, partyless, periodTotal: matched.some(c => c.periodTotal), saidAs: column?.form, saidEnd: column?.end, rowKey, groupBefore, cells: matched, values: new Set(matched.map(c => c.value)),
         columnGap: column ? (column.start >= nPos ? column.start - nEnd : nPos - column.end) : 99,
         unsureFallback: Boolean(column?.fallback), titledNear: titles.some(t => t >= nearStart && t < nPos),
         inSentence: titles.some(t => t >= sStart && t < sEnd), lastBefore: Math.max(-1, ...titles.filter(t => t < nPos)),
@@ -1605,6 +1610,16 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     if (chosen.length > 1) {
       const best = Math.max(...chosen.map(c => c.lastBefore));
       if (best >= 0) chosen = chosen.filter(c => c.lastBefore === best);
+    }
+    // "무당층 26%"는 정당 지지 문항의 응답이다. 다른 문항(장래 지도자 선호도)의 '없음' 칸도 같은 표기로 잡히므로,
+    // 제목에 '정당'이 있는 표가 후보에 있으면 그 표를 쓴다(2026-12-04 갤럽 17392).
+    // 단 "무당층에서 긍정 평가는 26%"처럼 무당층이 집단(행)으로 쓰여 사이에 다른 응답 말이 있거나, "무당층(26%:52%)"처럼 긍정:부정
+    // 짝으로 적힌 숫자는 정당 지지도가 아니므로 이 우선 규칙을 쓰지 않는다.
+    const partylessAsGroup = c => c.saidEnd != null && /긍정|부정|평가|찬성|반대|잘하|잘못|선호|응답|지지율|비율/.test(compact.slice(c.saidEnd, nPos));
+    const colonPair = /^\s*:/.test(articleText.slice(number.index + number.raw.length, number.index + number.raw.length + 3))
+      || /:\s*$/.test(articleText.slice(Math.max(0, number.index - 3), number.index));
+    if (chosen.length > 1 && !colonPair && chosen.some(c => PARTYLESS_FORMS.includes(c.saidAs) && /정당/.test(c.table.title || "") && !partylessAsGroup(c))) {
+      chosen = chosen.filter(c => !PARTYLESS_FORMS.includes(c.saidAs) || /정당/.test(c.table.title || ""));
     }
     if (chosen.length > 1) return push({ comparisonReason: "ambiguous_question", ...evidenceCandidates(chosen.flatMap(c => c.cells)),
       detail: `같은 항목이 여러 표(${chosen.map(c => c.table.label).join(", ")})에 있어 어느 표의 수치인지 확정하지 못했습니다.` });
