@@ -52,8 +52,11 @@ for (const c of cells.filter(c => c.table_title === "정당지지도" && c.unit 
 }
 assert.ok(rows.size >= 60, `정당지지도 줄 수 ${rows.size}`);
 for (const [key, sum] of rows) assert.ok(Math.abs(sum - 100) <= 0.35, `${key} 합 ${sum}`);
-// 지난 조사 대비 비교 쪽(11·15쪽)과 추이 쪽(10·14쪽)은 이번 조사 칸으로 읽지 않는다.
-assert.ok(!cells.some(c => [10, 11, 14, 15].includes(c.page)), "추이·지난 조사 비교 쪽에서 칸을 읽음");
+// 지난 조사 대비 비교 쪽(11·15쪽)과 추이 쪽(10·14쪽)의 지난 값은 이번 조사 칸으로 읽지 않는다.
+// 2026-12-04 PDF 리더 정교화: 추이 쪽은 지난 차수 줄만 시점 이름('2026년 11월(11/20~11/21) 178차')으로 읽고 이번(179차) 줄은 버린다.
+// 비교 쪽(11·15쪽)은 여전히 읽지 않는다.
+assert.ok(cells.filter(c => [10, 14].includes(c.page)).every(c => /^20\d{2}년 \d{1,2}월\(\d{2}\/\d{2}~\d{2}\/\d{2}\) \d+차$/.test(c.row_label) && !/179차$/.test(c.row_label)), "추이 쪽 줄에 시점이 없거나 이번 차수가 남음");
+assert.ok(!cells.some(c => [11, 15].includes(c.page)), "추이·지난 조사 비교 쪽에서 칸을 읽음");
 
 // 3) 집단 이름: 좁은 가짜 한자는 띄어쓰기, 따로 읽힌 가운뎃점은 제자리.
 const labels = new Set(cells.map(c => c.row_label));

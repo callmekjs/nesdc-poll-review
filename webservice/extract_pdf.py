@@ -788,6 +788,105 @@ def drop_repeated_tables(values):
         cell.pop("_layout", None)
 
 
+SAMPLE_WORD = re.compile(r"^\(\s*[\d,]+\s*\)$")
+ROUND_ROW = re.compile(r"^(\d+)차\((\d{1,2})/(\d{1,2})~(\d{1,2})/(\d{1,2})\)$")
+
+
+def merged_cells_table(table, grid, words, above, page_number, table_index):
+    """점선 칸 경계를 못 잡아 숫자가 한 칸에 가로로 뭉친 표('36.6 41.8 3.7', 여론조사꽃 17384·17385 추이·지난 조사 대비 쪽,
+    2026-12-04). 맨 아래 머리글 줄의 칸 위치로 숫자 단어 하나하나를 칸에 다시 놓는다. 줄마다 모든 칸에 숫자가 정확히 하나씩
+    있어야 하고 하나라도 어긋나면 None(칸 밀림 방지). 'A차 - B차 격차' 묶음이 있는 비교표는 맨 왼쪽(이번 조사) 묶음만,
+    줄 이름이 '179차(11/27~11/28)'인 추이표는 '2026년 11월(11/27~11/28) 179차'처럼 시점 이름으로 쓴다. 이 모양이 아니면 None."""
+    if not any(len(re.findall(r"(?<!\S)[+-]?\d+\.\d(?!\S)", part)) >= 2
+               for row in grid for c in row if c for part in str(c).split("\n")):
+        return None
+    numeric = lambda c: bool(clean_number(str(c or "").split()[0])) if str(c or "").split() else False
+    header_rows = next((r for r, row in enumerate(grid) if any(numeric(c) or SAMPLE_WORD.match(str(c or "").split()[0] if str(c or "").split() else "") for c in row[2:])), None)
+    if not header_rows:
+        return None
+    # 맨 아래 머리글 줄의 칸 이름. 아래 칸이 비었거나 'ⓐ+ⓑ'처럼 기호뿐이면 위 머리글('잘하고 있다', '조사 완료')을 쓴다(14쪽).
+    columns = []
+    for c in range(2, table.col_count):
+        names = [(squeezed(grid[r][c]), table.rows[r].cells[c]) for r in range(header_rows) if table.rows[r].cells[c] and str(grid[r][c] or "").strip()]
+        if not names:
+            continue
+        name, rect = names[-1]
+        if not re.search(r"[가-힣A-Za-z]", name):
+            worded = [n for n in names if re.search(r"[가-힣]", n[0])]
+            if not worded:
+                continue
+            name = worded[-1][0]
+        columns.append((name, rect))
+    if len(columns) < 3:
+        return None
+    groups = [(squeezed(grid[0][c]), table.rows[0].cells[c]) for c in range(2, table.col_count) if table.rows[0].cells[c] and str(grid[0][c] or "").strip()]
+    if header_rows > 1 and any("격차" in name for name, _ in groups):
+        # 'A차 - B차 격차' 비교표: 이번 조사 묶음은 본 교차표와 같은 숫자의 반복이라 넣으면 '어느 표인지' 모호해져
+        # 맞던 초록이 회색이 된다(2026-12-04 회귀 43개). 지난 조사·격차 묶음은 이번 값과 섞일 수 있다. 칸으로 읽지 않는다.
+        return []
+    if header_rows > 1 and len(groups) > 1 and len({name for name, _ in groups}) > 1 and len(groups) < len(columns):
+        return None
+    label_box = next((row.cells[1] for row in table.rows[header_rows:] if len(row.cells) > 1 and row.cells[1]), None)
+    if not label_box:
+        return None
+    x0, top, x1, bottom = table.bbox
+    body_top = max(c[3] for _, c in columns)
+    inside = [w for w in words if _inside(w["rect"], x0, body_top, x1, bottom + 1)]
+    lines = []
+    for w in sorted(inside, key=lambda w: (w["rect"][1] + w["rect"][3]) / 2):
+        y = (w["rect"][1] + w["rect"][3]) / 2
+        if lines and abs(lines[-1][0] - y) <= 2.5:
+            lines[-1][1].append(w)
+        else:
+            lines.append([y, [w]])
+    year = next((m.group(1) for c in [*grid[0][:2], *(row[0] for row in grid)] for m in [re.search(r"(20\d{2})년", str(c or ""))] if m), None)
+    title_match = list(re.finditer(r"^\s*\d{1,2}\.\s*([^\n]+?)\s*$", above, re.M))
+    title = " ".join(title_match[-1].group(1).split()) if title_match else ""
+    if not title:
+        return None
+    grid_labels = {re.sub(r"[\s·ㆍ]", "", part): " ".join(part.split()) for row in grid[header_rows:] for c in row[:2] if c
+                   for part in str(c).split("\n") if part.strip()}
+    values = []
+    for _, line in lines:
+        label = " ".join(w["text"] for w in sorted(line, key=lambda w: w["rect"][0]) if _inside(w["rect"], label_box[0] - 1, -1e9, label_box[2] + 1, 1e9))
+        placed = {}
+        for w in line:
+            cx = (w["rect"][0] + w["rect"][2]) / 2
+            col = next((name for name, r in columns if r[0] - 1 <= cx <= r[2] + 1), None)
+            if col is None:
+                continue
+            if col in placed:
+                return None
+            placed[col] = w
+        if not label or not placed:
+            continue
+        if set(placed) != {name for name, _ in columns}:
+            return None
+        # 가운뎃점이 따로 찍혀 '인천경기 ·'처럼 읽히면 표 칸 글자('인천·경기')를 쓴다.
+        label = grid_labels.get(re.sub(r"[\s·ㆍ]", "", label), label)
+        trend = ROUND_ROW.match(squeezed(label))
+        if trend and year:
+            n, m1, d1, m2, d2 = trend.groups()
+            label = f"{year}년 {int(m1)}월({m1}/{d1}~{m2}/{d2}) {n}차"
+        for name, w in placed.items():
+            if SAMPLE_WORD.match(w["text"]):
+                parsed = {"value": float(re.sub(r"[(),\s]", "", w["text"])), "unit": "명", "raw": w["text"]}
+            else:
+                parsed = clean_number(w["text"])
+                if not parsed or "%p" == parsed["unit"] or not (0 <= parsed["value"] <= 100):
+                    return None
+                parsed["unit"] = "%"
+            values.append({**parsed, "context": f"{title} / {label} / {name}", "table_title": title, "row_label": label, "column_label": name,
+                           "page": page_number, "rect": w["rect"], "table_index": table_index, "source": "detected_table", "verified": False})
+    # 차수 추이표의 가장 최근 차수 줄은 이번 조사 값이라 본 교차표와 겹친다. 겹치면 '어느 표인지' 모호해져 맞던 초록이 회색이 되므로
+    # (2026-12-04 회귀 6개) 버리고 지난 차수 줄만 남긴다(갤럽 추이표를 교차표가 있을 때 버리는 keep_current_period와 같은 원칙).
+    rounds = [int(m.group(1)) for v in values for m in [re.search(r"\s(\d+)차$", v["row_label"])] if m]
+    if rounds:
+        latest = f" {max(rounds)}차"
+        values = [v for v in values if not v["row_label"].endswith(latest)]
+    return values or None
+
+
 def stacked_body_rows(grid, header_rows, label_columns, allowed=True):
     """점선으로만 나뉜 줄들이 표 찾기에서 한 줄로 합쳐져 칸마다 '27.9\\n33.3\\n…'처럼 뭉친 경우(리얼미터 17383, 2026-12-04)
     줄 이름 칸과 숫자 칸의 줄 수가 모두 같을 때만 그 수만큼 줄을 나눈다. 하나라도 다르면 나누지 않는다(칸 밀림 방지).
@@ -899,6 +998,10 @@ def extract_range(raw, start, end):
                 crosstab = period_crosstab(page, table, grid, words, index + 1, table_index)
                 if crosstab is not None:
                     values.extend(crosstab)
+                    continue
+                merged = merged_cells_table(table, grid, words, above, index + 1, table_index)
+                if merged is not None:
+                    values.extend(merged)
                     continue
                 stacked = stacked_columns(grid)
                 if stacked:
