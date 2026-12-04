@@ -1,4 +1,5 @@
 import { checkGroupCounts } from "./groupcounts.mjs";
+import { checkAreaPairs } from "./areapairs.mjs";
 import { DEFAULT_CHECKLISTS, checkArticleChecklist } from "../../engine/rules.mjs";
 import { compareNumbers, compareSurveyDate, segments } from "./numbers.mjs";
 import { ownPollNames, pollScope } from "./pollscope.mjs";
@@ -272,6 +273,8 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
   const numbers = compareNumbers(text, pdfs, (quote, role) => findPdfQuote(pdfs, quote, role), surveys);
   // D4(2026-12-03): 집단 사람 수("중도층(390명)")는 결과통계표의 가중값 적용 사례수와 대조한다(같으면 초록, 다르면 회색).
   if (pdfs.statistics) checkGroupCounts(numbers, text, pdfs.statistics, segments(text));
+  // 분야별 정책 평가 "복지(47%:33%)"(2026-12-04): 분야 이름으로 표를 정해 같으면 초록(빨강 금지).
+  if (pdfs.statistics) checkAreaPairs(numbers, text, pdfs.statistics, segments(text));
   const scope = pollScope(text, segments(text), ownPollNames(pdfs));
   const agencyCore = registeredName(pdfs, "agency")?.core;
   const published = numbers.filter(n => n.pdf?.role === "statistics" && (n.status === "충족·일치" || n.status === "수치 불일치")).map(n => n.pdf.table);
