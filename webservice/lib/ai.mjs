@@ -191,6 +191,32 @@ const IMAGE_SYSTEM = "여론조사 보도 기사의 그림을 읽으세요. 그�
   + "tables에는 이번 조사 결과표의 표 제목·행·열 이름만 있고 값은 없습니다. table_id, row, column은 tables에 적힌 이름 그대로 고르세요. 집단 언급이 없으면 '전체' 또는 '합계' 행입니다. "
   + "지난 조사 값·증감·다른 조사 값이거나 칸을 하나로 좁힐 수 없으면 table_id를 -1로 하고 row, column에는 그림 속 이름을 적으세요. "
   + "poll은 그림이 own_poll_names의 조사이면 own, 다른 기관·다른 조사이면 other, 알 수 없으면 unclear입니다. source_text에는 그림이나 설명에 적힌 조사기관 이름을 그대로 적고 없으면 빈 문자열로 두세요.";
+// 짧은 답 형식(2026-12-05 속도): 숫자마다 칸 이름을 되풀이해 적으면 숫자 하나에 약 30토큰이 들어, 숫자가 수백 개인 표 그림은
+// 받아 적는 데만 50~70초 걸렸다. 표마다 열 이름을 한 번만 적고 줄마다 값만 같은 순서로 적게 한다(그림 하나 432개를 2,074토큰에).
+// 그림 43건 비교(실제 AI): 초록 340→337(AI가 매번 달리 읽는 흔들림 수준), 가장 느린 기사 63→43초.
+// 그림을 위아래로 잘라 동시에 읽는 방법도 시험했지만 빨라지지 않고 요청 비용만 늘어 버렸다. NESDC_AI_IMAGE_COMPACT=0이면 예전 형식.
+const IMAGE_COMPACT_RULE = " 답은 groups 대신 blocks로 적으세요(위의 group 설명은 block에 그대로 적용). block 하나는 같은 표·같은 열 순서를 쓰는 줄 묶음이며, "
+  + "columns에 열 이름을 한 번만 적고, rows의 각 항목에는 row에 그 줄 이름, raw에 columns와 같은 순서로 그림 표기 그대로의 값을 적으세요"
+  + "(그 칸에 값이 없으면 빈 문자열). 열 순서나 표·조사기관이 다르면 block을 나누세요.";
+const IMAGE_COMPACT_SCHEMA = { type: "object", additionalProperties: false, required: ["poll", "source_text", "blocks"], properties: {
+  poll: { type: "string", enum: ["own", "other", "unclear"] }, source_text: { type: "string" },
+  blocks: { type: "array", items: { type: "object", additionalProperties: false, required: ["poll_name", "table_id", "columns", "rows"], properties: {
+    poll_name: { type: "string" }, table_id: { type: "integer" }, columns: { type: "array", items: { type: "string" } },
+    rows: { type: "array", items: { type: "object", additionalProperties: false, required: ["row", "raw"], properties: {
+      row: { type: "string" }, raw: { type: "array", items: { type: "string" } } } } },
+  } } },
+} };
+// 짧은 형식 답을 예전 형식(groups/cells)으로 바꾼다. 열 수와 값 수가 다른 줄은 어느 칸인지 확정할 수 없어 버린다(회색으로 남음).
+export function compactToGroups(blocks) {
+  const groups = [];
+  for (const block of blocks || []) for (const row of block.rows || []) {
+    const columns = block.columns || [];
+    if (!Array.isArray(row.raw) || row.raw.length !== columns.length) continue;
+    const cells = row.raw.map((raw, k) => ({ column: columns[k], raw })).filter(cell => String(cell.raw).trim());
+    if (cells.length) groups.push({ poll_name: block.poll_name, table_id: block.table_id, row: row.row, cells });
+  }
+  return groups;
+}
 // 한 기사에 조사가 여럿일 때만 덧붙인다. 조사 1개 검토의 AI 요청은 바꾸지 않는다.
 const IMAGE_SURVEY_RULE = " 이 기사에는 조사가 여러 개 있습니다. own_survey와 other_surveys의 조사방법·표본 수로 그림이 어느 조사의 것인지 구분하세요. 구분할 수 없으면 poll을 unclear로 하세요. source_text에는 그림이나 설명에 보이는 조사기관·조사방법·표본 수를 그대로 적으세요.";
 const IMAGE_SCHEMA = { type: "object", additionalProperties: false, required: ["poll", "source_text", "groups"], properties: {
@@ -253,6 +279,7 @@ export async function readImagesWithAi(article, images, pdfs, surveys = null) {
   // 그림 하나에 쓰는 시간 상한(2026-12-05 속도: 알파경제 17392 그림 하나가 102초로 검토 전체를 붙잡았다).
   // 훑어보기와 읽기를 합쳐 이 시간 안에 못 끝낸 그림은 '시간 초과'로 두고 회색(직접 확인)으로 남긴다. 빨강은 만들지 않는다.
   const limitMs = imageReadLimitMs();
+  const compact = process.env.NESDC_AI_IMAGE_COMPACT !== "0";
   const answers = await Promise.all(images.map(async image => {
     const signal = AbortSignal.timeout(limitMs);
     try {
@@ -266,11 +293,12 @@ export async function readImagesWithAi(article, images, pdfs, surveys = null) {
       const response = await fetch(`${BASE}/chat/completions`, {
         method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
         body: JSON.stringify({ model, ...completionOptions(model, 2500),
-          messages: [{ role: "system", content: surveys ? IMAGE_SYSTEM + IMAGE_SURVEY_RULE : IMAGE_SYSTEM }, { role: "user", content: [
+          messages: [{ role: "system", content: (surveys ? IMAGE_SYSTEM + IMAGE_SURVEY_RULE : IMAGE_SYSTEM) + (compact ? IMAGE_COMPACT_RULE : "") }, { role: "user", content: [
             { type: "text", text: JSON.stringify(context) },
             { type: "image_url", image_url: { url: image.aiRaw ? `data:image/png;base64,${image.aiRaw.toString("base64")}` : `data:${image.type};base64,${image.raw.toString("base64")}`, detail: "high" } },
           ] }],
-          response_format: { type: "json_schema", json_schema: { name: "image_numbers", strict: true, schema: IMAGE_SCHEMA } } }),
+          response_format: { type: "json_schema", json_schema: compact ? { name: "image_numbers_compact", strict: true, schema: IMAGE_COMPACT_SCHEMA }
+            : { name: "image_numbers", strict: true, schema: IMAGE_SCHEMA } } }),
         signal,
       });
       if (!response.ok) {
@@ -280,6 +308,7 @@ export async function readImagesWithAi(article, images, pdfs, surveys = null) {
       const data = await response.json();
       usage.prompt += data.usage?.prompt_tokens || 0; usage.completion += data.usage?.completion_tokens || 0;
       const parsed = JSON.parse(data.choices?.[0]?.message?.content || "{}");
+      if (Array.isArray(parsed.blocks)) parsed.groups = compactToGroups(parsed.blocks);
       if (!Array.isArray(parsed.groups)) return { index: image.index, state: "failed" };
       const values = parsed.groups.flatMap(group => (group.cells || []).map(cell => ({ raw: cell.raw, label: `${group.row} ${cell.column}`.trim(),
         table_id: group.table_id, row: group.row, column: cell.column, poll_name: group.poll_name || "" })));

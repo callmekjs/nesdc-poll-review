@@ -34,7 +34,7 @@ try {
   // 1) 사진은 훑어보기(작은 그림, 결과표 없음)만 하고, 그림표만 자세히 읽는다.
   const images = [image(0, "photo"), image(1, "chart")];
   const read = await readImagesWithAi({ text }, images, pdfs);
-  const full = calls.filter(call => call.kind === "image_numbers");
+  const full = calls.filter(call => call.kind.startsWith("image_numbers"));
   assert.equal(calls.filter(call => call.kind === "image_glance").length, 2);
   assert.ok(calls.filter(call => call.kind === "image_glance").every(call => call.detail === "low" && !call.hasTables));
   assert.equal(full.length, 1);
@@ -48,13 +48,13 @@ try {
   // 2) 훑어보기가 실패하면 예전처럼 자세히 읽는다.
   calls.length = 0; glanceFails = true;
   const fallback = await readImagesWithAi({ text }, [image(0, "photo")], pdfs);
-  assert.equal(calls.filter(call => call.kind === "image_numbers").length, 1);
+  assert.equal(calls.filter(call => call.kind.startsWith("image_numbers")).length, 1);
   assert.equal(fallback.answers[0].state, "ok");
 
   // 3) NESDC_AI_IMAGE_GLANCE=0이면 훑어보기 없이 예전처럼 읽는다.
   calls.length = 0; glanceFails = false; process.env.NESDC_AI_IMAGE_GLANCE = "0";
   await readImagesWithAi({ text }, [image(0, "photo")], pdfs);
-  assert.deepEqual(calls.map(call => call.kind), ["image_numbers"]);
+  assert.deepEqual(calls.map(call => call.kind), ["image_numbers_compact"]);
 } finally {
   globalThis.fetch = savedFetch;
   delete process.env.NESDC_AI_IMAGE_GLANCE;
