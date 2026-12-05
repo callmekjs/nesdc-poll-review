@@ -79,7 +79,8 @@ export function pollScope(text, sentences, own) {
       if (m[1].length > 15) continue;
       const n = core(m[1]); if (n.length >= 2 && !isOwn(n, own)) found.add(n);
     }
-    for (const m of s.matchAll(/([가-힣A-Za-z]{2,12})\s*(?:[>》〉]\s*)?의뢰/g)) { const n = core(m[1]); if (n.length >= 2 && !isOwn(n, own) && !/조사|여론|기관|업체|회사|언론사|매체|정당|후보/.test(n)) found.add(n); }
+    // "의뢰기관: 아시아경제"처럼 '의뢰기관·의뢰자·의뢰처'는 항목 이름이라 앞 낱말("그래픽=이주희 기자 의뢰기관")은 의뢰자가 아니다(2026-12-05 시사위크 그림).
+    for (const m of s.matchAll(/([가-힣A-Za-z]{2,12})\s*(?:[>》〉]\s*)?의뢰(?!\s*(?:기관|자|처|인|사)\s*[:：=])/g)) { const n = core(m[1]); if (n.length >= 2 && !isOwn(n, own) && !/조사|여론|기관|업체|회사|언론사|매체|정당|후보|기자$/.test(n)) found.add(n); }
     // 이름 일부만 겹치는 경우(예: 'KSOI'가 '한국사회여론연구소(KSOI)' 안에) 정리
     return [...found].filter(n => ![...found].some(o => o !== n && o.includes(n)));
   };

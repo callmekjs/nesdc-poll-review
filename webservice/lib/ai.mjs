@@ -264,6 +264,11 @@ const limitFrom = (name, fallback) => { const n = Number(process.env[name]); ret
 export const imageReadLimitMs = () => limitFrom("NESDC_AI_IMAGE_LIMIT_MS", 90000);
 export const pageReadLimitMs = () => limitFrom("NESDC_AI_PAGE_LIMIT_MS", 90000);
 
+// 그림 주변 기사 글(설명·앞뒤 250자)은 어느 조사·문항의 그림인지 알아보는 데만 쓴다. 그 안의 % 숫자를 보여 주면 AI가 그림에 없는
+// 값('기타 정당 3.1%', '무당층 18.3%')을 본문에서 베껴 그림 숫자로 답해 거짓 초록이 났다(2026-12-05 톱스타 17388, 5번 중 2번).
+// 비율·소수 숫자는 '○'로 가려 보낸다(표본 수·날짜 같은 정수는 조사 구분에 쓰이므로 둔다).
+export const hidePercents = text => text == null ? text
+  : String(text).replace(/\d+(?:[.,]\d+)?\s*(?:%\s*(?:[pP]|포인트)?|％|퍼센트(?:\s*포인트)?)/g, "○%").replace(/\d+\.\d+/g, "○");
 export async function readImagesWithAi(article, images, pdfs, surveys = null) {
   const model = currentModel();
   const apiKey = process.env.OPENAI_API_KEY;
@@ -286,9 +291,9 @@ export async function readImagesWithAi(article, images, pdfs, surveys = null) {
       const look = await glanceImage(image, { apiKey, model, usage, signal });
       if (signal.aborted) return { index: image.index, state: "timeout" };
       if (look && !look.numbers) { glanced++; return { index: image.index, state: "ok", poll: "unclear", source_text: "", values: [], glance: "no_numbers" }; }
-      const context = { caption: image.caption, alt: image.alt, own_poll_names: ownNames, tables: promptTables,
-        text_before: article.text.slice(Math.max(0, image.offset - 250), image.offset),
-        text_after: article.text.slice(image.offset, image.offset + 250),
+      const context = { caption: hidePercents(image.caption), alt: hidePercents(image.alt), own_poll_names: ownNames, tables: promptTables,
+        text_before: hidePercents(article.text.slice(Math.max(0, image.offset - 250), image.offset)),
+        text_after: hidePercents(article.text.slice(image.offset, image.offset + 250)),
         ...(surveys ? { own_survey: surveys.own, other_surveys: surveys.others } : {}) };
       const response = await fetch(`${BASE}/chat/completions`, {
         method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },

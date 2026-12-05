@@ -3,10 +3,12 @@
 // 그림 읽기는 잘못 읽을 수 있으므로 값이 같을 때만 초록, 달라도 회색이다(빨강 금지).
 // 다른 조사의 그림은 값이 우연히 같아도 대조하지 않는다.
 import { buildAiTables } from "./aicells.mjs";
-import { PARTYLESS_NONE, partylessOptions, periodRowName, segments } from "./numbers.mjs";
+import { PARTYLESS_NONE, isCurrentWeek, partylessOptions, periodRowName, segments } from "./numbers.mjs";
 import { ownPollNames, pollScope } from "./pollscope.mjs";
 
 const TOTAL_ROW = /^(?:전\s*체|합\s*계|총\s*계)$/;
+// "◈전체◈"(리얼미터)처럼 기호로 둘러싼 이름도 전체 줄이다.
+const isTotalRow = name => TOTAL_ROW.test(String(name ?? "").replace(/[^가-힣]/g, ""));
 const MAX_VALUES_PER_IMAGE = 300;
 const clean = value => String(value ?? "").replace(/\s+/g, " ").trim();
 const squeeze = value => String(value ?? "").replace(/\s+/g, "");
@@ -71,23 +73,36 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
       image.note = `다른 조사${clean(answer.source_text) ? `(${clean(answer.source_text).slice(0, 30)})` : ""}의 그림으로 보여 이번 결과표와 대조하지 않았습니다.`;
       continue;
     }
+    const allRows = [...new Set(tables.flatMap(t => t.rows))], allColumns = [...new Set(tables.flatMap(t => t.columns))];
     const readings = (answer.values || []).flatMap(item => {
       const value = percent(item.raw);
       if (value === null || rowScope(item) === "other") return [];
       let table = Number.isInteger(item.table_id) && item.table_id >= 0 ? tables[item.table_id] : null;
-      const picked = clean(item.row), column = clean(item.column);
+      // AI가 이름을 띄어 쓰거나 붙여 쓰면("정부·여당 지원론" ↔ 표 "정부·여당지원론") 표에 있는 이름으로 맞춘다(2026-12-05 이데일리).
+      const known = (name, list) => list.includes(name) ? name : list.find(n => squeeze(n) === squeeze(name)) ?? name;
+      const picked = known(clean(item.row), allRows), column = known(clean(item.column), allColumns);
       // 고른 표에 '전체' 줄이 없으면(2026-12-02 톱스타: 줄 이름이 깨진 10쪽 '정당지지도 추이'), 제목이 서로 포함되는
       // 다른 표 중 '전체' 줄에 그 칸이 있는 표가 딱 하나면 그 표로 대조한다(값이 같을 때만 초록인 것은 그대로).
-      if (table && TOTAL_ROW.test(picked) && !table.rows.some(name => TOTAL_ROW.test(name))) {
+      if (table && isTotalRow(picked) && !table.rows.some(name => isTotalRow(name))) {
         const title = squeeze(table.title);
         const others = tables.filter(t => t !== table && (title.includes(squeeze(t.title)) || squeeze(t.title).includes(title))
-          && t.cells.some(c => TOTAL_ROW.test(c.row) && c.column === column));
+          && t.cells.some(c => isTotalRow(c.row) && c.column === column));
         if (others.length === 1) table = others[0];
+      }
+      // 주간 추이 그림의 이번 조사 주("11월 4주", 2026-12-05 뉴스1·시사위크 리얼미터): 그 값은 이번 조사 전체 줄이다.
+      // AI가 표를 못 고른 경우(table_id -1)는 '전체' 줄에 그 칸이 있는 표가 하나뿐일 때만(정당 칸이면 정당 지지도 표로 좁혀서) 쓴다.
+      const thisWeek = (!table || !table.rows.includes(picked)) && (isCurrentWeek(picked, pdfs) || isCurrentWeek(item.label, pdfs));
+      if (thisWeek && !table) {
+        let found = tables.filter(t => t.cells.some(c => isTotalRow(c.row) && c.column === column));
+        if (found.length > 1) found = found.filter(t => isPartyTable(t) && /정당\s*지지/.test(t.title));
+        if (found.length === 1) table = found[0];
       }
       // 표마다 첫 줄 이름이 '전체' 또는 '합계'로 다르다(천지일보 17368은 '합계').
       // 기관별 비교 그림의 이번 조사 줄은 그 조사의 전체 값이다.
-      const wantsTotal = TOTAL_ROW.test(picked) || rowScope(item) === "own";
-      let row = table && !table.rows.includes(picked) && wantsTotal ? table.rows.find(name => TOTAL_ROW.test(name)) || picked : picked;
+      // 지난 시점 이름("11월 3주", "10월")이 붙은 값은 이번 조사 기관 그림이라도 전체 줄로 보지 않는다(2026-12-05 시사위크: 지난주 값이 이번 칸을 함께 가리켜 이번 주 값까지 회색).
+      const pastPoint = !thisWeek && /\d{1,2}\s*월/.test(picked);
+      const wantsTotal = isTotalRow(picked) || (rowScope(item) === "own" && !pastPoint) || thisWeek;
+      let row = table && !table.rows.includes(picked) && wantsTotal ? table.rows.find(name => isTotalRow(name)) || picked : picked;
       // 월별 추이 그림: AI가 줄 이름을 "8월"·"11월 초"로 적으면 결과표 월별 줄('2026년 8월(8/29~31)')로 바꾼다(2026-12-02 이데일리).
       if (table && !table.rows.includes(row)) row = periodRowName(table, picked, pdfs) || row;
       const cells = table ? table.cells.filter(cell => cell.row === row && cell.column === column) : [];

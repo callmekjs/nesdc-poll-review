@@ -2359,6 +2359,37 @@ export function articlePeriod(before, own) {
 }
 // 그림·표에 적힌 시점 이름("8월", "11월 초", "11월 말")을 결과표 월별 줄 이름으로 바꾼다(2026-12-02 이데일리 그림). 못 정하면 null.
 // table.cells의 row(행 키)와 row_label을 쓴다. 이번 조사 시점이면 이번 조사 월별 줄.
+// 그림·추이표의 주차 이름("11월 4주", "11월 넷째 주")이 이번 조사 기간인지(2026-12-05 뉴스1·시사위크 리얼미터 그림).
+// 주 계산은 언론사마다 달라 두 가지를 모두 받는다: 1일이 든 주를 1주로(월요일 시작), 목요일이 든 달 기준(1일이 금~일이면 다음 주가 1주).
+const WEEK_ORDINAL = { 첫: 1, 첫째: 1, 둘째: 2, 셋째: 3, 넷째: 4, 다섯째: 5 };
+export function isCurrentWeek(label, pdfs) {
+  // 월별 추이 그림의 이번 조사 달("11월", "2026년 11월"): 이름이 달 하나뿐이고 조사일이 모두 그 달일 때만.
+  // 괄호는 '최근·말·하순'이거나 이번 조사 날짜("11월(11/28~30)")일 때만 뗀다(가로축에 '11월'이 두 번 있는 추이 그림, 2026-12-05 톱스타).
+  let name = String(label || "").replace(/\s+/g, "");
+  const paren = name.match(/^(.+?)\((.+)\)$/);
+  if (paren) {
+    const day = paren[2].match(/^(\d{1,2})\/(\d{1,2})/);
+    const ok = /^(?:최근|말|하순|이번|금번)$/.test(paren[2])
+      || (day && registeredDates(pdfs).dates.some(d => d.month === Number(day[1]) && d.day === Number(day[2])));
+    if (!ok) return false;
+    name = paren[1];
+  }
+  const only = name.match(/^(?:(20\d{2})년)?(\d{1,2})월$/);
+  if (only) {
+    const dates = registeredDates(pdfs).dates.filter(d => d.month);
+    return dates.length > 0 && dates.every(d => d.month === Number(only[2]) && (!only[1] || !d.year || d.year === Number(only[1])));
+  }
+  const m = name.match(/(\d{1,2})\s*월\s*(?:(\d)\s*(?:주|째\s*주)|(첫째|첫|둘째|셋째|넷째|다섯째)\s*주)/);
+  if (!m) return false;
+  const month = Number(m[1]), week = m[2] ? Number(m[2]) : WEEK_ORDINAL[m[3]];
+  return registeredDates(pdfs).dates.some(d => {
+    if (d.month !== month || !d.year || d.year < 2001) return false;
+    const offset = (new Date(d.year, month - 1, 1).getDay() + 6) % 7; // 1일의 요일(월=0)
+    const byFirst = Math.ceil((d.day + offset) / 7);
+    const byThursday = offset <= 3 ? byFirst : byFirst - 1;
+    return week === byFirst || week === byThursday;
+  });
+}
 export function periodRowName(table, label, pdfs) {
   const own = registeredDates(pdfs);
   const period = articlePeriod(String(label || "").trim(), own);
