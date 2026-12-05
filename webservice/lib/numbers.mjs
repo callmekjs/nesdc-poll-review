@@ -987,6 +987,20 @@ function respectiveRows(text, compact, map, sentence, numbers, tableMentions, nu
   const markerPos = toCompact(map, markerStart), sentenceStart = toCompact(map, sentence.start);
   const rows = tableMentions.rows.filter(row => row.start >= sentenceStart && row.end <= markerPos);
   const last = rows.at(-1);
+  // "18~29세와 30대에서는 오 시장이 각각 9%였고, 의견 유보 비율은 각각 68%, 70%에 달했다"(2026-12-05 같은 줄 회색 점검):
+  // 집단 나열 뒤에 조사가 붙고, 그 뒤에 앞의 '각각' 목록과 응답 이름 하나만 있다가 다시 '각각'이 오면 같은 집단 순서로 짝짓는다.
+  // 응답 이름은 앞 숫자 뒤~이 '각각' 사이에 하나뿐이어야 하고, 집단 수와 숫자 수가 같아야 한다.
+  if (last && !/^(?:에서|에서는|에선|은|는|이|가|의)?$/.test(compact.slice(last.end, markerPos)) && /^(?:에서|에서는|에선|은|는|이|가)/.test(compact.slice(last.end, markerPos))) {
+    const firstMarker = toCompact(map, sentence.start + text.slice(sentence.start, markerStart).indexOf("각각"));
+    const between = numbers.filter(n => n.index >= sentence.start && n.index < markerStart && toCompact(map, n.index) > last.end);
+    const lastNumberEnd = between.length ? toCompact(map, between.at(-1).index + between.at(-1).raw.length) : last.end;
+    const named = tableMentions.columns.filter(c => c.start >= lastNumberEnd && c.end <= markerPos);
+    const group = [last];
+    for (let i = rows.length - 2; i >= 0 && /^(?:와|과|,|및|,와|,과)$/.test(compact.slice(rows[i].end, group[0].start)); i--) group.unshift(rows[i]);
+    if (between.length && firstMarker > last.end && between.every(n => toCompact(map, n.index) > firstMarker)
+      && new Set(named.map(c => c.key)).size === 1 && group.length === listedNumbers.length && new Set(group.map(r => r.key)).size === group.length)
+      return { row: group[position], column: named.at(-1), ambiguous: false };
+  }
   if (!last || !/^(?:에서|에서는|에선|은|는|이|가|의)?$/.test(compact.slice(last.end, markerPos))) {
     if (rows.length || listedNumbers.length < 2) return null;
     // "한동훈은 중도층에서 13%, 약간 보수적인 응답자에서 18%, 매우 보수적인 응답자에서 10%를 기록했다. 오세훈은 각각 8%, 13%, 16%"
@@ -1483,12 +1497,15 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       if (!column && !/^\s*동률/.test(articleText.slice(number.index + number.raw.length, sentence.end))
         && !/각각\s*$/.test(articleText.slice(sentence.start, number.index))) {
         const meanings = mentions.get(table).meanings.filter(m => !GENERIC_SUPPORT.test(m.form) || isApproval);
-        const said = meanings.filter(m => m.start >= sStart && m.end <= nPos && nPos - m.end <= 30
+        let said = meanings.filter(m => m.start >= sStart && m.end <= nPos && nPos - m.end <= 30
           && !realBetween.some(p => p >= m.end && p < nPos)).at(-1);
+        // "응답자의 40%가 긍정, 50%가 부정 평가였다"(2026-12-05): 앞의 '긍정'은 40%의 말이다(숫자+조사 바로 뒤에 붙음).
+        // 이 숫자 바로 뒤에도 조사만 끼고 뜻 단어가 붙어 있으면 그쪽을 쓴다.
+        const ownedByPrev = said && /\d%(?:가|는|은|이)$/.test(compact.slice(Math.max(sStart, said.start - 4), said.start));
         // 앞에 없으면 숫자 '바로 뒤'에 조사만 끼고 붙은 뜻 단어("66%의 지지도", "40%가 긍정적으로 평가", "10%는 의견을 유보")
         // — 2026-11-25 경기일보·공공뉴스. 숫자와 단어 사이에 다른 숫자가 끼면 위 정규식에서 걸러진다. 같은 'meaning' 연결이라
         // 값이 똑같을 때만 초록, 다르면 회색이다(빨강 금지).
-        const saidAfter = !said && meanings.find(m => {
+        const saidAfter = (!said || ownedByPrev) && meanings.find(m => {
           if (m.start < nEnd || m.end > sEnd) return false;
           const between = compact.slice(nEnd, m.start);
           if (/^[)\]'"’”]*(?:의|가|는|은|이|로|으로|를|을)?$/.test(between)) return true;
@@ -1518,7 +1535,27 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
           const lastEnd = later.length ? endOf(later.at(-1)) : nEnd;
           return lastEnd > 0 && /^[)\]'"’”]*(?:의|가|는|은|이|로|으로|를|을)?(?:\d+%대)?$/.test(compact.slice(lastEnd, m.start));
         });
-        const carried = carriedBefore || carriedAfter;
+        // "서울(긍정 32.7% vs 부정 65.7%)과 경기·인천(30.7% vs 65.9%)"·"△20대 이하(긍정 20.7% vs 부정 74.2%) △30대(21.9% vs 76.9%)"
+        // (2026-12-05 같은 줄 회색 점검): 집단 바로 뒤 괄호 '(A% vs B%)'는 앞 괄호에 적은 응답 이름을 같은 자리 순서로 이어받는다.
+        let carriedVs = null;
+        if (!said && !saidAfter && !carriedBefore && !carriedAfter && row) {
+          const VS = "(?:vs\\.?|대)";
+          const here = compact.slice(Math.max(0, nPos - 1), Math.min(compact.length, nEnd + 4));
+          const prevNumber = compact.slice(Math.max(0, nPos - 14), nPos).match(new RegExp(`\\((\\d+(?:\\.\\d+)?)%${VS}$`));
+          const slot = here.startsWith("(") && groupLed(nPos) && new RegExp(`^${VS}`).test(compact.slice(nEnd)) ? 0 : prevNumber && groupLed(nPos - prevNumber[0].length + 1) ? 1 : -1;
+          if (slot >= 0) {
+            const from = Math.max(0, nPos - 220);
+            const refs = [...compact.slice(from, nPos - (slot ? prevNumber[0].length : 1)).matchAll(new RegExp(`\\(([^()\\d%]{1,8}?)(\\d+(?:\\.\\d+)?)%${VS}([^()\\d%]{1,8}?)(\\d+(?:\\.\\d+)?)%\\)`, "g"))];
+            const ref = refs.at(-1);
+            if (ref) {
+              const at = from + ref.index + 1 + (slot ? ref[1].length + ref[2].length + 1 + ref[0].slice(1 + ref[1].length + ref[2].length + 1).match(new RegExp(`^${VS}`))[0].length : 0);
+              const form = slot ? ref[3] : ref[1];
+              carriedVs = meanings.find(m => m.start === at && m.form === form) || null;
+            }
+          }
+        }
+        const carried = carriedBefore || carriedAfter || carriedVs;
+        if (ownedByPrev && saidAfter) said = null;
         if (said || saidAfter || carried) { column = said || saidAfter || carried; columnVia = "meaning"; }
       }
       // "60.6%는 '낮다'(매우 44.9%)"의 44.9%는 '매우 낮다' 칸이다. 표에 그 칸이 없으면 이 표와 비교하지 않는다(2026-11-22).
@@ -1653,11 +1690,27 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         inSentence: titles.some(t => t >= sStart && t < sEnd), lastBefore: Math.max(-1, ...titles.filter(t => t < nPos)),
       });
     }
+    // "'잘하고 있다'고 평가한 이유로는 외교(25%), 경제·민생(13%)"·"지지 이유로는 외교(29%)"(2026-12-05 같은 줄 회색 점검):
+    // 긍정·부정 이유 표 둘 다 같은 항목 이름이 있어 부정 쪽과 비교하던 것을, 숫자 앞에 가장 가까이 적힌 쪽의 이유 표로 정한다.
+    {
+      const head = articleText.slice(sentence.start, number.index);
+      const lastAt = re => Math.max(-1, ...[...head.matchAll(re)].map(m => m.index));
+      const good = lastAt(/(?:잘하고\s*있다|잘한다|긍정|지지)[^.,%]{0,25}?이유/g), bad = lastAt(/(?:잘못하고\s*있다|잘못한다|부정|비판)[^.,%]{0,25}?이유/g);
+      const side = good > bad ? /긍정/ : bad > good ? /부정/ : null;
+      const sideTable = c => /이유/.test(c.table.title || "") && side.test(c.table.title || "");
+      if (side && candidates.some(sideTable)) for (let i = candidates.length - 1; i >= 0; i--) if (!sideTable(candidates[i])) candidates.splice(i, 1);
+    }
     if (ambiguousList && !candidates.some(c => c.columnVia === "ordered")) return push({ comparisonReason: "ambiguous_group_list", detail: "‘각각’ 앞의 집단 수와 뒤의 수치 수가 달라 PDF 행을 확정하지 못했습니다." });
     // '의견 유보' → '모름/응답거절' 연결은 같은 문장이나 바로 앞 문장에 그 문항 제목이 나온 표에서만 쓴다(직전 문항).
     for (let i = candidates.length - 1; i >= 0; i--) if (candidates[i].unsureFallback && !candidates[i].titledNear) candidates.splice(i, 1);
     // 칸 이름이 그대로 나온 표가 하나라도 있으면 단어장으로 찾은 표는 쓰지 않는다.
-    if (candidates.some(c => c.columnVia !== "meaning")) for (let i = candidates.length - 1; i >= 0; i--) if (candidates[i].columnVia === "meaning") candidates.splice(i, 1);
+    // 단 "무당층(긍정 26%·부정 52%)"(2026-12-05)처럼 뜻 단어가 숫자에 바로 붙어 있고 칸 이름은 떨어져 있으면 뜻 단어 쪽을 쓴다
+    // (뜻 단어 연결이라 값이 같을 때만 초록, 빨강 없음).
+    // '지지율·지지도'는 정당 지지율일 수도 있어 쓰지 않는다("민주당 지지율 30.6%").
+    const glued = candidates.filter(c => c.columnVia === "meaning" && c.columnGap <= 1 && c.saidEnd <= nPos && !GENERIC_SUPPORT.test(c.saidAs || ""));
+    if (glued.length && candidates.every(c => c.columnVia === "meaning" || c.columnGap >= 3)) {
+      for (let i = candidates.length - 1; i >= 0; i--) if (candidates[i].columnVia !== "meaning") candidates.splice(i, 1);
+    } else if (candidates.some(c => c.columnVia !== "meaning")) for (let i = candidates.length - 1; i >= 0; i--) if (candidates[i].columnVia === "meaning") candidates.splice(i, 1);
     // 월별 줄을 전체로 쓴 표(periodTotal)는, 진짜 '전체' 줄이 있는 다른 표와 칸 이름이 겹치면 그 표를 가리키는 말(제목·문맥)이
     // 있을 때만 쓴다(리서치뷰 8쪽 정당지지도와 12쪽 '절대 찍고 싶지 않은 정당'이 같은 정당 칸을 가짐).
     if (candidates.some(c => !c.periodTotal)) for (let i = candidates.length - 1; i >= 0; i--) {

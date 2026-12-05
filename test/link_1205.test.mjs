@@ -99,3 +99,13 @@ ok(number("17392", "2d16c07a", "진보층에서 ", "65%").status === GREEN, "'�
 ok(number("17392", "2d16c07a", "보수층에서 ", "75%").status === GREEN, "'국민의힘 지지층에서 88%, 보수층에서 75%'");
 ok(number("17388", "9305e65a", "18·20대 20.7%, 30대 21.9%, 40대 ", "41.5%").status === GREEN, "연령 나열 40대 41.5%");
 console.log(`link_1205(나열 이어받기 포함): ${passed}개 통과`);
+
+// 8) 남은 같은 줄 회색 모양(2026-12-05): 긍정·부정 이유 표 고르기, '40%가 긍정, 50%가 부정', '무당층(긍정 26%·…)', 괄호 vs 나열
+const reason = number("17392", "80616677", "이유로는 외교(", "25%");
+ok(reason.status === GREEN && /긍정 평가 이유/.test(reason.pdf.table || reason.detail), `'잘하고 있다' 이유 외교 25%: ${reason.detail}`);
+ok(number("17392", "80616677", "외교(25%), 경제·민생(", "13%").status === GREEN, "긍정 이유 경제·민생 13%");
+ok(number("17392", "a18bb52f", "응답자의 40%가 긍정, ", "50%").status === GREEN, "'40%가 긍정, 50%가 부정'의 50%");
+ok(number("17392", "d287c15c", "무당층(긍정 ", "26%").status === GREEN, "'무당층(긍정 26%·부정 52%)'의 26%");
+for (const [id, before, quote] of [["2a702bbc", "경기·인천(", "30.7%"], ["2a702bbc", "경기·인천(30.7% vs ", "65.9%"], ["3fbac73d", "△30대(", "21.9%"], ["3fbac73d", "△30대(21.9% vs ", "76.9%"]])
+  ok(number("17388", id, before, quote).status === GREEN, `괄호 vs 나열 ${quote}`);
+console.log(`link_1205(남은 모양 포함): ${passed}개 통과`);
