@@ -120,3 +120,11 @@ for (const [before, quote, row] of [["약보수자(", "18%", "약간 보수적"]
 }
 ok(number("17392", "9c85708e", "무당(無黨)층 ", "26%").status === GREEN, "무당(無黨)층 26%");
 console.log(`link_1205(3차 포함): ${passed}개 통과`);
+
+// 10) 4차(2026-12-05): '모름/기타' 칸(키 '모름기타') = 무응답, 지난 시점의 집단 값은 연보라
+ok(number("17388", "3fbac73d", "무응답은 ", "2.8%").status === GREEN, "무응답 2.8% = 모름/기타");
+console.log(`link_1205(4차 포함): ${passed}개 통과`);
+{
+  const f = number("17388", "41d7acd4", "직전 조사에서 긍정이 53.0%, 부정이 ", "43.7%");
+  ok(f.outsidePdf === true && f.status !== "수치 불일치", `직전 호남 43.7%는 연보라: ${f.detail}`);
+}

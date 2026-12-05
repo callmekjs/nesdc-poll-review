@@ -119,7 +119,7 @@ export function columnForms(column) {
   if (hasNoResponse) ["무응답", "응답없음", "답변없음"].forEach(form => forms.add(form));
   if (hasUnknown || hasNoResponse) return [...forms].filter(form => form.length >= 2);
   // 평가 문항의 '모름/기타' 칸 ↔ 기사 "무응답은 2.8%"(2026-12-05 리서치뷰). '없음/모름'(정당 문항)에는 붙이지 않는다.
-  if (/^모름\/기타$|^기타\/모름$/.test(column)) ["무응답", "모름"].forEach(form => forms.add(form));
+  if (/^모름\/?기타$|^기타\/?모름$/.test(column)) ["무응답", "모름"].forEach(form => forms.add(form));
   // 이유 표 '도덕성문제/본인재판회피' ↔ 기사 "도덕성 문제(16%)": 빗금으로 나눈 부분(4글자 이상)도 그 칸 이름이다.
   if (column.includes("/")) for (const part of column.split("/")) if (part.length >= 4) forms.add(part);
   if (base === "무당층") forms.add("무당(無黨)층");
@@ -190,7 +190,7 @@ function regionForms(label) {
   return [...forms];
 }
 
-function rowForms(label) {
+export function rowForms(label) {
   const row = squeeze(label);
   const forms = new Set([row]);
   // 지지정당별 행 "더불어민주당"을 기사에서 "민주당 지지층"으로 쓰는 경우(2026-11-21)
@@ -489,6 +489,25 @@ export function isPartyMention(compact, form, start) {
   if (SUPPORTER_SUFFIXES.some(suffix => tail.startsWith(suffix))) return false;
   if (form === "민주") return /^(?:지지율(?:은|이)?)?\d+(?:\.\d+)?%/.test(tail);
   return !/^[가-힣]/.test(tail) || /^(?:은|는|이|가|을|를|의|과|와|도|에|쪽|측|지지율|지지도)/.test(tail);
+}
+
+// '글 먼저 맞추기'(2026-12-05 담당자: "AI가 같은 수치를 다른 쪽에서 읽는다 — 글을 먼저 PDF와 맞추고 그다음 숫자"):
+// 결과표 한 칸의 칸 이름(열)과 줄 이름(행)이 기사 글(압축한 문자열)에 나오는지 본다. 칸 이름은 표기 변형·같은 뜻 낱말장까지,
+// 줄 이름은 나이·지역·이념 표기 변형까지 본다. 전체 줄은 이름이 없어도 된다.
+const TOTAL_NAME = /^[◈■]?(?:전체|전체합계|합계|계|총계|소계)[◈■]?$/;
+export function cellNamedIn(windowCompact, title, column, row) {
+  // 갤럽 분야별 표의 '잘하고있다ⓐ'처럼 칸 이름 뒤에 붙은 동그라미 글자는 뺀다.
+  const col = squeeze(column).replace(/[ⓐ-ⓩⒶ-Ⓩ①-⑳]+$/, ""), rowKey = squeeze(String(row || "").replace(/#\d+$/, ""));
+  let columnNamed = columnForms(col).some(f => f.length >= 2 && windowCompact.includes(f));
+  if (!columnNamed) for (const { title: t, excludedTitle, sides } of SAME_MEANING) {
+    if (!t.test(title || "") || excludedTitle?.test(title || "")) continue;
+    for (const side of sides) if (side.column.test(col) && side.words.some(w => windowCompact.includes(w))) columnNamed = true;
+  }
+  if (!columnNamed && /^(?:잘하고있다|잘한다|잘함|긍정(?:평가)?)$/.test(col) && /직무|국정|평가/.test(title || "")) columnNamed = /긍정|지지율|지지도/.test(windowCompact);
+  if (!columnNamed && /^(?:잘못하고있다|잘못한다|잘못함|부정(?:평가)?)$/.test(col) && /직무|국정|평가/.test(title || "")) columnNamed = /부정/.test(windowCompact);
+  const total = TOTAL_NAME.test(rowKey);
+  const rowNamed = total || [...rowForms(rowKey).forms].some(f => f.length >= 2 && windowCompact.includes(f));
+  return { columnNamed, rowNamed, total };
 }
 
 export function contradictsApproval(text) {
@@ -1877,6 +1896,13 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
 
     if (approximate) {
       return push({ pdf, comparisonReason: "approximate_expression", detail: `${head}. 기사에 어림값이나 범위가 쓰여 단일 값과 직접 대조하지 않았습니다.` });
+    }
+    // "직전 조사에서 긍정이 53.0%, 부정이 43.7%였던 호남은"(2026-12-05): 지난 시점 줄은 전체 값뿐인데 숫자 뒤에 집단 이름이
+    // 오면 그 집단의 지난 값이라 이번 PDF에 없다. 값이 다르면 전체 줄과 비교하지 않고 '지난 시점 값'(연보라)으로 둔다.
+    if (pick.rowSource === "period" && diff > tol) {
+      const afterAt = toCompact(map, anchor.end), clauseEnd = toCompact(map, sentence.end);
+      const groupAfter = mentions.get(pick.table).rows.find(r => r.start > afterAt && r.start < clauseEnd && r.start - afterAt <= 12 && !TOTAL_ROW_LABELS.includes(r.key));
+      if (groupAfter) return push({ changeKind: "prior", detail: `기사에 적힌 시점('${pastPeriod?.label}')의 '${groupAfter.form}' 값으로 보입니다. 결과표의 그 시점 줄에는 집단별 값이 없어 이번 PDF로 확인할 수 없습니다.` });
     }
     const otherPeriod = pick.rowSource === "period" ? null : otherPeriodBefore(articleText.slice(sentence.start, number.index), ownDates);
     if (otherPeriod) {

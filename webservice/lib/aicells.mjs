@@ -14,7 +14,7 @@ const ELIGIBLE_REASONS = new Set([
 export const AI_CONFIRM_LIMIT = 200;
 
 import { matchesDisplayedValue } from "../../engine/rules.mjs";
-import { columnForms, contradictsApproval, isPartyMention, reasonPolarity, segments, squeeze, titlePolarity } from "./numbers.mjs";
+import { cellNamedIn, columnForms, contradictsApproval, isPartyMention, reasonPolarity, segments, squeeze, titlePolarity } from "./numbers.mjs";
 
 const clean = value => String(value ?? "").replace(/\s+/g, " ").trim();
 
@@ -158,6 +158,37 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "") {
       const sameRow = table.cells.filter(c => c.row === row && c.unit === "명" && /사례수/.test(squeeze(c.column)));
       const rowValues = new Set(sameRow.map(c => c.value));
       if (sameRow.length && rowValues.size <= 2) cell = sameRow.find(c => matchesDisplayedValue(c.value, quoteValue(finding.article.quote), null)) || cell;
+    }
+    // 글 먼저 맞추기(2026-12-05 담당자: "정답은 3.9인데 AI는 계속 다른 쪽의 3.9를 읽고 있다"):
+    // 같은 값이 결과표 여러 칸에 있으면 값이 같다는 것만으로는 칸을 믿을 수 없다. 기사 글(이 문장과 앞 문장)을 먼저 본다:
+    // AI가 고른 칸의 응답 이름이 글에 없고, 다른 표의 같은 값 칸이 글의 집단·응답 이름과 맞으면 초록으로 두지 않는다
+    // (다른 칸으로 바꾸지도 않는다). 17369 "권역별 … ▲경기·인천(44%) … 지지율": AI는 13쪽 정당 지지도
+    // '더불어민주당' 44%를 골랐지만 글과 더 맞는 칸은 10쪽 직무 평가 '잘하고 있다' 44%.
+    if (articleText && matchesDisplayedValue(cell.value, quoteValue(finding.article.quote), null)) {
+      const at = sentences.findIndex(x => finding.article.start >= x.start && finding.article.start < x.end);
+      const win = at >= 0 ? squeeze(articleText.slice(sentences[Math.max(0, at - 1)].start, sentences[at].end)) : "";
+      // 줄 이름은 숫자 바로 앞(15글자 안)에 있을 때만 그 숫자의 집단으로 본다("오세훈 서울시장이 8%"의 '서울'은 아님).
+      const near = at >= 0 ? squeeze(articleText.slice(sentences[at].start, finding.article.start)).slice(-15) : "";
+      const qv = quoteValue(finding.article.quote);
+      const twins = [];
+      for (const t of tables) for (const c of t.cells) {
+        if (c.unit !== unit || !matchesDisplayedValue(c.value, qv, null)) continue;
+        if (!twins.some(x => x.table === t && x.cell.row === c.row && x.cell.column === c.column)) twins.push({ table: t, cell: c });
+      }
+      if (twins.length > 1) {
+        const mine = cellNamedIn(win, table.title, column, row);
+        // AI가 고른 응답 칸 이름이 글에 없고, 다른 표의 같은 값 칸은 집단(숫자 바로 앞)과 응답 이름이 모두 글에 있을 때만 막는다.
+        const better = mine.columnNamed ? [] : twins.filter(x => {
+          if (x.table === table) return false;
+          const r = cellNamedIn(near, x.table.title, x.cell.column, x.cell.row);
+          return r.rowNamed && !r.total && cellNamedIn(win, x.table.title, x.cell.column, x.cell.row).columnNamed;
+        });
+        if (better.length) {
+          const b = better[0];
+          finding.detail += ` AI가 고른 칸(${table.title} / ${row} / ${column}, ${cell.page}쪽)의 응답 이름은 기사 글에 없고, 기사 글의 집단·응답 이름과 맞는 같은 값 칸(${b.table.title} / ${b.cell.row} / ${b.cell.column}, ${b.cell.page}쪽)이 따로 있어 어느 칸인지 확정하지 않았습니다. 직접 확인하세요.`;
+          stats.unanchored++; continue;
+        }
+      }
     }
     if (unanchoredParty(table, column, finding, sentences, articleText)) {
       finding.detail += ` AI가 고른 정당 칸(${table.title} / ${row} / ${column})이 기사 문장에 나오지 않아 직접 확인이 필요합니다.`;
