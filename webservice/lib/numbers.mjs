@@ -1314,7 +1314,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       }
       if (pair.length < 2) return push(changeCue ? { status: NOT_COMPARABLE, detail: changeNote, changeKind: "change" } : { detail: "격차·증감폭(%p)으로 보이나 어떤 두 수치의 차이인지 확정하지 못했습니다." });
       if (pair[0].cell.tableId !== pair[1].cell.tableId || pair[0].cell.row !== pair[1].cell.row || pair[0].cell.column === pair[1].cell.column) {
-        return push({ detail: "같은 표·집단의 두 응답을 확인할 수 없어 격차를 직접 대조해야 합니다." });
+        // "40대 역시 4.5%p 떨어졌고"처럼 변화폭 단서가 있으면 앞 문장의 다른 집단 숫자와 짝짓지 않고 지난 조사 대비 증감으로 본다.
+        return push(changeCue ? { status: NOT_COMPARABLE, detail: changeNote, changeKind: "change" } : { detail: "같은 표·집단의 두 응답을 확인할 수 없어 격차를 직접 대조해야 합니다." });
       }
       const gap = Math.abs(pair[0].cell.value - pair[1].cell.value);
       const diff = Math.abs(number.value - gap);
@@ -1495,7 +1496,30 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
             && GROUP_LIST_AFTER.test(between)
             && realBetween.filter(at => at > nPos && at < m.start).every(at => rows.some(r => r.end === at - 1 && compact[r.end] === "("));
         });
-        if (said || saidAfter) { column = said || saidAfter; columnVia = "meaning"; }
+        // "권역별 긍정평가는 전남광주·전북 70%, 대전·세종·충청 42%, 인천·경기 40%"(2026-12-05 담당자: 한 줄에서 첫 숫자만 읽음):
+        // 뜻 단어 뒤에 '집단 이름 + 숫자'가 줄지어 나오면, 사이 숫자마다 바로 앞에 집단 이름이 붙어 있을 때만 그 뜻 단어를 이어받는다.
+        // 같은 'meaning' 연결이라 값이 똑같을 때만 초록(빨강 금지).
+        // "진보층에서 65%"·"중도층은 46%"처럼 집단 이름과 숫자 사이에 조사만 있어도 된다.
+        const groupLed = p => rows.some(r => r.end <= p && p - r.end <= 4 && /^\(?(?:은|는|이|가|도|에서|에선|에서는|의)?\(?$/.test(compact.slice(r.end, p)));
+        const cleanSpan = (a, b, m) => !meanings.some(o => o !== m && o.start >= a && o.end <= b) && !columns.some(c => c.start >= a && c.end <= b);
+        const carriedBefore = !said && !saidAfter && row && groupLed(nPos) && meanings.filter(m => m.start >= sStart && m.end <= nPos && nPos - m.end <= 160
+          && realBetween.some(p => p >= m.end && p < nPos)
+          && realBetween.filter(p => p >= m.end && p < nPos).every(groupLed) && cleanSpan(m.end, nPos, m)).at(-1);
+        // 뜻 단어가 나열 끝에 오는 경우("70대 이상(38%)과 60대(36%), 30대(33%)는 30%대 지지율", "중도층은 46%, 보수층은 16%의 지지도").
+        // 뒤쪽 숫자들도 모두 집단 이름이 앞에 붙어 있어야 하고, 마지막 숫자는 조사만 끼고 그 단어에 붙어 있어야 한다.
+        const carriedAfter = !said && !saidAfter && !carriedBefore && row && groupLed(nPos) && meanings.find(m => {
+          if (m.start < nEnd || m.end > sEnd || m.start - nEnd > 160 || !cleanSpan(nEnd, m.start, m)) return false;
+          const endOf = p => { const n = numbers.find(x => toCompact(map, x.index) === p); return n ? toCompact(map, n.index + n.raw.length) : -1; };
+          // '30%대' 같은 어림 표현은 나열 숫자가 아니다.
+          const later = realBetween.filter(p => p > nPos && p < m.start && compact[endOf(p)] !== "대" && compact[endOf(p) - 1] !== "대");
+          if (!later.every(groupLed)) return false;
+          // 나열의 마지막 숫자 자신이면 앞에 집단 이름이 붙은 숫자가 하나 이상 있어야 나열이다.
+          if (!later.length && !realBetween.some(p => p >= sStart && p < nPos && groupLed(p))) return false;
+          const lastEnd = later.length ? endOf(later.at(-1)) : nEnd;
+          return lastEnd > 0 && /^[)\]'"’”]*(?:의|가|는|은|이|로|으로|를|을)?(?:\d+%대)?$/.test(compact.slice(lastEnd, m.start));
+        });
+        const carried = carriedBefore || carriedAfter;
+        if (said || saidAfter || carried) { column = said || saidAfter || carried; columnVia = "meaning"; }
       }
       // "60.6%는 '낮다'(매우 44.9%)"의 44.9%는 '매우 낮다' 칸이다. 표에 그 칸이 없으면 이 표와 비교하지 않는다(2026-11-22).
       const intensity = compact.slice(Math.max(0, nPos - 6), nPos).match(/(매우|대체로|다소|약간|전혀|별로|아주)$/)?.[1];
