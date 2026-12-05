@@ -242,7 +242,10 @@ function rowForms(label) {
 // 숫자가 바로 오는 경우("조국혁신당은 남성 8.4%, 여성 7.0%")도 인정한다(2026-11-21, 천지일보 3449773).
 // "무당층 대상 조사에서는"(2026-12-02 시민일보 17388)처럼 집단 뒤에 '대상 (조사)'가 붙기도 한다.
 const DEMOGRAPHIC_TAIL = /^(?:지역|권역|권|연령층|연령대|세대|층|응답자|응답층|유권자)?(?:대상(?:조사)?)?(?:에서는|에서도|에서의|에선|에서|서는|서도|서|선|은|는|도|의|이|가|와|과|만|역시|또한|\(|~|,|:|대비|['"‘’“”]|\d)/;
-const OTHER_TAIL = /^(?:지지층|지지자|응답자|응답층|평가층|평가자|이라고응답한|라고응답한|응답한)/;
+// "18·20대 긍정률은 직전 34.4%에서 20.7%로"(2026-12-05 리서치뷰 17388): 인구학적 집단 바로 뒤에 국정평가 낱말이 붙어도 집단이다.
+const DEMOGRAPHIC_APPROVAL_TAIL = /^(?:긍정|부정)(?:평가율|평가|률|율)?(?:은|는|이|가|도)/;
+// "내란에 해당한다고 본 응답층(497명)에서는"(2026-12-05 꽃 17386): 응답 이름 뒤 '고 본·고 답한 … 응답층'도 그 응답 집단이다.
+const OTHER_TAIL = /^(?:지지층|지지자|응답자|응답층|평가층|평가자|이라고응답한|라고응답한|응답한|(?:고|라고)(?:본|답한|응답한|생각한|생각하는|평가한)(?:응답층|응답자|층|유권자))/;
 const SUPPORTER_SUFFIXES = ["지지층", "지지자"];
 
 function prepareTable(table) {
@@ -533,8 +536,11 @@ function tableMentions(table, compact, labelForms, globalForms) {
       const tail = compact.slice(start + form.length, start + form.length + 12);
       // "▲30대 오세훈 20.1%"처럼 집단 이름 바로 뒤에 같은 표의 응답(열) 이름이 오는 나열도 행으로 인정(2026-11-22 디지털타임스)
       const listed = type !== "supporter" && columnStarts.has(start + form.length) && !table.columnForms.some(c => c.form === form);
-      const ok = type === "supporter" || listed || (type === "demographic" || type === "alias" ? DEMOGRAPHIC_TAIL.test(tail) || OTHER_TAIL.test(tail) : OTHER_TAIL.test(tail));
-      if (ok) rows.push({ start, end: start + form.length, key, form, type });
+      const ok = type === "supporter" || listed || (type === "demographic" || type === "alias" ? DEMOGRAPHIC_TAIL.test(tail) || OTHER_TAIL.test(tail) || (type === "demographic" && DEMOGRAPHIC_APPROVAL_TAIL.test(tail)) : OTHER_TAIL.test(tail));
+      // "국민의힘 장동혁 대표는 각각 4%"(2026-12-05 갤럽 17392)처럼 정당 이름 바로 뒤에 사람(열) 이름이 오면 소속 정당
+      // 표시일 수 있다. 그 정당 지지층 줄로 쓰되 값이 맞을 때만 초록이고, 다르면 전체 줄로 다시 본다(빨강 금지, 아래 rowSource "listed").
+      const affiliation = listed && type !== "demographic" && /(?:당|국민의힘)$/.test(key);
+      if (ok) rows.push({ start, end: start + form.length, key, form, type, ...(affiliation ? { affiliation } : {}) });
     }
   }
   rows = dropContained(rows).sort((a, b) => a.start - b.start);
@@ -796,7 +802,8 @@ function tolerance(number) {
 // ---------------------------------------------------------------- 대조
 
 const OTHER_POLL_CUE = /지난\s*(?:대선|총선|지방선거|지선|선거|조사|주|달|번|해)|직전\s*조사|이전\s*조사|대비|전주|전월|득표|당시/;
-const PRIOR_PERIOD_CUE = /(?:지난|직전|이전)\s*(?:조사|주|달|번)|전주|전월/;
+// "3개월 전과 비교하면 … 각각 1%p, 3%p, 2%p 상승"(2026-12-05 갤럽 17392)의 '○개월 전·○주 전'도 지난 시점이다.
+const PRIOR_PERIOD_CUE = /(?:지난|직전|이전)\s*(?:조사|주|달|번)|전주|전월|\d+\s*(?:개월|주|달|년)\s*전(?:과|보다|에|대비|의|\s)/;
 const SUBGROUP_CUE = /지지층|지지자|응답자\s*중|층에서|층은|층의|세대|연령|지역|성별|남성|여성|\d{2}\s*대|권에서|권은/;
 // "'기대한다'가 30%에도 미치지 못했다"·"40%를 넘지 못했다"·"과반에 미달"처럼 기준선과 견준 숫자도 칸 값이 아니다(2026-12-03 굿모닝충청).
 const APPROX_AFTER = /^\s*(?:를|을|이|가|에|에도|도|은|는|에는|을\s*채)?\s*(?:웃돌|넘|상회|밑돌|하회|육박|이상|이하|미만|초과|안팎|가량|정도|내외|가까이|근접|달하|달했|미치|못\s*미|미달|돌파|안\s*되|되지|못\s*넘|선\s*(?:위|아래))/;
@@ -1230,7 +1237,9 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       // 2026-11-21 에브리뉴스 48877). 격차와 같지 않을 때만 증감폭으로 본다.
       const changeCue = CHANGE_CUE.test(sentenceText) || OTHER_POLL_CUE.test(sentenceText);
       const changeNote = "이전 조사 대비 증감폭으로 보입니다. 이번 결과표에 없는 값이라 대조 대상이 아닙니다.";
-      if (PRIOR_PERIOD_CUE.test(sentenceText)) return push({ status: NOT_COMPARABLE, detail: changeNote, changeKind: "change" });
+      // "격차는 5.0%포인트에서 3.7%포인트로"의 뒤 값은 이번 조사 격차이므로 지난 시점 표현이 있어도 빼지 않는다(2026-12-05).
+      const currentOfFromTo = /(?:%|퍼센트)\s*(?:포인트|p)\s*에서\s*$/i.test(articleText.slice(Math.max(sentence.start, number.index - 15), number.index));
+      if (PRIOR_PERIOD_CUE.test(sentenceText) && !currentOfFromTo) return push({ status: NOT_COMPARABLE, detail: changeNote, changeKind: "change" });
       // "44.9%에서 42.4%로 2.5%포인트 빠졌다": 바로 앞 '지난 값 → 이번 값'의 차이(2026-11-22 뉴스토마토 17322)
       const fromTo = articleText.slice(Math.max(sentence.start, number.index - 40), number.index).match(/(\d+(?:\.\d+)?)\s*%\s*에서\s*(\d+(?:\.\d+)?)\s*%\s*(?:로|으로)\s*,?\s*$/);
       if (fromTo && Math.abs(Math.abs(Number(fromTo[1]) - Number(fromTo[2])) - number.value) <= 0.1 + 1e-9) {
@@ -1495,6 +1504,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         // "부동층"은 이념성향 '모름' 행일 수도, 다른 문항('잘 모르겠다' 응답자)의 집단일 수도 있다("'잘 모르겠다'는
         // 부동층(138명)", 2026-11-22 뉴스핌). 값이 맞을 때만 초록으로 쓰고 틀려도 빨강으로 단정하지 않는다.
         if (row.type === "alias" && row.form === "부동층") rowSource = "listed";
+        if (row.affiliation) rowSource = "listed";
         // "경기·인천 역시 심판론 59.4%, 지원론 29.3%"(2026-12-02 17388): '역시·또한'으로 이어진 집단은 맞을 때만 초록(틀려도 빨강 아님).
         if (/^(?:역시|또한)/.test(compact.slice(row.end, row.end + 2))) rowSource = "listed";
         // "30대 남성", "남성 30대"처럼 종류가 다른 두 집단(연령·성별)이 붙어 있으면 교차 집단이다. 결과표에 그 행이
@@ -1614,6 +1624,17 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         detail: `${context.table.title} 문항에서 어느 응답의 수치인지 확정하지 못했습니다. 직접 대조하세요.` });
       return push(evidenceCandidates(cellsWithoutResponse));
     }
+    // "무당층 26%"는 정당 지지 문항의 응답이다. 다른 문항(장래 지도자 선호도)의 '없음' 칸도 같은 표기로 잡히므로,
+    // 제목에 '정당'이 있는 표가 후보에 있으면 그 표를 쓴다(2026-12-04 갤럽 17392).
+    // 다른 좁히기(숫자 앞 낱말 위치 등)보다 먼저 한다(2026-12-05: 잘못 읽힌 15쪽 추이표를 버리자 위치 비교로 장래 지도자 표가 남음).
+    // 단 "무당층에서 긍정 평가는 26%"처럼 무당층이 집단(행)으로 쓰여 사이에 다른 응답 말이 있거나, "무당층(26%:52%)"처럼 긍정:부정
+    // 짝으로 적힌 숫자는 정당 지지도가 아니므로 이 우선 규칙을 쓰지 않는다.
+    const partylessAsGroup = c => c.saidEnd != null && /긍정|부정|평가|찬성|반대|잘하|잘못|선호|응답|지지율|비율/.test(compact.slice(c.saidEnd, nPos));
+    const colonPair = /^\s*:/.test(articleText.slice(number.index + number.raw.length, number.index + number.raw.length + 3))
+      || /:\s*$/.test(articleText.slice(Math.max(0, number.index - 3), number.index));
+    if (chosen.length > 1 && !colonPair && chosen.some(c => PARTYLESS_FORMS.includes(c.saidAs) && /정당/.test(c.table.title || "") && !partylessAsGroup(c))) {
+      chosen = chosen.filter(c => !PARTYLESS_FORMS.includes(c.saidAs) || /정당/.test(c.table.title || ""));
+    }
     // 열 이름이 숫자에 바로 붙은 표가 있고 다른 표는 열 이름이 멀리 떨어져 있으면 붙은 쪽을 고른다(2026-11-22 올리서치).
     if (chosen.length > 1 && !chosen.some(c => c.inSentence)) {
       const close = chosen.filter(c => c.columnGap <= 2);
@@ -1626,16 +1647,6 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     if (chosen.length > 1) {
       const best = Math.max(...chosen.map(c => c.lastBefore));
       if (best >= 0) chosen = chosen.filter(c => c.lastBefore === best);
-    }
-    // "무당층 26%"는 정당 지지 문항의 응답이다. 다른 문항(장래 지도자 선호도)의 '없음' 칸도 같은 표기로 잡히므로,
-    // 제목에 '정당'이 있는 표가 후보에 있으면 그 표를 쓴다(2026-12-04 갤럽 17392).
-    // 단 "무당층에서 긍정 평가는 26%"처럼 무당층이 집단(행)으로 쓰여 사이에 다른 응답 말이 있거나, "무당층(26%:52%)"처럼 긍정:부정
-    // 짝으로 적힌 숫자는 정당 지지도가 아니므로 이 우선 규칙을 쓰지 않는다.
-    const partylessAsGroup = c => c.saidEnd != null && /긍정|부정|평가|찬성|반대|잘하|잘못|선호|응답|지지율|비율/.test(compact.slice(c.saidEnd, nPos));
-    const colonPair = /^\s*:/.test(articleText.slice(number.index + number.raw.length, number.index + number.raw.length + 3))
-      || /:\s*$/.test(articleText.slice(Math.max(0, number.index - 3), number.index));
-    if (chosen.length > 1 && !colonPair && chosen.some(c => PARTYLESS_FORMS.includes(c.saidAs) && /정당/.test(c.table.title || "") && !partylessAsGroup(c))) {
-      chosen = chosen.filter(c => !PARTYLESS_FORMS.includes(c.saidAs) || /정당/.test(c.table.title || ""));
     }
     // 갤럽 결과표는 14쪽 '장래 정치 지도자 선호도'와 15쪽 같은 문항의 추이 표에 이번 조사 값이 두 번 실린다(2026-12-04).
     // 후보 표들의 칸 값이 모두 하나로 같고 기사 값과도 정확히 같으면 어느 표든 같은 사실이라 초록으로 둔다.

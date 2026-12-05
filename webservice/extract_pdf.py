@@ -720,6 +720,21 @@ def reason_lists(words, page_number):
     return values
 
 
+# 쪽 글자에서 날짜로 시작하는 추이 줄: '2022년 6월 2주(7-9)', '9월 1주(8/30-9/1)', '2023년 2/28, 3/1', '2026년3월1주(3-5)'.
+TREND_LINE = re.compile(r"^\s*(?:\d{4}년\s*)?(?:\d{1,2}월\s*\d\s*주|\d{1,2}/\d{1,2})")
+
+
+def drop_misread_trend_tables(values, pages):
+    """날짜 줄이 많은 추이표 쪽인데 표 줄이 몇 개만 읽힌 표는 칸이 어긋난 것이다(2026-12-05 갤럽 685호 15쪽: 빈칸 많은
+    추이표 42줄 중 2줄만 '전체'·'2023년 2/28, 3/1'로 읽혀 2022년 값이 이번 조사 칸처럼 들어감). 그 표의 칸은 모두 버린다."""
+    trend_lines = {p["number"]: sum(1 for line in str(p.get("text") or "").splitlines() if TREND_LINE.match(line)) for p in pages}
+    rows = {}
+    for v in values:
+        rows.setdefault((v["page"], v.get("table_index")), set()).add(v.get("row_label"))
+    bad = {key for key, labels in rows.items() if trend_lines.get(key[0], 0) >= 8 and trend_lines[key[0]] >= 4 * len(labels)}
+    return [v for v in values if (v["page"], v.get("table_index")) not in bad]
+
+
 def keep_current_period(values):
     """갤럽 추이표(5월 3주, 6월 2주 …)는 지난 조사 값이다. 같은 문항의 교차표가 없을 때만
     이번 조사 주차 줄을 '전체'로 남기고, 나머지 주차 줄은 버린다(지난 값과 이번 값이 섞이지 않게)."""
@@ -1306,6 +1321,7 @@ def extract(raw, workers=None):
         pages = [page for part_pages, _ in parts for page in part_pages]
         values = [cell for _, part_values in parts for cell in part_values]
     keep_current_period(values)
+    values[:] = drop_misread_trend_tables(values, pages)
     resolve_continuations(values)
     identify_tables(values)
     drop_repeated_tables(values)

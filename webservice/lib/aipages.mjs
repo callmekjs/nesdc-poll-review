@@ -14,6 +14,8 @@ const PERIOD_LABEL = /^(?:\d{1,2}월\s*\d\s*주|\d{4}\s*년|\d{2,4}[.\/-]\d{1,2}
 // 지난 기간 추이(그래프·표)는 이번 조사 값이 아니라서 보내지 않는다(기사의 '지난주 대비' 숫자와 섞이지 않게).
 // 2026-11-29 아이뉴스24(17380): 갤럽 '1월(2~5주) 통합'처럼 지난 달들을 합친 월별 통합 쪽 4개를 AI에게 보내 58초가 걸렸고
 // 바뀐 판정은 0개였다. 월별 통합 쪽도 이번 조사 값이 아니라서 보내지 않는다.
+// 제목에 여러 해('2024-2026', '[참고] 문재인 정부 … 2017-2021')가 적힌 추이 그림 쪽은 지난 값이라 이번 조사와 대조하지 않는다(2026-12-05 실측 새 초록 0).
+const YEARS_PAGE = /(?:19|20)\d{2}\s*[-~–]\s*(?:19|20)\d{2}|\[참고\]/;
 const SKIP_PAGE = /표준\s*오차|신뢰\s*구간|응답자\s*특성|표본\s*(?:구성|특성)|가중\s*값\s*배율|추이|역대|지난\s*조사\s*대비|최근\s*\d+\s*(?:개월|주|년)|\d{1,2}\s*월\s*(?:\([^()]*\)\s*)?통합/;
 // 사례수 배분 쪽: 머리글이 '조사완료 사례수 … 가중값 적용 기준 사례수 … 남자 여자 계 남자 여자 계'(2026-12-02 리얼미터 17383 4쪽).
 // 사람 수 표라 % 칸이 없다(AI가 읽어도 전부 버려지고 시간만 80초 걸렸다).
@@ -111,15 +113,19 @@ export function pagesNeedingAi(statistics, findings, limit = AI_PAGE_LIMIT(), ar
   if (!limit || !targets.length || !Array.isArray(statistics?.pages)) return [];
   const cells = statistics.table_values || [];
   return statistics.pages
-    .filter(p => p.method === "text" && Array.isArray(p.words) && !SKIP_PAGE.test(p.text || "") && !SAMPLE_PAGE.test(pageHead(p.text || "").slice(0, 400)))
+    .filter(p => p.method === "text" && Array.isArray(p.words) && !SKIP_PAGE.test(p.text || "") && !SAMPLE_PAGE.test(pageHead(p.text || "").slice(0, 400))
+      && !YEARS_PAGE.test(pageHead(p.text || "").slice(0, 300)))
     .map(p => {
       const unread = unreadNumbers(p, cells);
+      const read = cells.filter(c => c.page === p.number && c.source !== "ai_page").length;
       const values = new Set(unread.map(w => numberOf(w.text)));
       const text = pageHead(p.text || "").replace(/\s+/g, "");
       const hits = targets.filter(f => values.has(numberOf(f.article.quote)) && sharesWord(f.article.before || "", text)).length;
-      return { page: p.number, hits, unread: unread.length };
+      return { page: p.number, hits, unread: unread.length, read };
     })
-    .filter(p => p.hits && p.unread >= 10)
+    // 프로그램이 그 쪽 숫자의 절반 이상을 이미 칸으로 읽었으면 보내지 않는다(2026-12-05 실측: 그런 쪽 20번 읽혀 새 초록 0 —
+    // 남은 숫자는 대개 추이 줄·사례수라 기사 숫자와 값만 우연히 같았다). AI 쪽 읽기는 거의 못 읽은 쪽에만 쓴다.
+    .filter(p => p.hits && p.unread >= 10 && p.unread > p.read)
     .sort((a, b) => b.hits - a.hits || b.unread - a.unread)
     .slice(0, limit).map(p => p.page);
 }
