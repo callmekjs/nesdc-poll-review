@@ -128,17 +128,27 @@ function sentencesOf(text) {
 
 // 이 조사 자체를 설명하는 문장들: 응답률·표본오차·"대상으로"·조사기관명 등이 같은 문단에 있는 문장.
 // 다른 조사·선거를 인용하는 문장은 뺀다.
+// 조사 기간 날짜("지난달 30일부터", "지난 11월 1일~3일")는 지난 조사 언급이 아니다(2026-12-05 QA: 뉴스토마토 17390).
+const OWN_DATE = /지난\s*(?:달|\d{1,2}\s*월)\s*\d{1,2}\s*일(?=\s*(?:부터|~|∼|-|－|에서|과|와|,))/g;
+// 지난 조사 언급이 문장 중간에 나오면 그 앞까지만 이 조사 설명으로 쓴다(2026-12-05 QA: 노컷뉴스 "한국갤럽이 1~3일 전국 만 18세 이상
+// 1천명에게 물은 결과, … 지난달 27일 발표된 11월 4주차 조사보다"). 앞부분이 너무 짧으면 문장을 뺀다(예전과 같음).
+function ownPart(s) {
+  const masked = s.text.replace(OWN_DATE, m => "□".repeat(m.length));
+  const m = masked.match(OTHER_POLL);
+  if (!m) return s;
+  if (m.index < 12) return null;
+  return { ...s, end: s.start + m.index, text: s.text.slice(0, m.index) };
+}
 function ownSentences(text, agencyCore, isolated = false) {
-  const sentences = sentencesOf(text);
+  const sentences = sentencesOf(text).map(ownPart).filter(Boolean);
   // 여러 조사 기사에서 이번 조사 구간만 남긴 글이면, 남은 문장은 이미 이 조사의 설명이다(lib/surveys.mjs).
-  if (isolated) return sentences.filter(s => s.text.trim() && !OTHER_POLL.test(s.text));
+  if (isolated) return sentences.filter(s => s.text.trim());
   const cue = /응답률|표본\s*오차|신뢰\s*수준|대상으로|조사\s*방법|조사는|실시(?:했|하였|됐|되었)|진행(?:했|하였|됐|되었)|의뢰(?:로|해|하여|를)/;
   const ownParagraphs = new Set();
   for (const s of sentences) {
-    if (OTHER_POLL.test(s.text)) continue;
     if (cue.test(s.text) || (agencyCore && squeeze(s.text).includes(agencyCore))) ownParagraphs.add(s.paragraph);
   }
-  return sentences.filter(s => ownParagraphs.has(s.paragraph) && !OTHER_POLL.test(s.text));
+  return sentences.filter(s => ownParagraphs.has(s.paragraph));
 }
 
 function firstMatch(sentences, re) {

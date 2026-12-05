@@ -644,6 +644,8 @@ function tableMentions(table, compact, labelForms, globalForms) {
     // "김민석 대표 체제로", "장 대표 체제로"처럼 직함이 끼거나 성만 쓰는 경우도(2026-11-22 TV조선·뷰스앤뉴스)
     const leader = title.match(/^([가-힣]{2,4})체제(?:의)?차기총선전망$/)?.[1];
     if (leader) tokens.push(`${leader}체제`, `${leader}대표체제`, `${leader}당대표체제`, `${leader[0]}대표체제`, `${leader[0]}체제`);
+    // '절대 찍고 싶지 않은 정당' 표를 기사는 "'안 찍겠다' 민주 50.4%", "찍지 않겠다"로 줄여 쓴다(2026-12-05 QA 뉴스1 17388).
+    if (/찍고싶지않은/.test(title)) tokens.push("안찍겠", "찍지않겠", "안찍을", "찍지않을");
     for (const needle of new Set([title, ...tokens])) for (const at of findAll(compact, needle)) titles.push(at);
   }
   return { rows, columns, looseRows: dropContained(looseRows), titles: titles.sort((a, b) => a - b), meanings: meaningMentions(table, compact) };
@@ -1195,6 +1197,13 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     if (big) return { ...number, raw: big[0] + number.raw, index: number.index - big[0].length, value: Number(big[1]) * (big[2] === "천" ? 1000 : 10000) + number.value };
     return number;
   });
+  // 표본오차를 '%' 없이 "±3.1p", "±3.1포인트"로 적은 기사(2026-12-05 QA 노컷뉴스): ± 바로 뒤 값만 %p로 읽는다.
+  for (const m of articleText.matchAll(/±\s*(\d{1,2}(?:\.\d+)?)\s*(?:[pP](?![A-Za-z])|포인트)/g)) {
+    const index = m.index + m[0].indexOf(m[1]);
+    if (numbers.some(n => n.index === index)) continue;
+    numbers.push({ raw: m[0].slice(m[0].indexOf(m[1])), value: Number(m[1]), unit: "%p", index });
+  }
+  numbers.sort((a, b) => a.index - b.index);
   // 조사일과 다른 날짜가 적힌 문장("8월 10-11일 조사에선 민주당 40.9%", "9월 30일에서 10월 1일까지 … 1,051명")은 다른 조사다.
   const otherDateSentences = new Set();
   const ownNames = ownPollNames(pdfs);
@@ -1268,6 +1277,18 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     }
     // 신뢰수준(95%)은 두 조사가 같은 게 보통이라 나누지 않는다.
     const methodSurvey = field && field !== "sample" && field !== "confidence" ? surveyOfMethodNumber(articleText, sentences, sentenceIndex, number, registration) : null;
+    // 바로 앞에 나온 표본 수가 기간이 다른 조사의 표본(2026-12-05 QA 민주신문 17383: "23~27일 … 2504명" 문단 뒤
+    // "(… 95% 신뢰수준에 ±2.0%p. 응답률 2.9%.)")이면, 그 뒤 조사 설명 수치는 그 조사 것이다. 값이 우연히 같아도 초록 금지.
+    if (field && field !== "sample" && otherSurveyCited && methodSurvey !== "own") {
+      const lastSample = numbers.filter(n => n.unit === "명" && n.value >= 100 && n.index < number.index).at(-1);
+      // 그 사이에 이번 조사 이름이 다시 나오면("리서치뷰 조사는 … 응답률은 2.1%") 이번 조사 설명이다.
+      const between = lastSample && squeeze(articleText.slice(sentences[sentenceAt(lastSample.index)].end, number.index));
+      if (lastSample && lastSample.value !== registeredSample && otherDateSentences.has(sentenceAt(lastSample.index))
+        && !ownNames.some(name => between.includes(name))) {
+        return push({ item: `기사 수치(${REGISTRATION_FIELDS[field].label})`, comparisonReason: "other_survey",
+          detail: `바로 앞에 설명된 다른 조사(${lastSample.raw.replace(/\s+/g, "")}, 조사 기간이 다름)의 ${REGISTRATION_FIELDS[field].label}로 보입니다. 이번 조사(${registeredSample}명) 값이 아니라 대조하지 않았습니다.` });
+      }
+    }
     if (field && methodSurvey === "other") {
       return push({ item: `기사 수치(${REGISTRATION_FIELDS[field].label})`, comparisonReason: "other_survey",
         detail: `기사에 함께 나온 다른 조사의 ${REGISTRATION_FIELDS[field].label}입니다(문장 속 조사 이름으로 판단). 이번 조사 PDF에는 원래 없는 값이라 대조하지 않았습니다.` });

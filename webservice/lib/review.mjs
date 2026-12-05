@@ -279,7 +279,9 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
   // 지난 시점 값이 결과표 추이 그림 쪽에 있으면 'PDF에 없음' 대신 회색 + 그 쪽 안내(2026-12-04, 초록 금지).
   if (pdfs.statistics) checkTrendFigures(numbers, text, pdfs.statistics, segments(text));
   const scope = pollScope(text, segments(text), ownPollNames(pdfs));
-  const agencyCore = registeredName(pdfs, "agency")?.core;
+  // 조사 설명 문단 찾기에는 줄임 표기도 쓴다("한국갤럽조사연구소" → 기사 "한국갤럽이 1~3일 …", 2026-12-05 QA 노컷뉴스).
+  const agencyName = registeredName(pdfs, "agency")?.core;
+  const agencyCore = agencyName ? nameForms(agencyName).at(-1) : agencyName;
   const published = numbers.filter(n => n.pdf?.role === "statistics" && (n.status === "충족·일치" || n.status === "수치 불일치")).map(n => n.pdf.table);
   const checklist = items.map((item, index) => {
     const itemEngine = engine[index];
@@ -378,6 +380,11 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
         if (shared?.ok) {
           status = "충족·일치";
           surveyDetail = `기사가 '같은 기간'으로 적은 조사일(${shared.articleLabel})이 등록현황 조사일시(${shared.registeredLabel})와 같습니다.`;
+        } else if (item.id === "nesdc_reference" && surveys.at(surveyAnchor.start) !== "other") {
+          // "자세한 내용은 중앙선거여론조사심의위원회 홈페이지 참조" 한 문장은 다른 조사 설명 안이 아니면 기사 속 조사 모두에
+          // 해당한다(2026-12-05 QA 이데일리 17384·17385).
+          status = "충족·일치";
+          surveyDetail = "기사의 중앙선거여론조사심의위원회 안내 문장은 특정 조사 설명 안이 아니라 기사 속 조사 모두에 해당합니다.";
         } else {
           status = "추가 확인 필요";
           surveyDetail = surveys.at(surveyAnchor.start) === "other"
