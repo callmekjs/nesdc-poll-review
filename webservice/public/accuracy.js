@@ -6,11 +6,13 @@ function showCompletion() {
   $('missedCount').value = current?.missed_count || 0;
   $('missedCount').disabled = done;
   $('completeBtn').textContent = done ? '검토 완료 취소' : '이 사례 검토 완료';
-  $('completeState').textContent = done ? `검토 완료 ${new Date(current.completed_at).toLocaleString()} · 정확도 계산에 포함됨`
+  // 먼저 보여 주기(2026-12-05): AI 확인이 끝나 저장되기 전에는 완료 표시를 할 수 없다.
+  $('completeBtn').disabled = !!current?.preview;
+  $('completeState').textContent = current?.preview ? 'AI 확인이 끝나면 누를 수 있습니다.' : done ? `검토 완료 ${new Date(current.completed_at).toLocaleString()} · 정확도 계산에 포함됨`
     : '틀린 판정을 "담당자 수정"으로 고친 뒤 누르세요. 고치지 않은 판정은 맞은 것으로 계산합니다.';
 }
 async function toggleCompletion() {
-  if (!current) return;
+  if (!current || current.preview) return;
   const response = await fetch(`/api/reviews/${current.id}/complete`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ completed: !current.completed_at, missed_count: Number($('missedCount').value || 0) }) });
   const data = await response.json();
   if (!response.ok) { $('completeState').textContent = data.error || '저장하지 못했습니다.'; return; }

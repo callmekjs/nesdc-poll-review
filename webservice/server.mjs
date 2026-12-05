@@ -381,7 +381,7 @@ function aiPageCache(file) {
   return { get: async page => JSON.parse(await readFile(path(page), "utf8")), set: (page, tables) => writeFile(path(page), JSON.stringify(tables)) };
 }
 
-async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, profile, siblings, kind, wirelessPercentage, priorCases, timed, answerSheets = [] }) {
+async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, profile, siblings, kind, wirelessPercentage, priorCases, timed, answerSheets = [], onPreview = null }) {
   const article = { ...baseArticle, ...(baseArticle.images ? { images: structuredClone(baseArticle.images) } : {}) };
   const spans = surveySpans(article.text, profile, siblings);
   const aiArticle = { ...article, text: spans.ownText };
@@ -390,6 +390,9 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     others: spans.others.map(other => ({ method: other.modes.join("·"), sample: other.sample })),
   } : null;
   const findings = await timed("compare", () => reviewSources({ article, pdfs, kind, siblings, wirelessPercentage }));
+  // 먼저 보여 주기(2026-12-05 속도): AI를 기다리지 않고 프로그램 판정을 바로 화면에 보낸다. 아래 AI 단계가 findings를
+  // 고치므로 지금 모습을 복사해 넘긴다(최종 결과에는 영향 없음).
+  if (onPreview) { try { onPreview(structuredClone({ article, findings })); } catch (error) { console.error("[먼저 보여 주기 실패]", error.message); } }
   // 근거 찾기 AI(질문지·등록현황 구절)는 숫자 판정이나 AI 쪽 읽기 결과를 쓰지 않으므로 쪽 읽기와 동시에 시작한다(2026-11-27 속도).
   // 칸 고르기·그림 숫자 AI는 쪽 읽기로 늘어난 칸을 함께 보므로 쪽 읽기가 끝난 뒤에 시작한다(판정이 바뀌지 않게).
   const evidence = timed("ai_evidence", () => suggestEvidence(aiArticle, pdfs, findings, priorCases));
@@ -450,12 +453,21 @@ app.get("/api/models", (_req, res) => res.json({ default: defaultModel(), choice
 const progress = new Map();
 app.get("/api/progress/:id", (req, res) => {
   const entry = progress.get(req.params.id);
-  res.set("Cache-Control", "no-store").json(entry ? { elapsed: Math.round((performance.now() - entry.started) / 1000), active: [...entry.active.keys()] } : { unknown: true });
+  res.set("Cache-Control", "no-store").json(entry ? { elapsed: Math.round((performance.now() - entry.started) / 1000), active: [...entry.active.keys()], preview: Boolean(entry.preview) } : { unknown: true });
 });
+// 먼저 보여 주기(2026-12-05): AI 확인 전 프로그램 판정. 저장 전이라 PDF·그림은 아래 previewFiles에서 내준다.
+app.get("/api/progress/:id/preview", (req, res) => {
+  const entry = progress.get(req.params.id);
+  if (!entry?.preview) return res.sendStatus(404);
+  res.set("Cache-Control", "no-store").json(entry.preview);
+});
+// 검토 번호 → 아직 저장 전인 PDF·그림(검토가 끝나 저장되거나 실패하면 지운다).
+const previewFiles = new Map();
 
 app.post("/api/reviews", async (req, res) => {
   const progressId = typeof req.body?.progressId === "string" && /^[\w-]{8,64}$/.test(req.body.progressId) ? req.body.progressId : null;
   const tracker = { started: performance.now(), active: new Map() };
+  let previewIds = [];
   if (progressId) { if (progress.size > 200) progress.clear(); progress.set(progressId, tracker); }
   try {
     const { kind = "initial", url, files = {}, surveys: requested, wirelessPercentage: rawWireless, model: requestedModel, answer: answerInput } = req.body || {};
@@ -536,9 +548,23 @@ app.post("/api/reviews", async (req, res) => {
     const answerSaved = answerBuilt ? saveAnswerSheet(profiles[answerSurvey].number, answerBuilt) : null;
     const sheetsFor = k => answerSheetsFor(profiles[k].number, article);
     // 화면에서 고른 AI 모델로 이 검토의 AI 단계(쪽 읽기·칸 고르기·그림 숫자·근거 찾기)를 모두 돌린다.
-    const reviewed = await withModel(aiModel, () => mapLimit(surveyPdfs, 2, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, statisticsFile: surveyFiles[k].statistics, profile: profiles[k],
-      siblings: profiles.filter((_, other) => other !== k), kind, wirelessPercentage, priorCases, timed, answerSheets: sheetsFor(k) })));
+    // 검토 번호는 먼저 정한다: 미리 보여 준 화면이 같은 번호로 PDF를 열고, 최종 결과도 그 번호로 저장된다.
     const ids = surveyFiles.map(() => randomUUID());
+    const fileMeta = k => Object.fromEntries([...PDF_ROLES.map(role => [role, surveyFiles[k][role]]), ...Object.entries(articleUploads)].filter(([, file]) => file).map(([role, file]) => [role, { name: file.name, sha256: file.sha256 }]));
+    previewIds = ids;
+    ids.forEach((id, k) => previewFiles.set(id, {
+      files: Object.fromEntries([...PDF_ROLES.map(role => [role, surveyFiles[k][role]]), ...Object.entries(articleUploads)].filter(([, file]) => file).map(([role, file]) => [role, file.raw])),
+      images: new Map(imageFiles.map(image => [String(image.index), image.raw])),
+    }));
+    // 조사가 여럿이면 첫 조사(검토 뒤 처음 열리는 탭)만 먼저 보여 준다.
+    const onPreview = snapshot => {
+      tracker.preview = { id: ids[0], preview: true, kind, article: snapshot.article, pdfs: surveyPdfs[0], findings: snapshot.findings,
+        ai: { state: "pending", model: aiModel, suggestions: [] }, priorCases, created_at: article.captured_at, timings: {},
+        registration_number: profiles[0].number, files: fileMeta(0) };
+    };
+    const reviewed = await withModel(aiModel, () => mapLimit(surveyPdfs, 2, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, statisticsFile: surveyFiles[k].statistics, profile: profiles[k],
+      siblings: profiles.filter((_, other) => other !== k), kind, wirelessPercentage, priorCases, timed, answerSheets: sheetsFor(k),
+      onPreview: k === 0 && progressId ? onPreview : null })));
     // 조사마다 검토 기록을 따로 만들어 수정 의견·완료 표시·정확도를 그대로 쓴다. 묶음 정보로 탭을 만든다.
     const group = surveyFiles.length > 1 ? { id: randomUUID(), members: reviewed.map((review, k) => ({ id: ids[k],
       registration_number: profiles[k].number, method: profiles[k].modes.join("·"), sample: profiles[k].sample,
@@ -548,7 +574,7 @@ app.post("/api/reviews", async (req, res) => {
       priorCases, created_at: article.captured_at, timings, registration_number: profiles[k].number, ...(group ? { group } : {}),
       ...(sheetsFor(k).length ? { answerSheets: sheetsFor(k) } : {}),
       ...(answerSaved && k === answerSurvey ? { answerSaved: { ...sheetMeta(answerSaved), imageRead: answerBuilt.imageRead } } : {}),
-      files: Object.fromEntries([...PDF_ROLES.map(role => [role, surveyFiles[k][role]]), ...Object.entries(articleUploads)].filter(([, file]) => file).map(([role, file]) => [role, { name: file.name, sha256: file.sha256 }])) }));
+      files: fileMeta(k) }));
     const tSave = performance.now();
     const articleHash = createHash("sha256").update(article.text).digest("hex");
     const reviewDirs = ids.map(id => join(dataDir, id));
@@ -574,7 +600,11 @@ app.post("/api/reviews", async (req, res) => {
     }
     res.json(results[0]);
   } catch (error) { res.status(400).json({ error: error.message }); }
-  finally { if (progressId) setTimeout(() => progress.delete(progressId), 60_000).unref(); }
+  finally {
+    for (const id of previewIds) previewFiles.delete(id);
+    delete tracker.preview;
+    if (progressId) setTimeout(() => progress.delete(progressId), 60_000).unref();
+  }
 });
 
 app.get("/api/failed-urls", (_req, res) => {
@@ -595,15 +625,18 @@ app.get("/api/reviews/:id", (req, res) => {
 });
 app.get("/api/reviews/:id/files/:role", async (req, res) => {
   if (!/^[0-9a-f-]{36}$/.test(req.params.id) || !["registration", "questionnaire", "statistics", "articlePdf"].includes(req.params.role)) return res.sendStatus(404);
+  const pending = previewFiles.get(req.params.id)?.files[req.params.role];
+  if (pending) return res.type("pdf").send(pending);
   if (!db.prepare("SELECT 1 FROM reviews WHERE id=?").get(req.params.id)) return res.sendStatus(404);
   try { res.type("pdf").send(await readFile(join(dataDir, req.params.id, req.params.role))); }
   catch { res.sendStatus(404); }
 });
 app.get("/api/reviews/:id/images/:index", async (req, res) => {
   if (!/^[0-9a-f-]{36}$/.test(req.params.id) || !/^[0-7]$/.test(req.params.index)) return res.sendStatus(404);
-  if (!db.prepare("SELECT 1 FROM reviews WHERE id=?").get(req.params.id)) return res.sendStatus(404);
+  const pending = previewFiles.get(req.params.id)?.images.get(req.params.index);
+  if (!pending && !db.prepare("SELECT 1 FROM reviews WHERE id=?").get(req.params.id)) return res.sendStatus(404);
   try {
-    const raw = await readFile(join(dataDir, req.params.id, `image-${req.params.index}`));
+    const raw = pending || await readFile(join(dataDir, req.params.id, `image-${req.params.index}`));
     const type = imageType(raw);
     if (!type) return res.sendStatus(404);
     res.set("X-Content-Type-Options", "nosniff").type(type).send(raw);

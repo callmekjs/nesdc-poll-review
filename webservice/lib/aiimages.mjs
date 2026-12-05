@@ -39,7 +39,7 @@ const isPartyTable = table => table.columns.some(c => /더불어민주당|국민
 
 export function applyImageReadings(images, answers, pdfs, articleText, surveys = null) {
   const tables = buildAiTables(pdfs);
-  const stats = { images: images.length, read: 0, other: 0, failed: 0, values: 0, confirmed: 0, mismatched: 0, unusable: 0 };
+  const stats = { images: images.length, read: 0, other: 0, failed: 0, timedOut: 0, values: 0, confirmed: 0, mismatched: 0, unusable: 0 };
   const findings = [];
   if (!pdfs?.statistics) {
     for (const image of images) image.note = "결과통계표(_3)가 없어 그림 속 숫자는 대조하지 않았습니다. 직접 확인하세요.";
@@ -48,7 +48,8 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
   for (const image of images) {
     const answer = (answers || []).find(item => item.index === image.index);
     if (!answer || answer.state !== "ok") {
-      if (answer) { stats.failed++; image.note = "AI가 이 그림을 읽지 못했습니다. 그림 속 숫자를 직접 확인하세요."; }
+      if (answer?.state === "timeout") { stats.timedOut++; image.note = "AI가 제한 시간 안에 이 그림을 다 읽지 못했습니다. 그림 속 숫자를 직접 확인하세요."; }
+      else if (answer) { stats.failed++; image.note = "AI가 이 그림을 읽지 못했습니다. 그림 속 숫자를 직접 확인하세요."; }
       continue;
     }
     stats.read++;
