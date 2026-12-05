@@ -243,8 +243,10 @@ function rowForms(label) {
 // "무당층 대상 조사에서는"(2026-12-02 시민일보 17388)처럼 집단 뒤에 '대상 (조사)'가 붙기도 한다.
 const DEMOGRAPHIC_TAIL = /^(?:지역|권역|권|연령층|연령대|세대|층|응답자|응답층|유권자)?(?:대상(?:조사)?)?(?:에서는|에서도|에서의|에선|에서|서는|서도|서|선|은|는|도|의|이|가|와|과|만|역시|또한|\(|~|,|:|대비|['"‘’“”]|\d)/;
 // "18·20대 긍정률은 직전 34.4%에서 20.7%로"(2026-12-05 리서치뷰 17388): 인구학적 집단 바로 뒤에 국정평가 낱말이 붙어도 집단이다.
+// "오세훈 서울시장은 8%"(2026-12-05)의 '서울'처럼 지역 이름 뒤에 직함·기관이 붙으면 지역 집단이 아니다.
+const TITLE_AFTER_REGION = /^(?:특별|광역)?(?:시장|시청|시당|시의회|시교육감|도지사|지사|도당|도청|도의회|도교육감|교육감|구청장|군수|시정)/;
 const DEMOGRAPHIC_APPROVAL_TAIL = /^(?:긍정|부정)(?:평가율|평가|률|율)?(?:은|는|이|가|도)/;
-// "내란에 해당한다고 본 응답층(497명)에서는"(2026-12-05 꽃 17386): 응답 이름 뒤 '고 본·고 답한 … 응답층'도 그 응답 집단이다.
+// "내란에 해당한다고 본 응답층(497명)에서는"(2026-12-05 꽃 17386), "약간 보수적인 응답자에서"(갤럽 5단계 이념 줄 '약간 보수적', 톱스타뉴스): 응답 이름 뒤 '고 본·고 답한 … 응답층'도 그 응답 집단이다.
 const OTHER_TAIL = /^(?:지지층|지지자|응답자|응답층|평가층|평가자|이라고응답한|라고응답한|응답한|(?:고|라고)(?:본|답한|응답한|생각한|생각하는|평가한)(?:응답층|응답자|층|유권자))/;
 const SUPPORTER_SUFFIXES = ["지지층", "지지자"];
 
@@ -347,6 +349,11 @@ const SAME_MEANING = [
   ] },
   { title: /평가|국정|직무|시정|운영/, sides: [
     { column: /^의견유보$/, words: ["의견을유보", "판단을유보", "평가를유보"] },
+  ] },
+  // 갤럽 장래 정치 지도자(자유응답) 표(2026-12-05 톱스타뉴스): "특정 인물을 답하지 않은 비율 38%" = 의견유보, "기타 인물을 언급한 응답자 10%" = 이외 인물.
+  { title: /지도자|선호도|적합도/, sides: [
+    { column: /^의견유보$/, words: ["특정인물을답하지않은", "특정인물을답하지않", "특정인물을언급하지않", "특정인물유보", "인물을답하지않은"] },
+    { column: /^이외인물$/, words: ["기타인물을언급한", "기타인물을꼽은", "기타인물", "그외인물", "이외인물"] },
   ] },
   // "정부 지원론 37%·정부 견제론 47%" ↔ 표 '현 정부 지원 여당 다수 당선'·'정부 견제 야당 다수 당선'(17369)
   { title: /국회의원선거|총선/, sides: [
@@ -536,7 +543,9 @@ function tableMentions(table, compact, labelForms, globalForms) {
       const tail = compact.slice(start + form.length, start + form.length + 12);
       // "▲30대 오세훈 20.1%"처럼 집단 이름 바로 뒤에 같은 표의 응답(열) 이름이 오는 나열도 행으로 인정(2026-11-22 디지털타임스)
       const listed = type !== "supporter" && columnStarts.has(start + form.length) && !table.columnForms.some(c => c.form === form);
-      const ok = type === "supporter" || listed || (type === "demographic" || type === "alias" ? DEMOGRAPHIC_TAIL.test(tail) || OTHER_TAIL.test(tail) || (type === "demographic" && DEMOGRAPHIC_APPROVAL_TAIL.test(tail)) : OTHER_TAIL.test(tail));
+      // "오세훈 서울시장은 8%"(2026-12-05)의 '서울'은 지역 집단이 아니라 직함의 일부다.
+      if (type === "demographic" && TITLE_AFTER_REGION.test(tail)) continue;
+      const ok = type === "supporter" || listed || (type === "demographic" || type === "alias" ? DEMOGRAPHIC_TAIL.test(tail) || OTHER_TAIL.test(tail) || (type === "demographic" && DEMOGRAPHIC_APPROVAL_TAIL.test(tail)) : OTHER_TAIL.test(tail) || (/적$/.test(form) && /^인(?:응답자|응답층|유권자|층)/.test(tail)));
       // "국민의힘 장동혁 대표는 각각 4%"(2026-12-05 갤럽 17392)처럼 정당 이름 바로 뒤에 사람(열) 이름이 오면 소속 정당
       // 표시일 수 있다. 그 정당 지지층 줄로 쓰되 값이 맞을 때만 초록이고, 다르면 전체 줄로 다시 본다(빨강 금지, 아래 rowSource "listed").
       const affiliation = listed && type !== "demographic" && /(?:당|국민의힘)$/.test(key);
@@ -549,7 +558,10 @@ function tableMentions(table, compact, labelForms, globalForms) {
   const looseRows = [];
   for (const { form, key, type } of table.rowForms) {
     if (type === "supporter" || form.length < 2) continue;
-    for (const start of findAll(compact, form)) looseRows.push({ start, end: start + form.length, key, form });
+    for (const start of findAll(compact, form)) {
+      if (type === "demographic" && TITLE_AFTER_REGION.test(compact.slice(start + form.length, start + form.length + 6))) continue;
+      looseRows.push({ start, end: start + form.length, key, form });
+    }
   }
   let columns = [];
   for (const { form, key } of table.columnForms) {
@@ -858,7 +870,8 @@ function isChangeValue(text, n) {
 }
 // "긍정 평가는 36.5%에서 37.5%로"의 앞 값(36.5%)은 지난 조사 결과다(2026-11-22 뉴스토마토 17322).
 // 사이에 날짜 같은 말이 끼어도 같다: "지난 8월 10~11일 79.8%에서 지난 23~24일 60.2%로"(2026-12-03 17378). 사이 말은 % 숫자·문장 끝 없이 30자까지.
-const PRIOR_FROM = /^\s*에서\s*[^%.!?\n]{0,30}?\d+(?:\.\d+)?\s*%\s*(?:로|으로)/;
+// "3개월 전 조사와 비교하면 한동훈은 9%에서 10%, 오세훈은 5%에서 8%"(2026-12-05 톱스타뉴스 17392)처럼 '로' 없이 쉼표로 이어도 앞 값은 지난 값.
+const PRIOR_FROM = /^\s*에서\s*[^%.!?\n]{0,30}?\d+(?:\.\d+)?\s*%\s*(?:로|으로|,)/;
 
 // 본문 뒤(또는 중간)에 붙은 '관련기사'·'이 기자의 최신글' 같은 다른 기사 제목 목록. 이 줄들의 숫자는 이 기사의
 // 수치가 아니므로 대조하지 않는다(2026-11-22 뉴스토마토 17322 — "(정기여론조사)③…"반대" 43.8%"가 빨강 오판).
@@ -956,7 +969,8 @@ function contextualResponse(compact, columns, start, end, numberStart, numberEnd
 }
 
 function respectiveRows(text, compact, map, sentence, numbers, tableMentions, number) {
-  const marker = /각각/.exec(text.slice(sentence.start, sentence.end));
+  // 숫자 앞의 마지막 '각각'(한 문장에 "오세훈은 각각 …였으며 장동혁은 각각 …"처럼 두 번 올 수 있다, 2026-12-05).
+  const marker = [...text.slice(sentence.start, Math.max(sentence.start, number.index)).matchAll(/각각/g)].at(-1);
   if (!marker || number.unit !== "%") return null;
   const markerStart = sentence.start + marker.index, markerEnd = markerStart + marker[0].length;
   if (number.index < markerEnd) return null;
@@ -973,7 +987,28 @@ function respectiveRows(text, compact, map, sentence, numbers, tableMentions, nu
   const markerPos = toCompact(map, markerStart), sentenceStart = toCompact(map, sentence.start);
   const rows = tableMentions.rows.filter(row => row.start >= sentenceStart && row.end <= markerPos);
   const last = rows.at(-1);
-  if (!last || !/^(?:에서|에서는|에선|은|는|이|가|의)?$/.test(compact.slice(last.end, markerPos))) return null;
+  if (!last || !/^(?:에서|에서는|에선|은|는|이|가|의)?$/.test(compact.slice(last.end, markerPos))) {
+    if (rows.length || listedNumbers.length < 2) return null;
+    // "한동훈은 중도층에서 13%, 약간 보수적인 응답자에서 18%, 매우 보수적인 응답자에서 10%를 기록했다. 오세훈은 각각 8%, 13%, 16%"
+    // (2026-12-05 톱스타뉴스 17392): 이 문장에 집단이 없으면 같은 문단 바로 앞 문장에서 '집단 … 숫자'로 나열한 집단을 순서대로 쓴다.
+    // 맞출 수 없으면 '어느 집단인지 모름'(회색)으로 둔다 — 전체 줄과 비교해 빨강을 내지 않는다.
+    const spans = segments(text);
+    const at = spans.findIndex(s => s.start === sentence.start);
+    // 문장마다 줄을 바꿔 쓰는 기사가 많아 문단이 달라도 바로 앞 문장을 본다.
+    const prev = at > 0 ? spans[at - 1] : null;
+    const pStart = prev ? toCompact(map, prev.start) : -1, pEnd = prev ? toCompact(map, prev.end) : -1;
+    const numberStarts = prev ? numbers.filter(n => n.index >= prev.start && n.index < prev.end && n.unit === "%").map(n => toCompact(map, n.index)) : [];
+    const inPrev = dropContained(tableMentions.rows.filter(r => r.start >= pStart && r.end <= pEnd));
+    const prevRows = inPrev.filter(r => numberStarts.some(n => n > r.end && n - r.end <= 14 && !inPrev.some(o => o !== r && o.start >= r.end && o.start < n)));
+    // 열 이름은 '각각' 앞, 그 앞 숫자 뒤에서만 찾는다("오세훈은 각각 8%, …였으며 장동혁은 각각 1%, …"의 둘째는 장동혁만).
+    const lastNumberEnd = Math.max(sentenceStart, ...numbers.filter(n => n.index >= sentence.start && n.index < markerStart).map(n => toCompact(map, n.index + n.raw.length)));
+    const named = tableMentions.columns.filter(c => c.start >= lastNumberEnd && c.end <= markerPos);
+    const column = named.at(-1);
+    const columnCount = new Set(named.map(c => c.key)).size;
+    if (column && columnCount === 1 && prevRows.length === listedNumbers.length && new Set(prevRows.map(r => r.key)).size === prevRows.length)
+      return { row: prevRows[position], column, ambiguous: false };
+    return columnCount >= 1 && columnCount < listedNumbers.length ? { ambiguous: true } : null;
+  }
   const listedRows = [last];
   for (let i = rows.length - 2; i >= 0; i--) {
     const previous = rows[i];
@@ -1016,6 +1051,9 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
   const statistics = pdfs.statistics;
   const ownDates = registeredDates(pdfs);
   const tables = buildTables(statistics, ownDates);
+  // 결과표 % 칸이 모두 정수로 적힌 조사(한국갤럽 등). 기사도 정수로 쓰므로 '○%에 달했다'를 어림으로 보지 않는다.
+  const percentCells = (statistics?.table_values || []).filter(c => c.unit === "%");
+  const integerStats = percentCells.length >= 20 && percentCells.filter(c => /\.\d/.test(String(c.raw))).length <= percentCells.length * 0.02;
   if (!tables.length && statistics?.pages?.length && statistics.pages.every(page => page.method !== "text")) {
     return [{ id: "number-extraction", item: "기사·통계표 수치", status: "추출 실패", article: null, pdf: null,
       detail: "결과통계표에서 검증 가능한 텍스트를 추출하지 못했습니다. 스캔 PDF의 OCR 상태를 확인하세요." }];
@@ -1141,7 +1179,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const decimals = number.unit === "명" ? null : displayedDecimals(number.raw);
     const matches = value => matchesDisplayedValue(value, number.value, decimals);
     // "국민의힘은 55.9%에 달했다"(2026-12-03 시사위크): 소수점까지 적은 값에 붙은 '달했다'는 어림이 아니라 강조다.
-    const reached = (decimals ?? 0) >= 1 && /^\s*(?:를|을|이|가|에)?\s*달(?:하|했|한)/.test(articleText.slice(anchor.end, anchor.end + 10));
+    // 갤럽처럼 결과표가 정수로만 적힌 조사의 "54%에 달했다"(2026-12-05 톱스타뉴스)도 같다.
+    const reached = ((decimals ?? 0) >= 1 || integerStats) && /^\s*(?:를|을|이|가|에)?\s*달(?:하|했|한)/.test(articleText.slice(anchor.end, anchor.end + 10));
     const approximate = (!reached && APPROX_AFTER.test(articleText.slice(anchor.end, anchor.end + 10))) ||
       APPROX_BEFORE.test(articleText.slice(Math.max(sentence.start, anchor.start - 6), anchor.start));
 
@@ -1708,7 +1747,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     }
     const otherPeriod = pick.rowSource === "period" ? null : otherPeriodBefore(articleText.slice(sentence.start, number.index), ownDates);
     if (otherPeriod) {
-      return push({ comparisonReason: "other_period", detail: `숫자 앞에 이번 조사와 다른 시점('${otherPeriod}')이 적혀 있어 그때의 결과로 보입니다. 이번 결과표 칸(${cellLabel(pick.table, cell)} ${cell.raw})과 비교하지 않았습니다. 직접 확인하세요.` });
+      return push({ comparisonReason: "other_period", periodCellValue: cell.value, detail: `숫자 앞에 이번 조사와 다른 시점('${otherPeriod}')이 적혀 있어 그때의 결과로 보입니다. 이번 결과표 칸(${cellLabel(pick.table, cell)} ${cell.raw})과 비교하지 않았습니다. 직접 확인하세요.` });
     }
     // 2026-11-27 매경(17380): "부정 평가자는 그 이유로 … '부동산 정책'(14%)"의 14%를 앞 문단 흐름 때문에 직무 평가
     // '잘못하고 있다 50%'와 비교해 거짓 빨강이 났다. 문장에서 숫자 앞에 '이유'가 나오면 이유 목록의 숫자이므로,
@@ -1893,7 +1932,19 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
   // 여러 조사를 함께 다룬 기사: 이번 조사 문장(own)이 아닌 곳의 수치는 빨간색으로 단정하지 않고,
   // 다른 조사 문장(other)의 우연한 일치도 초록으로 두지 않는다(lib/pollscope.mjs).
   const scope = pollScope(articleText, sentences, ownPollNames(pdfs));
-  const finish = list => (statistics ? list : list.map(withoutStatistics)).map(markOutsidePdf);
+  // 같은 문장 앞쪽에 이번 조사와 다른 '○○○○년 ○월'이 적힌 회색 숫자("2023년 12월 조사에서는 민주당 지지층의 50%가 …,
+  // 국민의힘 지지층의 41%가", "조국은 2026년 3월 9%, 김민석과 장동혁은 각각 7%를 기록한 바")는 그때의 값이라 이번 PDF에 없다
+  // (2026-12-05 담당자: PDF에 없는 정보는 연보라). 판정은 그대로 두고 '지난 시점'으로만 표시한다.
+  const ownMonths = (ownDates?.dates || []).filter(d => d.year && d.month);
+  const pastSentence = f => {
+    if (f.status !== "추가 확인 필요" || !f.article || f.changeKind || f.comparisonReason === "trend_figure" || !ownMonths.length) return f;
+    const s = sentences.find(x => f.article.start >= x.start && f.article.start < x.end);
+    if (!s) return f;
+    const before = articleText.slice(s.start, f.article.start);
+    const past = [...before.matchAll(/(\d{4})\s*년\s*(\d{1,2})\s*월/g)].some(m => !ownMonths.some(d => d.year === Number(m[1]) && d.month === Number(m[2])));
+    return past ? { ...f, changeKind: "prior" } : f;
+  };
+  const finish = list => (statistics ? list : list.map(withoutStatistics)).map(pastSentence).map(markOutsidePdf);
   // 한 기사에 조사가 여럿이면 이번 조사 구간의 숫자만 판정한다(lib/surveys.mjs).
   const surveyed = surveys?.active ? results.map(f => inSurvey(f, surveys)) : results;
   if (!scope.multi) return finish(surveyed);
@@ -1915,7 +1966,10 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
 function markOutsidePdf(finding) {
   if (finding.status === "충족·일치" || finding.status === "수치 불일치" || finding.status === "내용 불일치") return finding;
   // 다른 시점 단서가 있어도 이번 결과표에 칸이 있는 숫자(17388 '지난 10월 조사에서 … 호남은 긍정 42.4%' = 이번 7쪽 값)는 표시하지 않는다.
-  const outside = finding.comparisonReason === "other_survey" || finding.changeKind === "prior";
+  // other_period("2023년 12월 조사에서는 50%")도 그때의 값이라 이번 PDF에 없다(2026-12-05 담당자: PDF에 없는 정보는 연보라).
+  // 단 비교해 본 이번 칸 값과 정확히 같으면(17388 '지난 10월 조사에서 … 호남은 긍정 42.4%' = 이번 7쪽 값) PDF에 있는 정보라 붙이지 않는다.
+  const sameAsCell = () => { const q = parseFloat(String(finding.article?.quote || "").replace(/,/g, "")), c = finding.periodCellValue ?? parseFloat(String(finding.expected ?? finding.pdf?.quote ?? "").replace(/,/g, "")); return Number.isFinite(q) && q === c; };
+  const outside = finding.comparisonReason === "other_survey" || finding.changeKind === "prior" || (finding.comparisonReason === "other_period" && !sameAsCell());
   return outside ? { ...finding, outsidePdf: true } : finding;
 }
 
