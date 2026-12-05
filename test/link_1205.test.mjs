@@ -128,3 +128,11 @@ console.log(`link_1205(4차 포함): ${passed}개 통과`);
   const f = number("17388", "41d7acd4", "직전 조사에서 긍정이 53.0%, 부정이 ", "43.7%");
   ok(f.outsidePdf === true && f.status !== "수치 불일치", `직전 호남 43.7%는 연보라: ${f.detail}`);
 }
+
+// 11) 담당자 시험(2026-12-05 알파경제 17392): '긍정 비율' = 잘하고 있다, '두 정당이 31%로 동률'은 그 줄의 같은 값 두 칸
+ok(number("17392", "39ec20a4", "긍정 비율이 ", "40%").status === GREEN, "'직무에 대한 긍정 비율이 40%로'");
+{
+  const f = number("17392", "39ec20a4", "두 정당이 ", "31%");
+  ok(f.status === GREEN && f.comparisonReason === "tie", `'부산·울산·경남에서는 두 정당이 31%로 동률': ${f.status} ${f.detail}`);
+}
+console.log(`link_1205(담당자 시험 포함): ${passed}개 통과`);

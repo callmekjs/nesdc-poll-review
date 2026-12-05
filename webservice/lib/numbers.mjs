@@ -353,8 +353,8 @@ const SAME_MEANING = [
   // 한국갤럽처럼 평가 칸 이름이 '잘하고 있다'·'잘못하고 있다'인 표(2026-11-24 17369). 기사는 "긍정 평가·지지율"로 쓴다.
   { title: /평가|국정|직무|시정|운영/, sides: [
     // "▲서울 긍정 31.6% 부정 67.9%"처럼 '긍정'·'부정' 한 단어로도 쓴다(2026-12-01 디지털타임스·여론조사꽃).
-    { column: /^잘(?:하고있다|한다|함)$/, words: ["긍정평가", "긍정적으로평가", "긍정적평가", "긍정률", "국정지지율", "국정지지도", "대통령지지율", "지지율", "지지도", "긍정"] },
-    { column: /^잘못(?:하고있다|한다|함)$/, words: ["부정평가", "부정적으로평가", "부정적인평가", "부정적평가", "부정률", "부정"] },
+    { column: /^잘(?:하고있다|한다|함)$/, words: ["긍정평가", "긍정적으로평가", "긍정적평가", "긍정률", "긍정비율", "긍정응답", "국정지지율", "국정지지도", "대통령지지율", "지지율", "지지도", "긍정"] },
+    { column: /^잘못(?:하고있다|한다|함)$/, words: ["부정평가", "부정적으로평가", "부정적인평가", "부정적평가", "부정률", "부정비율", "부정응답", "부정"] },
   ] },
   { title: /평가|국정|직무|시정|운영/, sides: [
     { column: /^의견유보$/, words: ["의견을유보", "판단을유보", "평가를유보"] },
@@ -1464,6 +1464,21 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
           detail: `기사 ${number.raw} ↔ 통계표 ${raw} = ${found.sum.toFixed(decimals ?? 1)} (${found.table.title || "표"} / ${first.row_label || first.row}, ${first.page}쪽) — 일치. 기사가 여러 응답을 더한 값으로 적어 문장에 나온 칸들을 더해 비교했습니다.` };
       }
     }
+    // 4-동률(2026-12-05 담당자 시험, 알파경제 17392 "부산·울산·경남에서는 두 정당이 31%로 동률을 이뤘다"):
+    // '두 정당·양당·두 후보'가 숫자 앞에, '동률·같은·동일'이 숫자 뒤에 오면, 문장에 나온 집단 줄에서 그 값과 정확히 같은
+    // 칸이 딱 두 개인 표·줄이 하나뿐일 때만 초록. 못 찾으면 원래 판정 그대로(빨강을 만들지 않음).
+    if (number.unit === "%" && !pastPeriod && !sumGreen
+      && /(?:두|양)\s*(?:정당|당|후보|사람|인물)|양당|양측|양자/.test(articleText.slice(Math.max(sentence.start, number.index - 20), number.index))
+      && /^%?\s*(?:로|으로|씩|의)?\s*(?:동률|같|동일|똑같|나란히)/.test(articleText.slice(number.index + number.raw.length - 1, number.index + number.raw.length + 12))) {
+      const found = tiedCells(tables, articleText.slice(sentence.start, number.index), number.value);
+      if (found) {
+        const [a, b] = found.cells, raw = `${a.raw}·${b.raw}`;
+        sumGreen = { status: "충족·일치", expected: a.raw, difference: 0, comparisonReason: "tie",
+          pdf: { role: "statistics", page: a.page, rect: a.rect, quote: a.raw, method: "text", table: found.table.title,
+            row: a.row_label || a.row, column: `${a.column_label || a.column}·${b.column_label || b.column}` },
+          detail: `기사 ${number.raw} ↔ 통계표 ${raw} (${found.table.title || "표"} / ${a.row_label || a.row} / ${a.column_label || a.column}·${b.column_label || b.column}, ${a.page}쪽) — 일치. 기사가 두 응답이 같은 값(동률)이라고 적어 그 줄에서 값이 같은 두 칸을 확인했습니다.` };
+      }
+    }
     for (const table of tables) {
       if (table.monthly && !monthlySentence) continue;
       if (/이유/.test(table.title || "") && !reasonSentence) continue;
@@ -2242,6 +2257,26 @@ function mentionedIn(compactText, label) {
   for (const ch of core) { at = compactText.indexOf(ch, at); if (at < 0) return false; at++; }
   return true;
 }
+// 동률 문장: 문장에 이름이 나온 집단 줄(전체 아님) 가운데, 기사 값과 같은 칸이 정확히 두 개인 표·줄이 하나뿐이면 그 두 칸.
+function tiedCells(tables, before, value) {
+  const text = squeeze(before);
+  const hits = [];
+  for (const table of tables) {
+    const byRow = new Map();
+    for (const c of table.cells) if (c.unit === "%" && !TOTAL_ROW_LABELS.includes(c.row) && !c.partylessSum) {
+      if (!byRow.has(c.row)) byRow.set(c.row, []);
+      byRow.get(c.row).push(c);
+    }
+    for (const [row, cells] of byRow) {
+      if (![...rowForms(squeeze(String(row).replace(/#\d+$/, ""))).forms].some(f => f.length >= 2 && text.includes(f))) continue;
+      const same = cells.filter(c => c.value === value && !/사례수|조사완료|가중|없음|모름|무응답|기타|무당/.test(squeeze(c.column_label || c.column)));
+      const seen = new Set(same.map(c => squeeze(c.column_label || c.column)));
+      if (same.length === 2 && seen.size === 2) hits.push({ table, cells: same });
+    }
+  }
+  return hits.length === 1 ? hits[0] : null;
+}
+
 function sumOfMentioned(tables, before, value, decimals) {
   const text = before.replace(/\s+/g, "");
   const places = decimals ?? 1;
