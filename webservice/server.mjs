@@ -199,12 +199,34 @@ async function readSavedHtml(html) {
   return trimArticleTail(htmlToText(html)).text;
 }
 
+// 기사 페이지 열기(2026-12-05 담당자 의견 "page goto 에러"): 사이트가 늦거나 연결이 잠깐 끊기면 Playwright 영어 오류
+// ("page.goto: Timeout 30000ms exceeded" 등)가 그대로 화면에 나왔다. 한 번 더 시도하고(두 번째는 문서 첫 응답만 기다린 뒤
+// 본문을 최대 15초 더 기다림), 그래도 안 되면 쉬운 한국어로 알린다. 수집을 막은 경우(urlguard)는 다시 시도하지 않는다.
+async function openArticlePage(page, url) {
+  try {
+    return await guardedGoto(page, url, { waitUntil: "domcontentloaded", timeout: 30000 });
+  } catch (first) {
+    if (/기사 수집을 막았습니다|URL만 사용|내부 주소|도메인\(|내부망 IP/.test(first.message)) throw first;
+    console.error("[goto] 다시 시도:", url, first.message.split("\n")[0]);
+    try {
+      const response = await guardedGoto(page, url, { waitUntil: "commit", timeout: 30000 });
+      await page.waitForLoadState("domcontentloaded", { timeout: 15000 }).catch(() => {});
+      return response;
+    } catch (second) {
+      const why = /Timeout|timeout/.test(second.message) ? "기사 사이트가 30초 넘게 응답하지 않았습니다"
+        : /ERR_NAME_NOT_RESOLVED/.test(second.message) ? "기사 주소의 사이트를 찾지 못했습니다"
+        : "기사 사이트와 연결이 끊겼습니다";
+      throw new Error(`${why}(두 번 시도). 잠시 뒤 다시 검토하거나, 기사를 PDF 또는 HTML로 저장해 넣어 주세요. [원래 오류: ${second.message.split("\n")[0].slice(0, 160)}]`);
+    }
+  }
+}
+
 async function captureUrl(url) {
   const context = await (await getBrowser()).newContext();
   try {
     const page = await context.newPage();
     const imageResponses = watchImageResponses(page);
-    const response = await guardedGoto(page, url, { waitUntil: "domcontentloaded", timeout: 30000 });
+    const response = await openArticlePage(page, url);
     if (response && [403, 429].includes(response.status())) {
       throw new Error(`기사 사이트에서 접근을 제한했습니다 (HTTP ${response.status()}). 브라우저에서 열 수 있다면 저장한 기사 PDF 또는 HTML로 검토하세요.`);
     }
