@@ -118,10 +118,16 @@ export function columnForms(column) {
   if (hasUnknown) ["모름", "모르겠다", "잘모름", "잘모르겠다"].forEach(form => forms.add(form));
   if (hasNoResponse) ["무응답", "응답없음", "답변없음"].forEach(form => forms.add(form));
   if (hasUnknown || hasNoResponse) return [...forms].filter(form => form.length >= 2);
+  // 평가 문항의 '모름/기타' 칸 ↔ 기사 "무응답은 2.8%"(2026-12-05 리서치뷰). '없음/모름'(정당 문항)에는 붙이지 않는다.
+  if (/^모름\/기타$|^기타\/모름$/.test(column)) ["무응답", "모름"].forEach(form => forms.add(form));
+  // 이유 표 '도덕성문제/본인재판회피' ↔ 기사 "도덕성 문제(16%)": 빗금으로 나눈 부분(4글자 이상)도 그 칸 이름이다.
+  if (column.includes("/")) for (const part of column.split("/")) if (part.length >= 4) forms.add(part);
+  if (base === "무당층") forms.add("무당(無黨)층");
   for (const alias of COLUMN_ALIASES[base] || []) forms.add(alias);
   if (base === "더불어민주당") forms.add("민주");
-  const other = base.match(/^그외(?:다른)?(정당|인물)$/)?.[1];
-  if (other) [`그외${other}`, `그외다른${other}`].forEach(form => forms.add(form));
+  // '그외 다른 정당'·'이외 다른 인물' ↔ 기사 "기타 정당은 2.2%"·"기타 인물은 2.3%"(2026-12-05)
+  const other = base.match(/^(?:그외|이외)(?:다른)?(정당|인물)$/)?.[1];
+  if (other) [`그외${other}`, `그외다른${other}`, `이외${other}`, `이외다른${other}`, `기타${other}`].forEach(form => forms.add(form));
   if (/^(?:두)?방향에큰차이없[음다]$/.test(base)) ["큰차이가없", "큰차이없"].forEach(form => forms.add(form));
   // "더불어민주당"을 "민주당"으로 줄여 쓰는 것처럼 뒷부분(3글자 이상)만 쓰는 경우.
   // 단, "매우잘못한다"의 뒷부분 "잘못한다"는 줄임말이 아니라 더 넓은 다른 응답(부정 평가 전체)이다(2026-11-23 거짓 빨강).
@@ -325,6 +331,9 @@ function prepareTable(table) {
     const label = squeeze(rawLabels.get(row));
     if (/지지정당없|무당/.test(label) || (partyRows && /^(?:없음모름|모름없음)$/.test(label))) ["무당층", "무당파", "지지정당이없는", "지지하는정당이없는", "지지정당이없다는", "지지정당이없다고", "지지정당없는"].forEach(f => add(f, row, "alias"));
     if (/^지지정당(?:모름|잘모름|무응답)$/.test(row)) ["지지정당을모른다는", "지지정당을모르는", "지지정당을잘모른다는"].forEach(f => add(f, row, "alias"));
+    // 갤럽 5단계 이념 줄 '약간 보수적'·'매우 보수적' ↔ 기사 "약보수자(18%)-극보수자(10%)"(2026-12-05 같은 줄 회색 점검)
+    const lean = label.match(/^(약간|매우)(보수|진보)적?$/);
+    if (lean) (lean[1] === "약간" ? ["약", "온건"] : ["극", "강"]).forEach(pre => ["자", "층", "응답자"].forEach(t => add(pre + lean[2] + t, row, "alias")));
     if (/^이념성향(?:모름|잘모름|무응답)$/.test(row)) {
       ["부동층", "이념성향모름", "성향모름"].forEach(f => add(f, row, "alias"));
     }
@@ -968,6 +977,33 @@ function contextualResponse(compact, columns, start, end, numberStart, numberEnd
   return nearest && !columns.some(c => c.start === nearest.start && c.end === nearest.end && c.key !== nearest.key) ? nearest : null;
 }
 
+// "한동훈 선호 기반은 중도층(13%)-약보수자(18%)-극보수자(10%)까지 …, 오세훈(8%-13%-16%)은 …, 장동혁(1%-9%-16%)은"
+// (2026-12-05 같은 줄 회색 점검, 갤럽 17392): 응답 이름 뒤 괄호 '(a%-b%-c%)'는 같은 문장 앞쪽에 '집단(n%)-집단(n%)-집단(n%)'으로
+// 적은 집단 순서대로 짝짓는다. 집단 수와 숫자 수가 같고 집단이 서로 달라야 한다. 응답 이름은 괄호 바로 앞에 있어야 한다.
+function dashRows(text, compact, map, sentence, numbers, tableMentions, number) {
+  if (number.unit !== "%") return null;
+  const sStart = toCompact(map, sentence.start), sEnd = toCompact(map, sentence.end), nPos = toCompact(map, number.index);
+  const open = compact.lastIndexOf("(", nPos);
+  if (open < sStart) return null;
+  const close = compact.indexOf(")", nPos);
+  const inside = close > 0 ? compact.slice(open + 1, close) : "";
+  if (!/^\d+(?:\.\d+)?%(?:[-–~]\d+(?:\.\d+)?%){1,5}$/.test(inside)) return null;
+  const parts = inside.split(/[-–~]/);
+  const position = parts.findIndex((p, i) => open + 1 + parts.slice(0, i).reduce((n, q) => n + q.length + 1, 0) === nPos);
+  if (position < 0) return null;
+  const column = tableMentions.columns.find(c => c.end === open);
+  if (!column) return null;
+  const head = compact.slice(sStart, open);
+  // 기사 글의 '-'는 압축 글에서 '~'로 바뀌어 있다.
+  for (const m of head.matchAll(/((?:[^()\-–~\d%]{1,12}\(\d+(?:\.\d+)?%\)[-–~]){1,5}[^()\-–~\d%]{1,12}\(\d+(?:\.\d+)?%\))/g)) {
+    const groups = [...m[1].matchAll(/([^()\-–~\d%]{1,12})\(\d+(?:\.\d+)?%\)/g)].map(g => sStart + m.index + g.index);
+    if (groups.length !== parts.length) continue;
+    const rows = groups.map(at => tableMentions.rows.find(r => r.start >= at && compact[r.end] === "(" && r.end <= at + 13));
+    if (rows.every(Boolean) && new Set(rows.map(r => r.key)).size === rows.length) return { row: rows[position], column, ambiguous: false };
+  }
+  return null;
+}
+
 function respectiveRows(text, compact, map, sentence, numbers, tableMentions, number) {
   // 숫자 앞의 마지막 '각각'(한 문장에 "오세훈은 각각 …였으며 장동혁은 각각 …"처럼 두 번 올 수 있다, 2026-12-05).
   const marker = [...text.slice(sentence.start, Math.max(sentence.start, number.index)).matchAll(/각각/g)].at(-1);
@@ -1255,8 +1291,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // 2026-11-29 아이뉴스24(17380): "지지율이 7주째 40% 초반대를 횡보"의 40%를 '초반대' 속 '반대'를 찬반 응답으로 읽어
     // 다른 문항(탄핵 찬반)의 '반대 42%'와 비교해 거짓 빨강이 났다. "N% 초반·중반·후반(대)"와 "39%~41%"처럼 물결표로
     // 이은 범위의 두 숫자는 범위 표현이라 단일 값과 비교하지 않는다(회색).
-    if (RANGE_AFTER.test(articleText.slice(anchor.end, anchor.end + 8))
-      || RANGE_BEFORE.test(articleText.slice(Math.max(sentence.start, anchor.start - 10), anchor.start))) {
+    // 단 "오세훈(8%-13%-16%)"처럼 괄호 안에 셋 이상 이은 것은 범위가 아니라 집단별 나열이다(2026-12-05).
+    const dashList = /\(\s*\d+(?:\.\d+)?%(?:\s*[-–~]\s*\d+(?:\.\d+)?%){2,}\s*\)/;
+    const listAround = [...articleText.slice(Math.max(sentence.start, anchor.start - 30), Math.min(sentence.end, anchor.end + 30)).matchAll(new RegExp(dashList, "g"))]
+      .some(m => { const from = Math.max(sentence.start, anchor.start - 30) + m.index; return from < anchor.start && from + m[0].length > anchor.end; });
+    if (!listAround && (RANGE_AFTER.test(articleText.slice(anchor.end, anchor.end + 8)))
+      || !listAround && RANGE_BEFORE.test(articleText.slice(Math.max(sentence.start, anchor.start - 10), anchor.start))) {
       return push({ comparisonReason: "approximate_expression", detail: "\"40% 초반대\"·\"39%~41%\"처럼 범위로 쓴 표현은 단일 값과 비교하지 않습니다." });
     }
 
@@ -1373,7 +1413,22 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const polarity = reasonSentence ? reasonPolarity(articleText, sentences, number.index) : null;
     const monthlySentence = MONTHLY_CUE.test(sentenceText);
     // 숫자 바로 앞의 시점("8월 36.2%", "2016년 10월 말(30.3%)", "지난달 초 34.7%"). 이번 조사와 다르면 그 시점의 월별 줄과만 비교한다.
-    const period = number.unit === "%" ? articlePeriod(articleText.slice(sentence.start, number.index), ownDates) : null;
+    let period = number.unit === "%" ? articlePeriod(articleText.slice(sentence.start, number.index), ownDates) : null;
+    // "직전 조사 결과(심판론 57.7%, 지원론 34.0%)"·"직전 조사에서 긍정 34.7%, 부정 62.8%였던"(2026-12-05 같은 줄 회색 점검):
+    // 바로 앞 숫자들과 짧은 이름만 끼고 나열된 숫자는 맨 앞 숫자의 시점을 이어받는다('이번'·'현재' 등이 끼면 끊는다).
+    if (!period && number.unit === "%") {
+      let at = numbers.indexOf(number), end = number.index;
+      for (let k = 0; k < 5 && at > 0; k++) {
+        const prev = numbers[at - 1];
+        if (prev.index < sentence.start || prev.unit !== "%") break;
+        const gap = articleText.slice(prev.index + prev.raw.length, end);
+        // 쉼표·가운뎃점·vs로 나열한 경우만("34.4%에서 20.7%로"의 뒤 값은 이번 값).
+        if (!/^[^.%\d]{0,14}$/.test(gap) || !/^\s*(?:,|·|ㆍ|vs\.?|대\s)/.test(gap) || /이번|현재|최근|올해|반면|하지만|그러나/.test(gap)) break;
+        const p = articlePeriod(articleText.slice(sentence.start, prev.index), ownDates);
+        if (p) { period = p.current ? null : p; break; }
+        at--; end = prev.index;
+      }
+    }
     const pastPeriod = period && !period.current ? period : null;
     // 4-합계(2026-12-02 리서치뷰 17388 "민주당·조국혁신당·진보당의 지지율 합계는 41.1%", 꽃 17386 "'적합한 후보가 없다'와 '잘 모르겠다'를 합친 응답은 12.0%").
     // 숫자 앞 같은 문장에 합계 낱말이 있으면, 문장에 이름이 나온 전체 줄 칸 2~5개를 더해 정확히 같을 때만 초록. 아니면 빨강 금지.
@@ -1400,7 +1455,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       const { rows, columns, titles } = mentions.get(table);
       const rowsBefore = rows.filter(r => r.start >= sStart && r.end <= nPos);
       let row = rowsBefore.at(-1);
-      const ordered = respectiveRows(articleText, compact, map, sentence, numbers, mentions.get(table), number)
+      const ordered = dashRows(articleText, compact, map, sentence, numbers, mentions.get(table), number)
+        || respectiveRows(articleText, compact, map, sentence, numbers, mentions.get(table), number)
         || pairedColumns(articleText, compact, map, sentence, numbers, mentions.get(table), number, table);
       if (ordered?.ambiguous) { ambiguousList = true; continue; }
       if (ordered) row = ordered.row;
