@@ -20,4 +20,9 @@ assert.match(html, /지금 보는 조사:/, "지금 보는 조사 안내");
 const server = readFileSync(new URL("../webservice/server.mjs", import.meta.url), "utf8");
 assert.match(server, /agency: profiles\[k\]\.agency, requester: profiles\[k\]\.requester/);
 assert.match(server, /withMemberNames\(store\.readResult/, "예전 기록도 열 때 이름을 채움");
+// 2차(같은 날 의견 "어떤 초록색이 17383 것인지 17378 것인지, 버튼 누를 필요 없이"): 초록·빨강마다 조사 번호표, 점검 항목 조사별 한 줄.
+assert.match(html, /const tagsFor=r=>/, "숫자마다 조사 번호표");
+assert.match(html, /\$\{tagsFor\(r\)\}`:`<mark[^`]*<\/mark>\$\{tagsFor\(r\)\}`/, "지금 조사 숫자에도 번호표");
+assert.match(html, /class="ckrow"/, "점검 항목 조사별 한 줄");
+assert.doesNotMatch(html, //, "보이지 않는 글자 없음");
 console.log("survey_names_1206 ok");
