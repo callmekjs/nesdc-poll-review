@@ -568,6 +568,7 @@ app.post("/api/reviews", async (req, res) => {
     // 조사마다 검토 기록을 따로 만들어 수정 의견·완료 표시·정확도를 그대로 쓴다. 묶음 정보로 탭을 만든다.
     const group = surveyFiles.length > 1 ? { id: randomUUID(), members: reviewed.map((review, k) => ({ id: ids[k],
       registration_number: profiles[k].number, method: profiles[k].modes.join("·"), sample: profiles[k].sample,
+      agency: profiles[k].agency, requester: profiles[k].requester,
       hasStatistics: Boolean(surveyPdfs[k].statistics),
       issues: review.findings.filter(f => f.status === "수치 불일치" || f.status === "내용 불일치").length })) } : null;
     const results = reviewed.map((review, k) => ({ id: ids[k], kind, article: review.article, pdfs: surveyPdfs[k], findings: review.findings, ai: review.ai,
@@ -617,10 +618,24 @@ app.delete("/api/failed-urls", (_req, res) => {
 app.get("/api/reviews", (_req, res) => {
   res.json(db.prepare("SELECT id, created_at, registration_number, article_url, kind, model FROM reviews ORDER BY created_at DESC LIMIT 100").all());
 });
+// 2026-12-06 전에 저장된 여러 조사 묶음에는 기관 이름이 없다. 열 때 각 조사의 등록현황에서 읽어 탭 이름에 채운다(저장 내용은 그대로).
+function withMemberNames(result) {
+  const members = result.group?.members;
+  if (!members?.some(m => m.agency === undefined)) return result;
+  const named = members.map(member => {
+    if (member.agency !== undefined) return member;
+    try {
+      const pdfs = member.id === result.id ? result.pdfs : store.readResult(db.prepare("SELECT result_json FROM reviews WHERE id=?").get(member.id)?.result_json || "{}").pdfs;
+      const { agency = null, requester = null } = pdfs ? surveyProfile(pdfs) : {};
+      return { ...member, agency, requester };
+    } catch { return member; }
+  });
+  return { ...result, group: { ...result.group, members: named } };
+}
 app.get("/api/reviews/:id", (req, res) => {
   const row = db.prepare("SELECT result_json, completed_at, missed_count FROM reviews WHERE id=?").get(req.params.id);
   if (!row) return res.status(404).json({ error: "검토 이력이 없습니다." });
-  res.json({ ...store.readResult(row.result_json), completed_at: row.completed_at || null, missed_count: row.missed_count || 0, feedback: db.prepare("SELECT * FROM feedback WHERE review_id=? ORDER BY created_at DESC").all(req.params.id),
+  res.json({ ...withMemberNames(store.readResult(row.result_json)), completed_at: row.completed_at || null, missed_count: row.missed_count || 0, feedback: db.prepare("SELECT * FROM feedback WHERE review_id=? ORDER BY created_at DESC").all(req.params.id),
     notes: reviewNotes(req.params.id) });
 });
 app.get("/api/reviews/:id/files/:role", async (req, res) => {

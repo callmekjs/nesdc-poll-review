@@ -40,7 +40,21 @@ export function surveyProfile(pdfs) {
   return {
     number: text.match(/등록\s*(?:글)?번호\s*[:：]?\s*(\d{4,6})/)?.[1] || null,
     modes, sample: registrationValue(text, "sample")?.value ?? null, names: ownPollNames(pdfs),
+    agency: displayName(text, "조사기관명", "공동조사기관명"), requester: displayName(text, "조사의뢰자", "조사기관명", true),
   };
+}
+
+// 조사별 탭에 보일 기관 이름(2026-12-06 담당자 의견: 리얼미터·코리아정보리서치 두 조사가 다 ARS·1천 명대라 번호만으로는 구분이 안 됨).
+// 화면 표시용이라 "(주)" 같은 법인 표기만 떼고, 못 읽으면 null로 두어 탭은 예전처럼 번호로 보인다.
+function displayName(text, label, next, requester = false) {
+  const flat = String(text || "").replace(/\s+/g, " ");
+  const at = flat.indexOf(label);
+  if (at < 0) return null;
+  const end = flat.indexOf(next, at + label.length);
+  let raw = flat.slice(at + label.length, end > at ? Math.min(end, at + label.length + 60) : at + label.length + 40);
+  if (requester && raw.includes(":")) raw = raw.slice(raw.lastIndexOf(":") + 1);
+  const name = raw.replace(/\(\s*[주사재유]\s*\)|[㈜㈔㈕]|주식회사|사단법인|재단법인|유한회사/g, " ").replace(/^[\s:：]+/, "").replace(/\s+/g, " ").trim();
+  return name.length >= 2 && name.length <= 40 ? name : null;
 }
 
 function sampleWords(sample) {
