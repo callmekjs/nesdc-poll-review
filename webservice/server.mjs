@@ -451,7 +451,7 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     // 후보자 경력 사실 확인(2026-12-06): 질문지에 '이름 현/전 경력' 보기가 있을 때만.
     const careerLines = findCareerLines(pdfs.questionnaire);
     const regText = (pdfs.registration?.pages || []).map(p => p.text).join(" ").replace(/\s+/g, " ");
-    const careerContext = { surveyDate: [...new Set(regText.match(/\d{4}-\d{2}-\d{2}/g) || [])].slice(0, 4).join(" ~ "),
+    const careerContext = { surveyDate: [...new Set(regText.match(/\d{4}-\d{2}-\d{2}/g) || [])].slice(0, 2).join(" ~ "), // 앞 두 날짜(조사 기간). 세 번째는 최초 공표일
       region: /조사대상\s*(.{0,60}?)(?:에\s*거주|표본)/.exec(regText)?.[1]?.trim() || "" };
     const [suggestion, numeric, confirm, imageRead, answerPick, careerCheck] = await Promise.all([
       evidence, timed("ai_numeric", () => suggestNumericEvidence(aiArticle, findings, numericExamples)),
