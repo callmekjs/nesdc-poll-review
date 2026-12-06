@@ -683,10 +683,13 @@ function longerOther(compact, start, form, key, { keysOf, byFirst }) {
   return false;
 }
 
+// 리얼미터 결과표는 전체 줄을 '◈전체◈'로 적는다(2026-12-06 천지일보 17383 "혁신당 8.5%"·"민주당 31.8%"가 전체 줄을 못 찾아 회색).
+// 기호만 떼어 '전체' 줄로 본다. 다른 줄 이름은 그대로 둔다.
+const decoratedTotal = row => { const m = /^[◈■◆□●]+(전체|합계|계|총계)[◈■◆□●]+$/.exec(row); return m ? m[1] : row; };
 function normalizeCell(v) {
   if (!Number.isFinite(v?.value)) return null;
   if (v.column_label) {
-    return { ...v, title: v.table_title || "", row: squeeze(v.row_label || ""), column: squeeze(v.column_label) };
+    return { ...v, title: v.table_title || "", row: decoratedTotal(squeeze(v.row_label || "")), column: squeeze(v.column_label) };
   }
   // 표 구조 없이 "표 제목 / (행) / 열" 문맥만 있는 값(텍스트 추출 등)
   const parts = String(v.context || "").split(" / ").map(s => s.trim()).filter(Boolean);
@@ -2137,9 +2140,36 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     if (!s) return f;
     const before = articleText.slice(s.start, f.article.start);
     const past = [...before.matchAll(/(\d{4})\s*년\s*(\d{1,2})\s*월/g)].some(m => !ownMonths.some(d => d.year === Number(m[1]) && d.month === Number(m[2])));
-    return past ? { ...f, changeKind: "prior" } : f;
+    return past || pastDayBefore(before) ? { ...f, changeKind: "prior" } : f;
   };
-  const finish = list => (statistics ? list : list.map(withoutStatistics)).map(pastSentence).map(markOutsidePdf);
+  // 2026-12-06 담당자 결정(천지일보 "지난 9~10일 조사(32.7%)", "지난해 7월 16~17일 조사(53.0%)"): 숫자 앞 같은 문장에서 가장 가까운
+  // '○~○일·○월 ○일' 날짜가 이번 조사 날짜가 아니면 그때 조사의 값이다. 날짜와 숫자 사이에 '최근·이번 조사'가 있으면
+  // ("지난 9~10일 조사에서 12.5%p … 최근 조사에서도 12.3%p") 이번 값이라 표시하지 않는다. 일(日)이 없는 '지난 10월 조사'는 건드리지 않는다.
+  const ownDays = (ownDates?.dates || []).filter(d => d.day);
+  const pastDayBefore = before => {
+    if (!ownDays.length) return false;
+    // '○일' 하나만 있는 날짜는 쓰지 않는다: "3일 공표된 <미디어토마토> 정기 여론조사 결과 … 38.5%"(17390)의 3일은 발표일이다.
+    // '○~○일'(조사 기간) 또는 '○월 ○일'만 본다.
+    let last = null;
+    for (const m of before.matchAll(/(지난해|작년)?\s*(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*일?\s*[~～∼〜\-–]\s*(\d{1,2})\s*일|(지난해|작년)?\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일/g)) last = m;
+    if (!last) return false;
+    // 날짜 뒤에 비교 표현이 오면 그 날짜는 비교 기준이고 숫자는 이번 값일 수 있다
+    // ("2주 전 조사 결과(11월16~17일 조사)와 비교하면 국민의힘 지지율은 39.4%에서 38.5%로", 17390 — 38.5%가 이번 값).
+    if (/최근|이번|금번|이날|올해|비교하면|비교해|대비|보다|에\s*비해/.test(before.slice(last.index + last[0].length))) return false;
+    if (/\d\s*(?:%|퍼센트)\s*(?:p|포인트)?\s*에서\s*$/.test(before)) return false;
+    if (last[1] || last[5]) return true;
+    const month = last[2] ? Number(last[2]) : last[6] ? Number(last[6]) : null, first = Number(last[3] ?? last[7]), end = last[4] ? Number(last[4]) : first;
+    const hits = ownDays.some(d => (month === null || d.month == null || d.month === month) && d.day >= first && d.day <= end);
+    return !hits;
+  };
+  // '◈전체◈' 줄(리얼미터)은 2026-12-06에 처음 '전체' 줄로 읽게 됐다. 초록 근거로만 쓰고 빨강으로는 단정하지 않는다:
+  // 저장 기사 103건 비교에서 이 줄과 다르다고 나온 8개가 모두 다른 조사·지난 시점 값이었다
+  // ("2022년 6월 1주 차(… 민주당 39.2%)", 함께 나온 국정수행 조사의 "'잘 모름'은 3.1%").
+  const decoratedRed = f => f.status === "수치 불일치" && f.pdf?.role === "statistics" && /^[◈■◆□●]/.test(String(f.pdf.row || "").trim())
+    ? { ...f, status: "추가 확인 필요", comparisonReason: "cell_connection_uncertain",
+      detail: `${f.detail} 이 결과표의 '전체' 줄과 값이 다르지만, 같은 기사에 다른 조사·지난 시점 값이 함께 나오는 경우가 많아 오류로 단정하지 않았습니다. 직접 확인하세요.` }
+    : f;
+  const finish = list => (statistics ? list : list.map(withoutStatistics)).map(decoratedRed).map(pastSentence).map(markOutsidePdf);
   // 한 기사에 조사가 여럿이면 이번 조사 구간의 숫자만 판정한다(lib/surveys.mjs).
   const surveyed = surveys?.active ? results.map(f => inSurvey(f, surveys)) : results;
   if (!scope.multi) return finish(surveyed);
@@ -2147,6 +2177,9 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     if (!f.article || f.comparisonReason === "other_survey") return f;
     const where = scope.at(f.article.start);
     if (where === "own") return { ...f, scope: where };
+    // 한 문장에 두 조사가 나란히 나와도("혁신당 지지도는 최근 리얼미터 조사에서 8.5%, 코리아정보리서치 조사에서 6.5%",
+    // 2026-12-06 천지일보) 조사별 구간(lib/surveys.mjs)이 숫자 바로 앞 표지로 이번 조사라고 정했으면 그 판단을 따른다.
+    if (where === "mixed" && f.scope === "own" && surveys?.active) return f;
     const label = where === "other" ? "다른 조사를 설명하는 문장" : "어느 조사 수치인지 분명하지 않은 문장";
     if (f.status === "수치 불일치" || (f.status === "충족·일치" && where === "other")) {
       return { ...f, scope: where, status: "추가 확인 필요", comparisonReason: "poll_scope_uncertain",

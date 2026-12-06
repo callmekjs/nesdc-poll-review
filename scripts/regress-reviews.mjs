@@ -74,7 +74,7 @@ for (const c of list) {
     .map(o => surveyProfile(o.result.pdfs));
   const findings = reviewSources({ article: { text: c.result.article.text }, pdfs, kind: c.result.kind || "citation", siblings });
   outcome[c.key] = { source: c.source, items: findings.filter(f => f.article).map(f => ({
-    id: f.id, at: f.article.start, quote: f.article.quote, status: f.status,
+    id: f.id, at: f.article.start, quote: f.article.quote, status: f.status, outside: Boolean(f.outsidePdf),
     near: c.result.article.text.slice(Math.max(0, f.article.start - 25), f.article.end + 5).replace(/\s+/g, " "),
     cell: f.pdf ? `${f.pdf.page}쪽 ${f.pdf.row ?? ""}/${f.pdf.column ?? ""} ${f.pdf.quote ?? ""}` : "" })) };
 }
@@ -85,7 +85,7 @@ console.log(`기사 ${list.length}건 · 초록 ${count(outcome, GREEN)} · 빨�
 if (saveTo) { mkdirSync(dirname(join(root, saveTo)), { recursive: true }); writeFileSync(join(root, saveTo), JSON.stringify(outcome)); console.log(`저장: ${saveTo}`); }
 if (against) {
   const base = JSON.parse(readFileSync(join(root, against), "utf8"));
-  let lost = 0, newRed = 0, newGreen = 0;
+  let lost = 0, newRed = 0, newGreen = 0, lavender = 0, unLavender = 0;
   for (const [key, now] of Object.entries(outcome)) {
     const before = base[key];
     if (!before) { console.log(`(새 기사) ${now.source}`); continue; }
@@ -93,10 +93,16 @@ if (against) {
     const old = new Map(before.items.map(i => [keyOf(i), i]));
     for (const item of now.items) {
       const prev = old.get(keyOf(item));
+      if (prev && prev.status === item.status && prev.outside !== undefined && Boolean(prev.outside) !== item.outside) {
+        // 연보라(PDF에 원래 없는 정보) 표시가 새로 붙거나 떨어진 숫자(2026-12-06 추가)
+        item.outside ? lavender++ : unLavender++;
+        console.log(`[${item.outside ? "연보라 새로" : "연보라 해제"}] ${now.source} ${item.quote} "…${item.near}…" ${item.status}`);
+        continue;
+      }
       if (!prev || prev.status === item.status) continue;
       const tag = prev.status === GREEN ? (lost++, "초록 감소") : RED_SET.has(item.status) ? (newRed++, "새 빨강") : item.status === GREEN ? (newGreen++, "새 초록") : "변경";
       console.log(`[${tag}] ${now.source} ${item.quote} "…${item.near}…" ${prev.status} → ${item.status} ${item.cell}`);
     }
   }
-  console.log(`GREEN_LOST=${lost} NEW_RED=${newRed} NEW_GREEN=${newGreen}`);
+  console.log(`GREEN_LOST=${lost} NEW_RED=${newRed} NEW_GREEN=${newGreen} NEW_LAVENDER=${lavender} LAVENDER_REMOVED=${unLavender}`);
 }
