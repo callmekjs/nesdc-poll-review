@@ -88,6 +88,8 @@ const over = await checkCareersWithAi([{ ...four[1], overLimit: true }], {}, { l
 assert.equal(over.items[0].status, "확인 못 함");
 assert.match(over.items[0].reason, /30개/);
 assert.equal(bodies.length, 0);
+// 2026-12-06 시범: '박현숙 교수'(교수진 목록의 뭉뚱그린 표기)로 '다르게 나옴'이 나옴 → 지시문에 뭉뚱그린 표기는 다르다고 보지 말라고 적음
+assert.match((await import("../webservice/lib/ai.mjs")).CAREER_SYSTEM || "", /뭉뚱그/);
 console.log("career_check_1206 task3 ok");
 
 // Task 4: 서버 연결
@@ -96,6 +98,10 @@ assert.match(server, /checkCareersWithAi\(/, "검토 때 경력 확인 호출");
 assert.match(server, /suggestion\.careerCheck =/, "결과 저장");
 assert.match(server, /async function loadCareerPage[\s\S]{0,600}assertPublicUrl\(/, "근거 페이지는 공개 주소만");
 assert.match(server, /findCareerLines\(pdfs\.questionnaire\)/);
+// 2026-12-06 시범: AI가 후보자 홍보물 PDF(kwnews …/hubo/….pdf)를 근거로 냄 → PDF도 글자를 뽑아 확인
+assert.match(server, /async function loadCareerPage[\s\S]{0,2000}pdfExtractRaw\(/, "근거 PDF 글자 읽기");
+{ const { execFileSync } = await import("node:child_process");
+  execFileSync(process.execPath, ["--check", new URL("../webservice/server.mjs", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")]); } // 서버 파일 문법 확인
 console.log("career_check_1206 task4 ok");
 
 // Task 5: 화면 상자
