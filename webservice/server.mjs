@@ -1,7 +1,8 @@
 import "./lib/env.mjs";
 import express from "express";
 import { launchBrowser } from "./lib/browser.mjs";
-import { guardedGoto } from "./lib/urlguard.mjs";
+import { assertPublicUrl, guardedGoto } from "./lib/urlguard.mjs";
+import { findCareerLines } from "./lib/careers.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { spawn } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
@@ -12,7 +13,7 @@ import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
 import { NOISE_SELECTORS, readArticleInPage, trimArticleHead, trimArticleTail } from "./lib/articletext.mjs";
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
-import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, rescueModel, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
+import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
   MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel, matchAnswerSheet, transcribeAnswerImages } from "./lib/ai.mjs";
 import { ANSWER_LIMITS, answerTargets, applyAnswerPicks, tagAnswerSheets } from "./lib/answersheet.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
@@ -278,6 +279,38 @@ function htmlToText(html) {
     .replace(/\s+/g, " ").trim();
 }
 
+// 후보자 경력 근거 페이지 열기(2026-12-06): 공개 주소만, 리다이렉트도 단계마다 검사. 글자가 거의 없으면(스크립트로 그리는 페이지)
+// 공유 브라우저로 다시 연다. 못 열면 null — 그 줄은 '못 찾음'이 된다.
+async function loadCareerPage(url) {
+  try {
+    let current = await assertPublicUrl(url);
+    let text = "";
+    for (let hop = 0; hop <= 5; hop++) {
+      const response = await fetch(current, { redirect: "manual", signal: AbortSignal.timeout(15000), headers: { "user-agent": "Mozilla/5.0 (compatible; poll-review)" } });
+      if (response.status >= 300 && response.status < 400 && response.headers.get("location")) {
+        current = await assertPublicUrl(new URL(response.headers.get("location"), current).href);
+        continue;
+      }
+      if (!response.ok) break;
+      const type = response.headers.get("content-type") || "";
+      if (/html|text\/plain/.test(type)) text = /html/.test(type) ? htmlToText(await response.text()) : await response.text();
+      break;
+    }
+    if (text.length >= 200) return text;
+    let context = null;
+    try {
+      context = await (await getBrowser()).newContext();
+      const page = await context.newPage();
+      await guardedGoto(page, current, { waitUntil: "domcontentloaded", timeout: 20000 });
+      const shown = await page.evaluate(() => document.body?.innerText || "");
+      return shown || text || null;
+    } finally { await context?.close().catch(() => {}); }
+  } catch (error) {
+    console.error("[career-page]", url, error.message);
+    return null;
+  }
+}
+
 function verifiedPriorCases(articleText) {
   const words = [...new Set(articleText.match(/[가-힣]{3,}/g) || [])].slice(0, 15);
   if (!words.length) return [];
@@ -415,11 +448,18 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     const answerOpts = { withStatistics: Boolean(pdfs.statistics), statisticsCells: pdfs.statistics?.table_values || [] };
     const answer = answerSheets.length ? tagAnswerSheets(answerSheets) : null;
     // 작업별 시간(ai_*)도 남겨, 어느 AI 작업이 가장 오래 걸리는지 볼 수 있게 한다.
-    const [suggestion, numeric, confirm, imageRead, answerPick] = await Promise.all([
+    // 후보자 경력 사실 확인(2026-12-06): 질문지에 '이름 현/전 경력' 보기가 있을 때만.
+    const careerLines = findCareerLines(pdfs.questionnaire);
+    const regText = (pdfs.registration?.pages || []).map(p => p.text).join(" ").replace(/\s+/g, " ");
+    const careerContext = { surveyDate: [...new Set(regText.match(/\d{4}-\d{2}-\d{2}/g) || [])].slice(0, 4).join(" ~ "),
+      region: /조사대상\s*(.{0,60}?)(?:에\s*거주|표본)/.exec(regText)?.[1]?.trim() || "" };
+    const [suggestion, numeric, confirm, imageRead, answerPick, careerCheck] = await Promise.all([
       evidence, timed("ai_numeric", () => suggestNumericEvidence(aiArticle, findings, numericExamples)),
       timed("ai_confirm", () => confirmNumbersWithAi(aiArticle, findings, pdfs)), imageReading,
       answer ? timed("ai_answer", () => matchAnswerSheet(article, answerTargets(findings, answer.numbers, answerOpts), answer.tagged)) : null,
+      careerLines.length ? timed("ai_career", () => checkCareersWithAi(careerLines, careerContext, { loadPage: loadCareerPage })).catch(error => ({ state: "unavailable", items: [], reason: String(error.message || error) })) : null,
     ]);
+    if (careerCheck) suggestion.careerCheck = careerCheck;
     // 그림 숫자는 표의 칸과 값이 같을 때만 초록, 달라도 회색이다(빨강 금지).
     if (article.images?.length) {
       const checkedImages = applyImageReadings(article.images, imageRead.answers, pdfs, article.text, spans);

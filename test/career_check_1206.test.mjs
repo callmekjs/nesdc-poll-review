@@ -85,3 +85,11 @@ assert.equal(over.items[0].status, "확인 못 함");
 assert.match(over.items[0].reason, /30개/);
 assert.equal(bodies.length, 0);
 console.log("career_check_1206 task3 ok");
+
+// Task 4: 서버 연결
+const server = readFileSync(new URL("../webservice/server.mjs", import.meta.url), "utf8");
+assert.match(server, /checkCareersWithAi\(/, "검토 때 경력 확인 호출");
+assert.match(server, /suggestion\.careerCheck =/, "결과 저장");
+assert.match(server, /async function loadCareerPage[\s\S]{0,600}assertPublicUrl\(/, "근거 페이지는 공개 주소만");
+assert.match(server, /findCareerLines\(pdfs\.questionnaire\)/);
+console.log("career_check_1206 task4 ok");
