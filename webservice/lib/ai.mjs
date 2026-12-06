@@ -583,11 +583,9 @@ function careerAnswerOf(data) {
   const json = text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1);
   let answer = null;
   try { answer = json ? JSON.parse(json) : null; } catch { answer = null; }
-  if (answer && answer.verdict !== "not_found") {
-    // 링크는 실제로 검색해 인용한 주소만 쓴다. AI가 적은 주소가 인용에 없으면 첫 인용 주소, 인용이 없으면 근거 없음.
-    if (!urls.length) answer = { ...answer, url: "" };
-    else if (!urls.includes(answer.url)) answer = { ...answer, url: urls[0] };
-  }
+  // 2026-12-06 시범: JSON으로 답하면 인용 표시(url_citation)가 붙지 않는다. 링크는 AI가 적은 http(s) 주소를 쓰고,
+  // 근거 문장이 정말 그 페이지에 있는지는 서버가 직접 열어 확인한다(groundCareerAnswer). 인용 표시가 있으면 없는 주소 대신 쓴다.
+  if (answer && !/^https?:\/\//i.test(String(answer.url || ""))) answer = { ...answer, url: urls[0] || "" };
   return { answer, searches: (data?.output || []).filter(o => o.type === "web_search_call").length };
 }
 

@@ -64,12 +64,16 @@ const loadPage = async url => url === "https://a.kr/1" ? page : "최광익 전 �
 const four = findCareerLines(q(readFileSync(fixture, "utf8")));
 const res = await checkCareersWithAi(four, { surveyDate: "2026-05-20 ~ 2026-05-21", region: "강원특별자치도 태백시" }, { loadPage, request });
 assert.equal(res.state, "used");
-assert.deepEqual(res.items.map(i => [i.name, i.status]), [["강삼영", "확인 못 함"], ["박현숙", "확인됨"], ["신경호", "확인 못 함"], ["최광익", "못 찾음"]]);
+assert.deepEqual(res.items.map(i => [i.name, i.status]), [["강삼영", "확인 못 함"], ["박현숙", "확인됨"], ["신경호", "확인 못 함"], ["최광익", "확인됨"]]);
 assert.equal(res.searches, 4);
 assert.equal(bodies[0].tools[0].type, "web_search");
 assert.equal(bodies[0].tools[0].user_location.country, "KR");
 assert.match(bodies.find(b => /박현숙/.test(b.input)).input, /2026-05-20/);
 assert.equal(res.items[1].question, "문6");
+// 2026-12-06 시범: JSON 답에는 인용 표시가 붙지 않는다 → 링크는 AI가 적은 주소 그대로 두고, 근거는 서버가 그 페이지를 열어 확인.
+assert.equal(res.items[3].url, "https://b.kr/1");
+const bad = await checkCareersWithAi([four[1]], {}, { loadPage: async () => page, request: async () => reply(JSON.stringify({ verdict: "confirmed", quote: "한라대학교 사회복지학과 박현숙 조교수", url: "file:///etc/x", note: "" })) });
+assert.equal(bad.items[0].status, "못 찾음", "http(s)가 아닌 링크는 열지 않음");
 
 bodies.length = 0;
 assert.equal((await checkCareersWithAi([], {}, { loadPage, request })).state, "skipped");
