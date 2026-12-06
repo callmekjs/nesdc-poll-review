@@ -132,7 +132,7 @@ function redAnchor(finding, cell, table, findings, sentences, articleText) {
 
 // AI가 고른 칸을 검증해 적용한다. picks: [{id, table_id, row, column}]
 // articleText를 주면 정당 칸 이름 확인(unanchoredParty)도 한다.
-export function applyAiCellPicks(findings, picks, tables, articleText = "") {
+export function applyAiCellPicks(findings, picks, tables, articleText = "", { allowRed = true, rescue = null } = {}) {
   const stats = { confirmed: 0, mismatched: 0, red: 0, unusable: 0, duplicate: 0, unanchored: 0 };
   const sentences = articleText ? segments(articleText) : [];
   const eligible = new Set(aiConfirmTargets(findings).map(f => f.id));
@@ -256,11 +256,13 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "") {
     if (same && !clash) {
       Object.assign(finding, { status: "충족·일치", aiConfirmed: true, pdf, expected: cell.raw, difference: 0,
         comparisonReason: undefined, ruleDetail: finding.detail,
-        detail: `AI 확인 일치: 기사 ${finding.article.quote} ↔ 결과통계표 ${where} ${cell.raw}. AI가 문맥으로 칸을 고르고, 프로그램이 그 칸의 값이 같음을 확인했습니다.` });
+        detail: `AI 확인 일치: 기사 ${finding.article.quote} ↔ 결과통계표 ${where} ${cell.raw}. AI${rescue ? `(${rescue}, 다시 묻기)` : ""}가 문맥으로 칸을 고르고, 프로그램이 그 칸의 값이 같음을 확인했습니다.` });
+      if (rescue) finding.aiRescued = rescue;
       stats.confirmed++;
       continue;
     }
-    const anchor = !same && !clash && redAnchor(finding, cell, table, findings, sentences, articleText);
+    // 다시 묻기(2차) 답으로는 빨강을 만들지 않는다 — 회색→초록만.
+    const anchor = allowRed && !same && !clash && redAnchor(finding, cell, table, findings, sentences, articleText);
     if (anchor) {
       const neighbor = articleText.slice(anchor.article.start, anchor.article.end);
       Object.assign(finding, { status: "수치 불일치", aiRed: true, pdf, aiCell: pdf, expected: cell.raw,

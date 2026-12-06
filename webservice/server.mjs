@@ -12,7 +12,7 @@ import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
 import { NOISE_SELECTORS, readArticleInPage, trimArticleHead, trimArticleTail } from "./lib/articletext.mjs";
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
-import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
+import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, rescueModel, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
   MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel, matchAnswerSheet, transcribeAnswerImages } from "./lib/ai.mjs";
 import { ANSWER_LIMITS, answerTargets, applyAnswerPicks, tagAnswerSheets } from "./lib/answersheet.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
@@ -430,6 +430,13 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     const checked = applyAiCellPicks(findings, confirm.picks, confirm.tables, article.text);
     suggestion.numberCheck = { state: confirm.state, model: confirm.model, asked: confirm.asked, failed: confirm.failed || 0,
       usage: confirm.usage, reason: confirm.reason, ...checked };
+    // 다시 묻기(2026-12-06): mini가 고른 뒤에도 회색인 숫자만 gpt-5에게 한 번 더 묻는다. 초록만 만들고 빨강은 만들지 않는다.
+    const rescue = confirm.state === "used" ? rescueModel(confirm.model) : null;
+    if (rescue) {
+      const again = await timed("ai_rescue", () => confirmNumbersWithAi(aiArticle, findings, pdfs, { model: rescue }));
+      const rescued = again.state === "used" ? applyAiCellPicks(findings, again.picks, again.tables, article.text, { allowRed: false, rescue }) : null;
+      suggestion.numberRescue = { state: again.state, model: rescue, asked: again.asked, failed: again.failed || 0, usage: again.usage, reason: again.reason, ...(rescued || {}) };
+    }
     if (answer) {
       const answered = applyAnswerPicks(findings, answerPick.picks, answerSheets, answer.numbers, article.text, answerOpts);
       suggestion.answerCheck = { state: answerPick.state, model: answerPick.model, asked: answerPick.asked, failed: answerPick.failed || 0,

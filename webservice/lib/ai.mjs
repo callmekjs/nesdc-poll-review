@@ -347,8 +347,18 @@ export function splitIntoLanes(tasks, size = Number(process.env.NESDC_AI_CONFIRM
   return batches;
 }
 
-export async function confirmNumbersWithAi(article, findings, pdfs) {
-  const model = currentModel();
+// 다시 묻기(2026-12-06 담당자 결정 "1번 해줘"): 칸 고르기 시험(84문제)에서 gpt-5-mini 80개·gpt-5 84개를 맞혔다.
+// mini로 먼저 묻고, 그래도 회색으로 남은 숫자만 gpt-5에게 한 번 더 묻는다(전체를 gpt-5로 돌리면 비용 약 5배).
+// NESDC_AI_RESCUE_MODEL=0이면 끈다. 화면에서 이미 다시 묻기 모델(또는 그보다 큰 모델)을 골랐으면 하지 않는다.
+export function rescueModel(model = currentModel()) {
+  const rescue = (process.env.NESDC_AI_RESCUE_MODEL ?? "gpt-5").trim();
+  if (!rescue || rescue === "0" || rescue === model) return null;
+  if (/^gpt-5(?:\.\d+)?$/.test(model)) return null;
+  return rescue;
+}
+
+export async function confirmNumbersWithAi(article, findings, pdfs, { model: chosen = null } = {}) {
+  const model = chosen || currentModel();
   const apiKey = process.env.OPENAI_API_KEY;
   if (process.env.NESDC_AI_NUMBER_CONFIRM === "0") return { state: "off", model, asked: 0, picks: [], tables: [] };
   const targets = aiConfirmTargets(findings);
