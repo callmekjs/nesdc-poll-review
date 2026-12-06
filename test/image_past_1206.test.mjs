@@ -43,4 +43,14 @@ const cell = (row, column, value, title, table_id = "5:0") => ({ value, unit: "%
   assert.deepEqual(f.map(x => [x.status, !!x.outsidePdf]), [["충족·일치", false], ["충족·일치", false], ["충족·일치", false], ["추가 확인 필요", false]], f.map(x => x.detail).join("\n"));
 }
 
+// ④ 같은 이름 줄이 여러 번 나오는 교차표(이데일리 11쪽: 연령 18/20대 → 남성 18/20대): 맨 앞 묶음으로 대조, '남성'이 붙으면 회색
+{
+  const t = "2028총선 프레임 공감도";
+  const pdfs = { ...monthly, statistics: { table_values: [cell("남성", "지원론", 30.5, t), cell("18/20대", "지원론", 15.2, t), cell("18/20대", "지원론", 14.6, t), cell("18/20대", "지원론", 16.6, t)] } };
+  const run = values => applyImageReadings([{ index: 0, caption: "리얼미터 2028총선 프레임 공감도" }], [{ index: 0, state: "ok", poll: "own", source_text: "리얼미터", values }], pdfs, "리얼미터 조사다.").findings;
+  assert.equal(run([{ raw: "15.2", label: "18/20대 지원론", table_id: 0, row: "18/20대", column: "지원론" }])[0].status, "충족·일치");
+  assert.equal(run([{ raw: "14.6", label: "18/20대 지원론", table_id: 0, row: "18/20대", column: "지원론" }])[0].status, "추가 확인 필요");
+  assert.equal(run([{ raw: "15.2", label: "남성 18/20대 지원론", table_id: 0, row: "18/20대", column: "지원론" }])[0].status, "추가 확인 필요");
+}
+
 console.log("image past 12-06 tests passed");

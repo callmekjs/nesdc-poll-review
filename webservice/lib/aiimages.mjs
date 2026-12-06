@@ -117,6 +117,15 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
       const cells = table ? table.cells.filter(cell => cell.row === row && cell.column === column) : [];
       const unique = new Set(cells.map(cell => cell.value)).size === 1;
       let cell = unique ? cells[0] : null;
+      // 한 표에 같은 이름 줄이 여러 번 나오는 교차표(2026-12-06 이데일리 11쪽: '연령' 18/20대 → '남성' 18/20대 → '여성' 18/20대).
+      // 묶음 이름이 빠져 구분이 안 되므로, 그림 이름에 다른 줄 이름(남성·여성 등)이 없을 때만 맨 앞 묶음(그 집단 전체)을 쓴다. 값이 같아야 초록인 것은 그대로.
+      if (!cell && cells.length > 1 && !isTotalRow(row)) {
+        const text = squeeze(`${item.label} ${item.row}`).replace(squeeze(row), "").replace(squeeze(column), "");
+        const qualified = table.rows.some(name => name !== row && squeeze(name).length >= 2 && text.includes(squeeze(name)));
+        const pos = c => [c.page, c.rect?.[1] ?? 0];
+        const first = [...cells].sort((a, b) => pos(a)[0] - pos(b)[0] || pos(a)[1] - pos(b)[1])[0];
+        if (!qualified && first) cell = first;
+      }
       // 무당층(2026-12-02 톱스타 그림 '없음 18.3'): 결과표에 따라 '없음'·'없음/모름'(합친 칸)·'없음'+'모름'(두 칸 합) 중 하나다.
       // 정당 지지도 표에서 AI가 고른 무당층 칸 값이 다르면, 같은 줄의 다른 무당층 선택지 중 값이 같은 것을 쓴다(없으면 그대로 회색).
       if (cell && cell.value !== value && isPartyTable(table) && (PARTYLESS_NONE.test(squeeze(column)) || /무당|없음/.test(squeeze(column)) || /무당/.test(clean(item.label)))) {
