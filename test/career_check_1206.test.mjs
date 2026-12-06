@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { findCareerLines, groundCareerAnswer } from "../webservice/lib/careers.mjs";
+import { checkCareersWithAi } from "../webservice/lib/ai.mjs";
 
 const fixture = new URL("./fixtures/career-17070-questionnaire.txt", import.meta.url);
 const q = text => ({ pages: [{ text }] });
@@ -46,3 +47,41 @@ assert.equal(groundCareerAnswer(line, null, null).status, "확인 못 함");
 const far = "박현숙 기자 " + "가".repeat(300) + " 한라대학교 김영희 조교수가 말했다";
 assert.equal(groundCareerAnswer(line, { verdict: "confirmed", quote: "한라대학교 김영희 조교수", url: "https://a.kr/7" }, far).status, "못 찾음", "이름이 근거 문장에서 멀리 떨어짐");
 console.log("career_check_1206 task2 ok");
+
+// Task 3: AI 웹 검색(가짜 응답 주입)
+process.env.OPENAI_API_KEY ||= "test-key";
+const reply = (text, urls = [], searches = 1) => ({ usage: { input_tokens: 100, output_tokens: 20 }, output: [
+  ...Array.from({ length: searches }, () => ({ type: "web_search_call", status: "completed", action: { type: "search" } })),
+  { type: "message", content: [{ type: "output_text", text, annotations: urls.map(url => ({ type: "url_citation", url })) }] }] });
+const bodies = [];
+const request = async body => {
+  bodies.push(body);
+  if (/박현숙/.test(body.input)) return reply(JSON.stringify({ verdict: "confirmed", quote: "한라대학교 사회복지학과 박현숙 조교수", url: "https://a.kr/1", note: "" }), ["https://a.kr/1"]);
+  if (/최광익/.test(body.input)) return reply(JSON.stringify({ verdict: "confirmed", quote: "최광익 전 강원도교육감직인수위원장", url: "https://b.kr/1", note: "" }), []);
+  return reply("죄송합니다, 찾지 못했습니다");
+};
+const loadPage = async url => url === "https://a.kr/1" ? page : "최광익 전 강원도교육감직인수위원장";
+const four = findCareerLines(q(readFileSync(fixture, "utf8")));
+const res = await checkCareersWithAi(four, { surveyDate: "2026-05-20 ~ 2026-05-21", region: "강원특별자치도 태백시" }, { loadPage, request });
+assert.equal(res.state, "used");
+assert.deepEqual(res.items.map(i => [i.name, i.status]), [["강삼영", "확인 못 함"], ["박현숙", "확인됨"], ["신경호", "확인 못 함"], ["최광익", "못 찾음"]]);
+assert.equal(res.searches, 4);
+assert.equal(bodies[0].tools[0].type, "web_search");
+assert.equal(bodies[0].tools[0].user_location.country, "KR");
+assert.match(bodies.find(b => /박현숙/.test(b.input)).input, /2026-05-20/);
+assert.equal(res.items[1].question, "문6");
+
+bodies.length = 0;
+assert.equal((await checkCareersWithAi([], {}, { loadPage, request })).state, "skipped");
+assert.equal(bodies.length, 0);
+process.env.NESDC_AI_CAREER_CHECK = "0";
+const off = await checkCareersWithAi(four, {}, { loadPage, request });
+assert.equal(off.state, "off");
+assert.ok(off.items.every(i => i.status === "확인 못 함"));
+delete process.env.NESDC_AI_CAREER_CHECK;
+assert.equal(bodies.length, 0);
+const over = await checkCareersWithAi([{ ...four[1], overLimit: true }], {}, { loadPage, request });
+assert.equal(over.items[0].status, "확인 못 함");
+assert.match(over.items[0].reason, /30개/);
+assert.equal(bodies.length, 0);
+console.log("career_check_1206 task3 ok");
