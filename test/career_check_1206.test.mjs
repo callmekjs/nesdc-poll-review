@@ -112,3 +112,39 @@ assert.match(html, /target="_blank" rel="noopener noreferrer"/);
 for (const word of ["확인됨", "확인 필요", "못 찾음"]) assert.ok(html.includes(word), word);
 assert.match(html, /renderFindings\(\)\{renderChecklist\(\);renderCareers\(\);/);
 console.log("career_check_1206 task5 ok");
+
+// 최종 검토 1(2026-12-06): 핵심 낱말 검사가 느슨해 거짓 초록이 났던 4가지 → 모두 못 찾음
+{
+  const list = "박현숙 교수 경영학과 김영희 조교수";
+  assert.equal(groundCareerAnswer(line, { verdict: "confirmed", quote: "김영희 조교수", url: "https://a.kr/8" }, list).status, "못 찾음", "다른 사람의 직책");
+  assert.equal(groundCareerAnswer(line, { verdict: "confirmed", quote: "조교수", url: "https://a.kr/8" }, list).status, "못 찾음", "낱말 하나뿐");
+  const choi = { name: "최광익", tense: "전", career: "강원도교육감직인수위원장" };
+  assert.equal(groundCareerAnswer(choi, { verdict: "confirmed", quote: "최광익 강원도교육청 장학사", url: "https://a.kr/9" }, "최광익 강원도교육청 장학사").status, "못 찾음", "다른 직책");
+  assert.equal(groundCareerAnswer({ name: "김철", tense: "현", career: "서울시의원" }, { verdict: "confirmed", quote: "김철수 서울시의원", url: "https://a.kr/10" }, "김철수 서울시의원").status, "못 찾음", "이름이 다른 이름의 일부");
+  assert.equal(groundCareerAnswer(line, { verdict: "confirmed", quote: "한라대학교 조교수", url: "https://a.kr/11" }, "박현숙 한라대학교 조교수").status, "못 찾음", "근거 문장 안에 이름 없음");
+  // 맞는 경우는 그대로 확인됨: 띄어쓰기 다른 직책, 조사 붙은 이름, 괄호 속 설명은 요구하지 않음
+  const real = "최광익 강원도교육감 예비후보(전 강원도교육감직 인수위원장)가 비판했다";
+  assert.equal(groundCareerAnswer(choi, { verdict: "confirmed", quote: real, url: "https://n.kr/1" }, real).status, "확인됨");
+  assert.equal(groundCareerAnswer(line, { verdict: "confirmed", quote: "박현숙은 한라대 조교수로", url: "https://a.kr/12" }, "박현숙은 한라대 조교수로 일한다").status, "확인됨");
+  const kang = { name: "강삼영", tense: "현", career: "강원민주진보교육감단일후보(강삼영, 최승기 참여 단일화추진위선출)" };
+  assert.equal(groundCareerAnswer(kang, { verdict: "confirmed", quote: "강삼영 강원민주진보교육감 단일후보", url: "https://a.kr/13" }, "강삼영 강원민주진보교육감 단일후보로 선출").status, "확인됨");
+}
+
+// 최종 검토 2: 경력 확인 전체 시간 상한 → 남은 줄은 '확인 못 함(시간 초과)', 검토는 기다리지 않음
+{
+  const started = Date.now();
+  const slow = await checkCareersWithAi(four, {}, { loadPage, request: () => new Promise(() => {}), deadlineMs: 80 });
+  assert.ok(Date.now() - started < 2000, "상한 안에 끝남");
+  assert.ok(slow.items.length === 4 && slow.items.every(i => i.status === "확인 못 함" && /시간/.test(i.reason)));
+}
+
+// 최종 검토 3: 내려받는 크기 상한(받으면서 끊기)
+{
+  const { readBodyLimited } = await import("../webservice/lib/careers.mjs");
+  assert.equal(await readBodyLimited(new Response("가".repeat(100)), 1000), "가".repeat(100));
+  assert.equal(await readBodyLimited(new Response("x".repeat(5000)), 1000), null);
+  assert.equal(await readBodyLimited(new Response("x", { headers: { "content-length": "999999" } }), 1000), null);
+  assert.match(server, /readBodyLimited\(response, 2_000_000\)/);
+  assert.match(server, /readBodyLimited\(response, 20_000_000, true\)/);
+}
+console.log("career_check_1206 final-review ok");

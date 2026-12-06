@@ -2,7 +2,7 @@ import "./lib/env.mjs";
 import express from "express";
 import { launchBrowser } from "./lib/browser.mjs";
 import { assertPublicUrl, guardedGoto } from "./lib/urlguard.mjs";
-import { findCareerLines } from "./lib/careers.mjs";
+import { findCareerLines, readBodyLimited } from "./lib/careers.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { spawn } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
@@ -295,12 +295,12 @@ async function loadCareerPage(url) {
       const type = response.headers.get("content-type") || "";
       // 후보자 홍보물·선관위 자료는 PDF가 많다(2026-12-06 시범). 기존 PDF 글자 추출기로 읽는다(20MB까지).
       if (/pdf/i.test(type) || /\.pdf(?:$|[?#])/i.test(current)) {
-        const raw = Buffer.from(await response.arrayBuffer());
-        if (raw.length > 20_000_000 || raw.subarray(0, 5).toString() !== "%PDF-") return null;
+        const raw = await readBodyLimited(response, 20_000_000, true);
+        if (!raw || raw.subarray(0, 5).toString() !== "%PDF-") return null;
         const parsed = await pdfExtractRaw({ raw });
         return (parsed.pages || []).map(p => p.text || "").join("\n") || null;
       }
-      if (/html|text\/plain/.test(type)) text = /html/.test(type) ? htmlToText(await response.text()) : await response.text();
+      if (/html|text\/plain/.test(type)) text = (await readBodyLimited(response, 2_000_000)) ?? ""; if (/html/.test(type)) text = htmlToText(text);
       break;
     }
     if (text.length >= 200) return text;

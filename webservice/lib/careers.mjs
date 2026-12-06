@@ -58,16 +58,27 @@ export function findCareerLines(questionnaire) {
 // 비교용: 공백·따옴표·말줄임표를 지운다(AI가 근거 문장을 옮기며 흔히 바꾸는 부분).
 const flat = text => String(text || "").replace(/[\s"'“”‘’「」『』]|…|\.{3}/g, "");
 
-// 경력의 핵심 낱말: 공백·괄호로 나눈 2글자 이상 토막. '○○대학교'는 '○○대'로도, 4글자 넘는 토막은 4글자 조각으로도 찾는다
-// ("강원도교육감직인수위원장" ↔ 근거 "강원도교육감 인수위원장").
-function careerKeys(career) {
-  const keys = new Set();
-  for (const token of String(career || "").split(/[\s(),（）·/]+/).filter(t => t.length >= 2)) {
-    keys.add(token);
-    if (/대학교$/.test(token)) keys.add(token.replace(/대학교$/, "대"));
-    if (token.length > 4) for (let i = 0; i + 4 <= token.length; i++) keys.add(token.slice(i, i + 4));
+// 경력의 핵심 낱말(2026-12-06 최종 검토로 강화): 괄호 밖 부분을 공백으로 나눈 토막이 **모두** 근거 문장에 있어야 한다.
+// 토막은 띄어쓰기를 지우고 비교한다("강원도교육감직인수위원장" ↔ "강원도교육감직 인수위원장"). '○○대학교'는 '○○대'도 인정.
+// 괄호 안 설명("강삼영, 최승기 참여 …")은 요구하지 않고, 붙여 쓴 꼬리 '단일후보'는 따로 떼어 본다.
+function careerParts(career) {
+  const outside = String(career || "").replace(/\([^)]*\)|（[^）]*）/g, " ");
+  return outside.split(/[\s,·/]+/).filter(t => t.length >= 2).flatMap(t => {
+    const tail = /^(.{2,}?)(단일후보|후보)$/.exec(t);
+    return tail ? [tail[1], tail[2]] : [t];
+  }).map(t => [t, ...(/대학교$/.test(t) ? [t.replace(/대학교$/, "대")] : [])]);
+}
+
+// 이름이 근거 문장 안에 '한 사람 이름'으로 있는지: 앞이 한글이 아니고, 뒤가 한글이 아니거나 조사·호칭으로 시작.
+const AFTER_NAME = /^(?:은|는|이|가|을|를|의|와|과|도|씨)(?![가-힣])|^(?:후보|예비후보|교수|위원장|전|현)/;
+function nameInQuote(name, quote) {
+  const text = String(quote || "").replace(/\s+/g, " ");
+  for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+    const before = text[at - 1] || "", after = text.slice(at + name.length);
+    if (/[가-힣]/.test(before)) continue;
+    if (!/^[가-힣]/.test(after) || AFTER_NAME.test(after)) return true;
   }
-  return [...keys];
+  return false;
 }
 
 /**
@@ -89,9 +100,27 @@ export function groundCareerAnswer(line, answer, pageText) {
   if (!page.includes(flat(line.name))) return notFound(`근거 페이지에 '${line.name}' 이름이 없습니다.`);
   if (!quote || !page.includes(quote)) return notFound("AI가 낸 근거 문장이 링크 페이지에 없습니다.");
   if (answer.verdict === "different") return { ...base, status: "다르게 나옴", reason: "" };
-  // 이름은 근거 문장 안이나 그 앞뒤 150자 안에 있어야 한다(같은 페이지 다른 곳의 동명이인·기자 이름 방지).
-  const at = page.indexOf(quote);
-  if (!flat(page.slice(Math.max(0, at - 150), at + quote.length + 150)).includes(flat(line.name))) return notFound("근거 문장 가까이에 후보 이름이 없습니다.");
-  if (!careerKeys(line.career).some(key => quote.includes(flat(key)))) return notFound("근거 문장에 질문지 경력의 핵심 낱말이 없습니다(다른 사람일 수 있음).");
+  // 이름은 근거 문장 안에 한 사람 이름으로 있어야 한다(같은 페이지 다른 사람의 직책·'김철수' 속 '김철' 방지).
+  if (!nameInQuote(line.name, base.quote)) return notFound("근거 문장 안에 후보 이름이 없습니다.");
+  const missing = careerParts(line.career).filter(alts => !alts.some(t => quote.includes(flat(t))));
+  if (missing.length) return notFound(`근거 문장에 질문지 경력의 '${missing.map(a => a[0]).join("', '")}'이(가) 없습니다.`);
   return { ...base, status: "확인됨", reason: "" };
+}
+
+/** 내려받는 크기 상한(2026-12-06 최종 검토): content-length를 먼저 보고, 받으면서 넘으면 끊고 null. */
+export async function readBodyLimited(response, max, binary = false) {
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > max) { await response.body?.cancel().catch(() => {}); return null; }
+  const chunks = []; let size = 0;
+  const reader = response.body?.getReader();
+  if (!reader) return binary ? Buffer.alloc(0) : "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > max) { await reader.cancel().catch(() => {}); return null; }
+    chunks.push(value);
+  }
+  const buffer = Buffer.concat(chunks);
+  return binary ? buffer : buffer.toString("utf8");
 }

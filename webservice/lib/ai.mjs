@@ -594,7 +594,7 @@ function careerAnswerOf(data) {
  * @param {{surveyDate?:string, region?:string}} context
  * @param {{loadPage:(url:string)=>Promise<string|null>, request?:(body:object)=>Promise<object>}} deps
  */
-export async function checkCareersWithAi(lines, context = {}, { loadPage, request = fetchResponses } = {}) {
+export async function checkCareersWithAi(lines, context = {}, { loadPage, request = fetchResponses, deadlineMs = limitFrom("NESDC_AI_CAREER_TIMEOUT_MS", 120000) } = {}) {
   const model = currentModel();
   const unchecked = (line, reason) => ({ ...line, status: "확인 못 함", quote: "", url: "", note: "", reason });
   if (!lines?.length) return { state: "skipped", model, items: [], searches: 0 };
@@ -620,10 +620,14 @@ export async function checkCareersWithAi(lines, context = {}, { loadPage, reques
       return unchecked(line, `AI 확인 중 오류: ${String(error.message || error)}`);
     }
   };
+  // 전체 시간 상한(2026-12-06 최종 검토): 넘으면 기다리지 않고 남은 줄은 '확인 못 함'. 숫자 판정 흐름이 늦어지지 않게.
   const items = new Array(lines.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(8, lines.length) }, async () => {
-    while (next < lines.length) { const k = next++; items[k] = await checkOne(lines[k]); }
+  let next = 0, timedOut = false, timer = null;
+  const work = Promise.all(Array.from({ length: Math.min(8, lines.length) }, async () => {
+    while (next < lines.length && !timedOut) { const k = next++; const item = await checkOne(lines[k]); if (!timedOut) items[k] = item; }
   }));
+  await Promise.race([work, new Promise(resolve => { timer = setTimeout(() => { timedOut = true; resolve(); }, deadlineMs); })]);
+  clearTimeout(timer);
+  for (let k = 0; k < lines.length; k++) items[k] ||= unchecked(lines[k], `경력 확인 시간 상한(${Math.round(deadlineMs / 1000)}초)을 넘어 이 줄은 확인하지 못했습니다.`);
   return { state: failed === lines.length ? "unavailable" : "used", model, items, usage, searches };
 }
