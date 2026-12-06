@@ -300,6 +300,11 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
       // 기사 날짜가 조사일시의 일부만 잡힌 경우(조사일 30·1일 중 '1일'만)는 틀렸다고 단정하지 않는다(2026-12-03 뉴스토마토).
       if (dateCheck && !dateCheck.ok && dateCheck.article.length < dateCheck.registered.length
         && dateCheck.article.every(day => dateCheck.registered.includes(day))) { status = "추가 확인 필요"; dateCheck.partial = true; }
+      // 기사 기간이 등록 조사일을 모두 포함하고 더 길면(2026-12-06 담당자 의견, 강원일보 17070: 18개 시·군 공동조사의 전체 기간
+      // '5월 18일~23일', 태백시 등록분은 20~21일) 여러 지역·여러 등록번호로 나뉜 공동조사의 전체 기간일 수 있어 단정하지 않는다.
+      // 단 더 긴 날이 하루뿐이면('26~28일' ↔ 등록 26~27일, 12-03 결정) 기자의 날짜 실수로 보고 빨강을 유지한다.
+      if (dateCheck && !dateCheck.ok && dateCheck.reasons.every(r => r === "일") && dateCheck.article.length >= dateCheck.registered.length + 2
+        && dateCheck.registered.every(day => dateCheck.article.includes(day))) { status = "추가 확인 필요"; dateCheck.wider = true; }
     }
     let nameDetail = null, namePdf = null, nameAnchor = null, otherNameAnchor = null;
     if ((item.id === "agency" || item.id === "requester") && status !== "비해당") {
@@ -366,6 +371,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
       }
     }
     const dateDetail = dateCheck ? (dateCheck.ok ? `기사 조사일(${dateCheck.articleLabel})이 등록현황 조사일시(${dateCheck.registeredLabel})와 같습니다.`
+      : dateCheck.wider ? `기사 조사기간(${dateCheck.articleLabel})이 등록현황 조사일시(${dateCheck.registeredLabel})를 모두 포함하지만 더 깁니다. 여러 지역·여러 등록번호로 나뉜 공동조사의 전체 기간일 수 있습니다. 직접 확인하세요.`
       : dateCheck.partial ? `기사에서 찾은 조사일(${dateCheck.articleLabel})은 등록현황 조사일시(${dateCheck.registeredLabel})의 일부입니다. 조사 기간 전체가 적혔는지 직접 확인하세요.`
       : `기사 조사일(${dateCheck.articleLabel})이 등록현황 조사일시(${dateCheck.registeredLabel})와 다릅니다(다른 부분: ${dateCheck.reasons.join("·")}).`) : null;
     if (status !== "비해당" && !pdfs.registration?.pages?.some(page => page.method === "text")) status = "추출 실패";
