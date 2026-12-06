@@ -3,7 +3,7 @@
 // 그림 읽기는 잘못 읽을 수 있으므로 값이 같을 때만 초록, 달라도 회색이다(빨강 금지).
 // 다른 조사의 그림은 값이 우연히 같아도 대조하지 않는다.
 import { buildAiTables } from "./aicells.mjs";
-import { PARTYLESS_NONE, isCurrentWeek, partylessOptions, periodRowName, segments } from "./numbers.mjs";
+import { PARTYLESS_NONE, isCurrentWeek, isPastPoint, partylessOptions, periodRowName, segments } from "./numbers.mjs";
 import { ownPollNames, pollScope } from "./pollscope.mjs";
 
 const TOTAL_ROW = /^(?:전\s*체|합\s*계|총\s*계)$/;
@@ -80,7 +80,10 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
       let table = Number.isInteger(item.table_id) && item.table_id >= 0 ? tables[item.table_id] : null;
       // AI가 이름을 띄어 쓰거나 붙여 쓰면("정부·여당 지원론" ↔ 표 "정부·여당지원론") 표에 있는 이름으로 맞춘다(2026-12-05 이데일리).
       const known = (name, list) => list.includes(name) ? name : list.find(n => squeeze(n) === squeeze(name)) ?? name;
-      const picked = known(clean(item.row), allRows), column = known(clean(item.column), allColumns);
+      let picked = known(clean(item.row), allRows), column = known(clean(item.column), allColumns);
+      // AI가 줄과 칸을 뒤바꿔 적은 경우(2026-12-06 이데일리 추이 그림: 줄 '더불어민주당', 칸 '8월'): 칸 자리에 시점 이름이 있고
+      // 줄 자리 이름이 그 표의 칸 이름이면 서로 바꾼다.
+      if (table && /\d{1,2}\s*월/.test(column) && !table.columns.includes(column) && table.columns.includes(picked)) [picked, column] = [column, picked];
       // 고른 표에 '전체' 줄이 없으면(2026-12-02 톱스타: 줄 이름이 깨진 10쪽 '정당지지도 추이'), 제목이 서로 포함되는
       // 다른 표 중 '전체' 줄에 그 칸이 있는 표가 딱 하나면 그 표로 대조한다(값이 같을 때만 초록인 것은 그대로).
       if (table && isTotalRow(picked) && !table.rows.some(name => isTotalRow(name))) {
@@ -105,6 +108,12 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
       let row = table && !table.rows.includes(picked) && wantsTotal ? table.rows.find(name => isTotalRow(name)) || picked : picked;
       // 월별 추이 그림: AI가 줄 이름을 "8월"·"11월 초"로 적으면 결과표 월별 줄('2026년 8월(8/29~31)')로 바꾼다(2026-12-02 이데일리).
       if (table && !table.rows.includes(row)) row = periodRowName(table, picked, pdfs) || row;
+      // 괄호 날짜가 붙은 시점 이름("10월 (11/7~8)")은 띄어쓰기·앞자리 0을 무시하고 그 이름을 포함한 줄이 하나뿐이면 그 줄이다.
+      if (table && !table.rows.includes(row) && /\d{1,2}\s*월/.test(picked)) {
+        const norm = name => squeeze(name).replace(/(^|\D)0+(\d)/g, "$1$2");
+        const hits = table.rows.filter(name => norm(name).includes(norm(picked)));
+        if (hits.length === 1) row = hits[0];
+      }
       const cells = table ? table.cells.filter(cell => cell.row === row && cell.column === column) : [];
       const unique = new Set(cells.map(cell => cell.value)).size === 1;
       let cell = unique ? cells[0] : null;
@@ -115,17 +124,23 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
         const hit = options.find(o => o.value === value);
         if (hit) cell = { ...hit, column: hit.column_label || hit.column };
       }
-      return [{ item, value, table, row, column: cell?.column ?? column, cell }];
+      // 이번 조사보다 앞선 시점 값("11월 3주", "8월")인데 결과표에 그 시점 줄이 없으면 이번 PDF에 원래 없는 정보다(연보라, 판정은 회색 그대로).
+      const past = !cell && (isPastPoint(picked, pdfs) || (!table?.rows.includes(picked) && isPastPoint(item.label, pdfs)));
+      return [{ item, value, table, row, column: cell?.column ?? column, cell, past }];
     }).slice(0, MAX_VALUES_PER_IMAGE);
     const used = new Map();
     for (const { cell } of readings) if (cell) used.set(cellKey(cell), (used.get(cellKey(cell)) || 0) + 1);
-    readings.forEach(({ item, value, table, row, column, cell }, k) => {
+    readings.forEach(({ item, value, table, row, column, cell, past }, k) => {
       stats.values++;
       const raw = clean(item.raw), label = clean(item.label).slice(0, 40);
       const name = `그림 ${image.index + 1}의 ${label ? `${label} ` : ""}${raw}`;
       const finding = { id: `image-${image.index}-${k}`, item: `그림 ${image.index + 1} 수치`, status: "추가 확인 필요",
         article: null, pdf: null, image: { index: image.index, raw, label }, detail: "" };
-      if (!cell) {
+      if (!cell && past && image.pollScope === "own") {
+        stats.unusable++;
+        Object.assign(finding, { outsidePdf: true, changeKind: "prior",
+          detail: `${name}: 이번 조사보다 앞선 시점의 값이라 이번 결과통계표에는 없는 정보입니다(지난 조사 자료로 확인하세요).` });
+      } else if (!cell) {
         stats.unusable++;
         finding.detail = `${name}: 대응하는 결과표 칸을 확정하지 못했습니다. 직접 확인하세요.`;
       } else {

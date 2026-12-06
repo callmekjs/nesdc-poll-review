@@ -2390,6 +2390,26 @@ export function isCurrentWeek(label, pdfs) {
     return week === byFirst || week === byThursday;
   });
 }
+// 그림·추이표의 시점 이름("8월", "8월 2주", "2026년 9월", "10월 (11/7~8)")이 이번 조사보다 앞선 시점인지(2026-12-06 그림 지난 시점 연보라).
+// 연도가 없으면 1년 안쪽의 앞 달로 본다. 같은 달은 주차가 이번 조사 주보다 앞설 때만. 시점 이름이 없거나 못 정하면 false.
+export function isPastPoint(label, pdfs) {
+  const name = String(label || "").replace(/\s+/g, "");
+  const m = name.match(/(?:(20\d{2})년)?(\d{1,2})월(?:(\d)(?:주|째주)|(첫째|첫|둘째|셋째|넷째|다섯째)주)?/);
+  if (!m || isCurrentWeek(label, pdfs)) return false;
+  const month = Number(m[2]);
+  if (month < 1 || month > 12) return false;
+  const dates = registeredDates(pdfs).dates.filter(d => d.month && d.day);
+  if (!dates.length) return false;
+  const first = dates.reduce((a, d) => ((d.year || 0) * 10000 + d.month * 100 + d.day < (a.year || 0) * 10000 + a.month * 100 + a.day ? d : a));
+  if (m[1] && first.year) return Number(m[1]) * 100 + month < first.year * 100 + first.month;
+  const back = (first.month - month + 12) % 12;
+  if (back > 0) return true;
+  const week = m[3] ? Number(m[3]) : WEEK_ORDINAL[m[4]];
+  if (!week || !first.year) return false;
+  const offset = (new Date(first.year, month - 1, 1).getDay() + 6) % 7;
+  const byFirst = Math.ceil((first.day + offset) / 7), byThursday = offset <= 3 ? byFirst : byFirst - 1;
+  return week < Math.min(byFirst, byThursday);
+}
 export function periodRowName(table, label, pdfs) {
   const own = registeredDates(pdfs);
   const period = articlePeriod(String(label || "").trim(), own);
