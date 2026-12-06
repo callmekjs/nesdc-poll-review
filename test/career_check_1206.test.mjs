@@ -93,3 +93,12 @@ assert.match(server, /suggestion\.careerCheck =/, "결과 저장");
 assert.match(server, /async function loadCareerPage[\s\S]{0,600}assertPublicUrl\(/, "근거 페이지는 공개 주소만");
 assert.match(server, /findCareerLines\(pdfs\.questionnaire\)/);
 console.log("career_check_1206 task4 ok");
+
+// Task 5: 화면 상자
+const html = readFileSync(new URL("../webservice/public/index.html", import.meta.url), "utf8");
+assert.match(html, /id="careerBox"/);
+assert.match(html, /function renderCareers\(/);
+assert.match(html, /target="_blank" rel="noopener noreferrer"/);
+for (const word of ["확인됨", "확인 필요", "못 찾음"]) assert.ok(html.includes(word), word);
+assert.match(html, /renderFindings\(\)\{renderChecklist\(\);renderCareers\(\);/);
+console.log("career_check_1206 task5 ok");
