@@ -54,3 +54,44 @@ export function findCareerLines(questionnaire) {
   }
   return out;
 }
+
+// 비교용: 공백·따옴표·말줄임표를 지운다(AI가 근거 문장을 옮기며 흔히 바꾸는 부분).
+const flat = text => String(text || "").replace(/[\s"'“”‘’「」『』]|…|\.{3}/g, "");
+
+// 경력의 핵심 낱말: 공백·괄호로 나눈 2글자 이상 토막. '○○대학교'는 '○○대'로도, 4글자 넘는 토막은 4글자 조각으로도 찾는다
+// ("강원도교육감직인수위원장" ↔ 근거 "강원도교육감 인수위원장").
+function careerKeys(career) {
+  const keys = new Set();
+  for (const token of String(career || "").split(/[\s(),（）·/]+/).filter(t => t.length >= 2)) {
+    keys.add(token);
+    if (/대학교$/.test(token)) keys.add(token.replace(/대학교$/, "대"));
+    if (token.length > 4) for (let i = 0; i + 4 <= token.length; i++) keys.add(token.slice(i, i + 4));
+  }
+  return [...keys];
+}
+
+/**
+ * AI 답의 근거 문장이 그 페이지에 정말 있는지 확인해 판정을 확정하거나 내린다.
+ * @param {{name:string, tense:string, career:string}} line
+ * @param {{verdict:string, quote:string, url:string, note?:string}|null} answer
+ * @param {string|null} pageText 링크 본문(못 열었으면 null)
+ */
+export function groundCareerAnswer(line, answer, pageText) {
+  if (!answer || !["confirmed", "different", "not_found"].includes(answer.verdict)) {
+    return { status: "확인 못 함", quote: "", url: "", note: "", reason: "AI 답을 읽지 못했습니다." };
+  }
+  const base = { quote: String(answer.quote || ""), url: String(answer.url || ""), note: String(answer.note || "") };
+  const notFound = reason => ({ ...base, status: "못 찾음", reason });
+  if (answer.verdict === "not_found") return notFound("AI가 인터넷에서 이 경력을 확인할 자료를 찾지 못했습니다.");
+  if (!base.url || !base.quote) return notFound("AI가 근거 문장이나 링크를 내지 않았습니다.");
+  if (pageText == null) return notFound("근거 링크를 열지 못해 근거 문장을 확인하지 못했습니다.");
+  const page = flat(pageText), quote = flat(base.quote);
+  if (!page.includes(flat(line.name))) return notFound(`근거 페이지에 '${line.name}' 이름이 없습니다.`);
+  if (!quote || !page.includes(quote)) return notFound("AI가 낸 근거 문장이 링크 페이지에 없습니다.");
+  if (answer.verdict === "different") return { ...base, status: "다르게 나옴", reason: "" };
+  // 이름은 근거 문장 안이나 그 앞뒤 150자 안에 있어야 한다(같은 페이지 다른 곳의 동명이인·기자 이름 방지).
+  const at = page.indexOf(quote);
+  if (!flat(page.slice(Math.max(0, at - 150), at + quote.length + 150)).includes(flat(line.name))) return notFound("근거 문장 가까이에 후보 이름이 없습니다.");
+  if (!careerKeys(line.career).some(key => quote.includes(flat(key)))) return notFound("근거 문장에 질문지 경력의 핵심 낱말이 없습니다(다른 사람일 수 있음).");
+  return { ...base, status: "확인됨", reason: "" };
+}
