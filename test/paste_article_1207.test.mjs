@@ -43,8 +43,14 @@ const text = readFileSync(join(root, "test", "fixtures", "feedback-1207", "17393
   assert.match(PASTE_HINT, /본문 붙여넣기/);
   const field = html.match(/<div class="field"[^>]*id="pasteField"[^>]*>/)?.[0];
   assert.ok(field && !/admin-only/.test(field), "붙여넣기 칸은 관리자 보기가 아니어도 보여야 한다");
-  assert.match(html, /<label for="articleText">기사 본문 붙여넣기/);
+  assert.match(html, /<label for="pasteText">기사 본문 붙여넣기/);
+  // 2026-12-07 담당자 의견 "기사 복붙해서 넣었는데 왼쪽에 아무것도 안보여": 붙여넣기 칸 id가 왼쪽 기사 표시 칸 id(articleText)와
+  // 같아서 기사가 붙여넣기 칸 안에 그려졌다. 화면의 id는 모두 하나씩만 있어야 한다.
+  const ids = [...html.matchAll(/\sid="([^"$]+)"/g)].map(m => m[1]);
+  const twice = [...new Set(ids.filter((id, i) => ids.indexOf(id) !== i))];
+  assert.deepEqual(twice, [], `같은 id가 두 번: ${twice.join(", ")}`);
+  assert.match(html, /<pre id="articleText">/); // 왼쪽 기사 표시 칸
   assert.match(html, /articleText:articleText\|\|undefined/);
-  assert.match(html, /\$\('articleText'\)\.value='';/);
+  assert.match(html, /\$\('pasteText'\)\.value='';/);
 }
 console.log("기사 본문 붙여넣기 시험 통과");

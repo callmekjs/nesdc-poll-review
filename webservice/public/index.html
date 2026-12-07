@@ -43,7 +43,7 @@ button.armed{color:#fff!important;background:#c62828!important;border-radius:4px
     <div class="field"><label for="questionnaire">질문지 _2.pdf <span class="muted" style="font-weight:400">(조사가 여럿이면 모두 추가)</span></label><div class="filerow"><button type="button" class="addfile" data-role="questionnaire" aria-label="질문지 파일 추가">파일 추가</button><input id="questionnaire" class="fileinput" type="file" multiple accept=".pdf,application/pdf"><div class="filelist" id="list-questionnaire"></div></div></div>
     <div class="field"><label for="statistics">결과통계표 _3.pdf <span class="muted" style="font-weight:400">(선택 · 없으면 비워 두세요)</span></label><div class="filerow"><button type="button" class="addfile" data-role="statistics" aria-label="결과통계표 파일 추가">파일 추가</button><input id="statistics" class="fileinput" type="file" multiple accept=".pdf,application/pdf"><div class="filelist" id="list-statistics"></div></div></div>
     <div class="field" id="answerField"><label for="answerUrl">정답지 <span class="muted" style="font-weight:400">(선택 · 이미 확인한 같은 조사 기사)</span></label><input id="answerUrl" type="url" placeholder="이미 확인한 기사 주소 https://…" aria-describedby="answerHelp"><div class="filerow"><button type="button" id="answerAdd" aria-label="정답지 사진 추가">사진 추가</button><input id="answerImages" class="fileinput" type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp"><div class="filelist" id="list-answer"></div></div><small id="answerHelp">주소나 화면 사진을 넣으면 AI가 그 숫자를 정답으로 삼아 이 기사를 대조합니다. _3이 없으면 결과 수치 전체를, _3이 있으면 _3에 없는 숫자(지난 조사 값 등)만 대조하고 초록만 표시합니다. 한 번 넣으면 같은 등록번호의 다음 검토에도 자동으로 쓰입니다.</small></div>
-    <div class="field" id="pasteField" style="grid-column:1/-1"><label for="articleText">기사 본문 붙여넣기 <span class="muted" style="font-weight:400">(선택 · 사이트가 막혀 기사를 못 불러올 때)</span></label><textarea id="articleText" rows="4" maxlength="200000" placeholder="기사 화면에서 제목부터 본문 끝(조사 개요 문단)까지 복사해 붙여 넣으세요." aria-describedby="pasteHelp"></textarea><small id="pasteHelp">가입을 요구하거나 '불러오지 못했습니다(HTTP 404)'가 뜨는 기사에 씁니다. 여기에 글이 있으면 사이트에 접속하지 않고 이 글을 등록현황·질문지·결과통계표와 대조합니다. 기사 URL도 함께 넣으면 기록에 남습니다(기사 속 그림은 대조하지 않음).</small></div>
+    <div class="field" id="pasteField" style="grid-column:1/-1"><label for="pasteText">기사 본문 붙여넣기 <span class="muted" style="font-weight:400">(선택 · 사이트가 막혀 기사를 못 불러올 때)</span></label><textarea id="pasteText" rows="4" maxlength="200000" placeholder="기사 화면에서 제목부터 본문 끝(조사 개요 문단)까지 복사해 붙여 넣으세요." aria-describedby="pasteHelp"></textarea><small id="pasteHelp">가입을 요구하거나 '불러오지 못했습니다(HTTP 404)'가 뜨는 기사에 씁니다. 여기에 글이 있으면 사이트에 접속하지 않고 이 글을 등록현황·질문지·결과통계표와 대조합니다. 기사 URL도 함께 넣으면 기록에 남습니다(기사 속 그림은 대조하지 않음).</small></div>
     <div class="field admin-only"><label for="articlePdf">기사 PDF 대체 입력</label><input id="articlePdf" type="file" accept=".pdf,application/pdf"></div>
     <div class="field admin-only"><label for="articleHtml">기사 HTML 대체 입력</label><input id="articleHtml" type="file" accept=".html,.htm,text/html"></div>
     <div id="surveyGroups" role="status" hidden></div>
@@ -109,7 +109,7 @@ async function start(){
   const status=$('status');
   const url=$('url').value.trim();
   const kind=$('kind').value;
-  const articleText=$('articleText').value.trim();
+  const articleText=$('pasteText').value.trim();
   const articleFiles=url||articleText?[]:['articlePdf','articleHtml'].map(role=>[role,$(role).files[0]]);
   button.disabled=true;
   renderSurveyInputs();
@@ -177,7 +177,7 @@ async function start(){
     status.className='error';
     status.textContent='실패: '+error.message;
     // 사이트가 막혀 기사를 못 불러왔으면 붙여넣기 칸으로 안내한다(2026-12-07).
-    if(/본문 붙여넣기/.test(error.message)&&!$('articleText').value.trim()){$('pasteField').scrollIntoView({block:'center'});$('articleText').focus();}
+    if(/본문 붙여넣기/.test(error.message)&&!$('pasteText').value.trim()){$('pasteField').scrollIntoView({block:'center'});$('pasteText').focus();}
   }finally{clearInterval(progressTimer);button.disabled=false;renderSurveyInputs();}
 }
 let progressTimer=null;
@@ -576,7 +576,7 @@ function startOver(){
   current=null;selected=null;pdfDoc=null;pdfDocKey=null;pdfAnchor=null;pdfPage=1;
   for(const role of FILE_ROLES){chosenFiles[role]=[];$(role).value='';}
   for(const id of Object.keys(fileAssignments))delete fileAssignments[id];
-  $('articlePdf').value='';$('articleHtml').value='';$('articleText').value='';$('url').value='';$('kind').value='initial';
+  $('articlePdf').value='';$('articleHtml').value='';$('pasteText').value='';$('url').value='';$('kind').value='initial';
   $('answerUrl').value='';answerFiles.length=0;renderAnswerInputs();answerBarSerial++;$('answerBar').hidden=true;$('answerBar').innerHTML='';showPdfArea();$('answerView').innerHTML='';
   $('status').className='';$('status').textContent='';
   $('resultPanel').hidden=true;$('comparePanel').hidden=true;$('inputPanel').classList.remove('collapsed');
