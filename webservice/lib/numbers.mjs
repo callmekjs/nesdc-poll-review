@@ -237,7 +237,8 @@ export function rowForms(label) {
     [`${m[1]}층`, `${m[1]}성향`, `${m[1]}`, `${m[1]}응답층`, `${m[1]}응답자`, `${m[1]}성향층`, `${m[1]}성향응답자`, `${m[1]}유권자`].forEach(f => forms.add(f));
     return { forms, demographic: true };
   }
-  const regions = regionForms(label);
+  // 리얼미터 응답자 특성 표는 "대 구 / 경 북"처럼 글자마다 띄어 적는다(2026-12-07 경북매일 17393) — 띄어쓰기를 지운 이름으로도 본다.
+  const regions = regionForms(label) || regionForms(String(label).replace(/\s+/g, ""));
   if (regions) { regions.forEach(f => forms.add(f)); return { forms, demographic: true }; }
   return { forms, demographic: false };
 }
@@ -747,6 +748,10 @@ export function registrationValue(text, field) {
   return null;
 }
 
+// "대구·경북의 실제 응답자는"·"20대 응답자는"·"여성 표본은"처럼 집단 이름 뒤에 오는 응답자 수 표현
+const SUBGROUP_RESPONDENTS = new RegExp(`(?:(?:${REGION_NAMES.join("|")})(?:\\s*[·/,]\\s*(?:${REGION_NAMES.join("|")}))*(?:\\s*지역|권)?|[2-7]0\\s*대(?:\\s*이상|\\s*이하)?|남성|여성|남자|여자|지지층)\\s*(?:의|에서|에서는|에서의)?\\s*(?:실제\\s*)?(?:응답자|응답\\s*인원|표본|사례)\\s*(?:수)?\\s*(?:은|는|이|가|도)?\\s*$`);
+const SUBGROUP_SIZE_GAP = /^(?:의|에서|에서는|에서의)?(?:실제)?(?:응답자|응답인원|표본|사례)(?:수)?(?:은|는|이|가|도)?$/;
+
 // 숫자 앞뒤 글자로 조사방법 수치인지 판단한다.
 function methodologyField(text, sentence, number, numbers, multiSurvey = false) {
   const after = text.slice(number.index + number.raw.length, sentence.end);
@@ -761,9 +766,14 @@ function methodologyField(text, sentence, number, numbers, multiSurvey = false) 
     // "국민의힘(398명)"·"표본이 50명 미만"·"1명씩 추천"은 전체 표본 수가 아니다(2026-11-22, 디지털타임스·위키트리).
     if (/\(\s*$/.test(tail) || /^\s*(?:씩|미만|이하|이상|초과|가량|정도|안팎|내외|넘|남짓)/.test(after)) return null;
     const near = tail.slice(-14);
+    // "대구·경북의 실제 응답자는 88명"(2026-12-07 경북매일 17393)은 전체 표본이 아니라 그 집단의 사례수다(전체와 비교해 거짓 빨강이었음).
+    if (SUBGROUP_RESPONDENTS.test(tail)) return null;
     if (/전국\s*$/.test(near) && /^\s*[/|·]\s*(?:표본\s*오차|오차\s*범위|응답률|접촉률)/.test(after)) return "sample";
     // 여러 조사 기사의 "같은 기간 1007명에게 물은 ARS 조사"(2026-11-23). 조사 1개 기사의 판정은 바꾸지 않는다.
     if (multiSurvey && /^\s*에게\s*(?:물|질문|조사)/.test(after)) return "sample";
+    // "전국 만 18세 이상 1천7명에게"(2026-12-07 청년일보 17393): 성인 전체를 뜻하는 '만 18세 이상'도 표본 수 표지다.
+    // ('60세 이상 312명'은 연령 집단이라 18·19세만.)
+    if (/(?:^|[^\d])1[89]\s*세\s*이상\s*$/.test(near)) return "sample";
     if (/남녀|성인|유권자|국민|주민|대상|표본|응답자/.test(near) || /^\s*을?\s*(대상|상대)/.test(after) || /^\s*\(/.test(after) && /표본/.test(near)) return "sample";
     return null;
   }
@@ -1712,7 +1722,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         && (!column || ["높다", "낮다"].includes(column.key));
       // "▲국민의힘(398명)"·"중도층(410명)"처럼 집단 이름 바로 뒤의 인원수는 그 행의 사례수(조사완료·가중값 기준 중 하나)다.
       // 어느 기준인지 기사가 밝히지 않는 경우가 많아, 맞을 때만 초록으로 쓴다(2026-11-22 뉴스핌).
-      if (!column && number.unit === "명" && row && nPos - row.end <= 2) {
+      // "대구·경북의 실제 응답자는 88명"(2026-12-07 경북매일 17393)처럼 집단 이름과 인원수 사이에 '응답자는'이 끼어도 같다.
+      if (!column && number.unit === "명" && row && (nPos - row.end <= 2 || SUBGROUP_SIZE_GAP.test(compact.slice(row.end, nPos)))) {
         const size = cells.find(c => c.row === row.key && /사례수/.test(c.column) && Math.abs(c.value - number.value) <= tol);
         if (size) { column = { start: row.start, end: row.end, key: size.column, form: size.column }; columnVia = "size"; }
       }
