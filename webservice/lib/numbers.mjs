@@ -1233,6 +1233,26 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
   const sentenceAt = index => sentences.findIndex(s => index >= s.start && index < s.end);
   const otherSurveyCited = registeredSample != null && numbers.some(n => n.unit === "명" && n.value !== registeredSample && n.value >= 100
     && otherDateSentences.has(sentenceAt(n.index)));
+  // 기사 끝 조사 설명에 두 조사가 표본 수와 함께 나란히 나오면(2026-12-07 조선비즈 17393: "대통령 국정 수행 평가는 … 2510명 대상 …
+  // 응답률 2.5%, 표본 오차 ±2.0%p다. 정당 지지도 조사는 … 1007명 … 응답률은 2.7% …"), 표본 수가 등록값과 다른 덩어리의
+  // 표본 수·응답률·표본오차는 다른 조사 것이다. 두 덩어리 모두 응답률이나 표본오차를 담고, 하나는 표본 수가 등록값과 같을 때만 나눈다.
+  const COMMON_SURVEYS = /(?:두|세|양|모든)\s*조사\s*(?:모두|다|는|의|에서|공통)|모두\s*(?:같|동일)|공통/;
+  const otherSampleBlocks = (() => {
+    if (registeredSample == null) return [];
+    const samples = numbers.filter(n => {
+      if (n.unit !== "명" || n.value < 100) return false;
+      const k = sentenceAt(n.index);
+      return k >= 0 && methodologyField(articleText, sentences[k], n, numbers, Boolean(surveys?.active)) === "sample";
+    });
+    const blocks = samples.map((s, i) => {
+      const k = sentenceAt(s.index), paragraphEnd = sentences.filter(x => x.paragraph === sentences[k].paragraph).at(-1).end;
+      const end = Math.min(paragraphEnd, samples[i + 1]?.index ?? Infinity);
+      return { sample: s, sentence: k, start: s.index, end, method: /응답률|표본\s*오차/.test(articleText.slice(s.index, end)) };
+    }).filter(b => b.method);
+    const own = blocks.filter(b => b.sample.value === registeredSample), other = blocks.filter(b => b.sample.value !== registeredSample);
+    if (!own.length || !other.length || other.some(b => own.some(o => o.sentence === b.sentence))) return [];
+    return other;
+  })();
   const resolved = []; // %p(격차) 확인용: 표 칸과 연결된 % 수치들
   const confirmLater = []; // 이웃 수치로 표·행이 확인되면 빨강으로 바꿀 후보(아래 '우연한 같은 값' 참고)
   const aiPageLater = []; // AI가 그림에서 구조를 읽은 표의 불일치: 같은 표·같은 열 다른 줄 2개 이상이 정확히 맞아야 빨강(아래 참고)
@@ -1291,6 +1311,13 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         return push({ item: `기사 수치(${REGISTRATION_FIELDS[field].label})`, comparisonReason: "other_survey",
           detail: `바로 앞에 설명된 다른 조사(${lastSample.raw.replace(/\s+/g, "")}, 조사 기간이 다름)의 ${REGISTRATION_FIELDS[field].label}로 보입니다. 이번 조사(${registeredSample}명) 값이 아니라 대조하지 않았습니다.` });
       }
+    }
+    // "두 조사 모두 … ±3.1%p다"(2026-12-02 17385)처럼 두 조사에 공통인 문장은 이번 조사 설명이기도 하다.
+    const otherBlock = field && field !== "confidence" && !(sentenceIndex >= 0 && COMMON_SURVEYS.test(sentenceText))
+      && otherSampleBlocks.find(b => number.index >= b.start && number.index < b.end);
+    if (otherBlock) {
+      return push({ item: `기사 수치(${REGISTRATION_FIELDS[field].label})`, registrationField: field, comparisonReason: "other_survey",
+        detail: `표본 ${otherBlock.sample.raw.replace(/\s+/g, "")}인 다른 조사의 설명에 나온 ${REGISTRATION_FIELDS[field].label}입니다(이번 조사는 ${registeredSample}명). 이번 조사 PDF에는 원래 없는 값이라 대조하지 않았습니다.` });
     }
     if (field && methodSurvey === "other") {
       return push({ item: `기사 수치(${REGISTRATION_FIELDS[field].label})`, comparisonReason: "other_survey",
