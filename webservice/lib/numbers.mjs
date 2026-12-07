@@ -1424,7 +1424,10 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       let pair = before.filter(r => r.sentence === sentenceIndex).slice(-2);
       if (pair.length < 2) {
         const current = before.filter(r => r.sentence === sentenceIndex);
-        const previous = before.filter(r => r.sentence === sentenceIndex - 1 && r.paragraph === sentence.paragraph);
+        // "… 더불어민주당 32.2%, 국민의힘은 42.7%을 기록했다.(문단 끝) 양당 간 격차는 10.5%p로"(2026-12-07 TV조선 17393):
+        // '격차·차이'라고 밝힌 문장이면 바로 앞 문단의 마지막 문장 숫자와도 짝짓는다(값이 같을 때만 초록, 빨강 없음).
+        const gapWord = /격차|차이/.test(articleText.slice(sentence.start, number.index));
+        const previous = before.filter(r => r.sentence === sentenceIndex - 1 && (r.paragraph === sentence.paragraph || (gapWord && r.paragraph === sentence.paragraph - 1)));
         // "부정평가가 68.3%로 가장 높았다. 긍정평가는 31.0%로 두 응답의 격차는 37.3%p" (2026-11-21)
         pair = current.length === 1 && previous.length ? [previous.at(-1), current[0]] : previous.slice(-2);
       }

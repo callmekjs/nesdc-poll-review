@@ -296,6 +296,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
     if (item.id === "date" && articleEvidence) {
       // 등록현황 조사일시와 실제 날짜(일)를 비교한다. 비교가 되면 그 결과로 판정한다.
       dateCheck = compareSurveyDate(dateQuote(articleEvidence.quote), pdfs);
+      if (dateCheck) dateCheck.quote = articleEvidence.quote.replace(/\s+/g, " ").trim();
       if (dateCheck) status = dateCheck.ok ? "충족·일치" : "수치 불일치";
       // 기사 날짜가 조사일시의 일부만 잡힌 경우(조사일 30·1일 중 '1일'만)는 틀렸다고 단정하지 않는다(2026-12-03 뉴스토마토).
       if (dateCheck && !dateCheck.ok && dateCheck.article.length < dateCheck.registered.length
@@ -373,7 +374,8 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
     const dateDetail = dateCheck ? (dateCheck.ok ? `기사 조사일(${dateCheck.articleLabel})이 등록현황 조사일시(${dateCheck.registeredLabel})와 같습니다.`
       : dateCheck.wider ? `기사 조사기간(${dateCheck.articleLabel})이 등록현황 조사일시(${dateCheck.registeredLabel})를 모두 포함하지만 더 깁니다. 여러 지역·여러 등록번호로 나뉜 공동조사의 전체 기간일 수 있습니다. 직접 확인하세요.`
       : dateCheck.partial ? `기사에서 찾은 조사일(${dateCheck.articleLabel})은 등록현황 조사일시(${dateCheck.registeredLabel})의 일부입니다. 조사 기간 전체가 적혔는지 직접 확인하세요.`
-      : `기사 조사일(${dateCheck.articleLabel})이 등록현황 조사일시(${dateCheck.registeredLabel})와 다릅니다(다른 부분: ${dateCheck.reasons.join("·")}).`) : null;
+      // "지난 달 30일에서 이달 4일까지"(2026-12-07 TV조선)처럼 기사에 달이 숫자로 없으면 '4·30일'로 줄이지 않고 기사 표현을 그대로 보인다.
+      : `기사 조사일(${/월/.test(dateCheck.articleLabel) ? dateCheck.articleLabel : `'${dateCheck.quote}'`})이 등록현황 조사일시(${dateCheck.registeredLabel})와 다릅니다(다른 부분: ${dateCheck.reasons.join("·")}).`) : null;
     if (status !== "비해당" && !pdfs.registration?.pages?.some(page => page.method === "text")) status = "추출 실패";
     if (!text.trim()) status = "추출 실패";
     // 이번 조사 구간에는 없지만 다른 조사 문장에 있는 기재사항은 '누락'이라 단정하지 않는다.
