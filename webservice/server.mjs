@@ -28,6 +28,7 @@ import { SURVEY_LIMITS, surveyProblems } from "./public/surveygroups.mjs";
 import { noteContext, cleanNoteText, bundleEntries } from "./lib/feedbackbundle.mjs";
 import { makeZip } from "./lib/zip.mjs";
 import { createStore } from "./lib/storage.mjs";
+import { pastedArticle, PASTE_HINT } from "./lib/pastedarticle.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const dataDir = process.env.NESDC_DATA_DIR || join(root, "data");
@@ -229,7 +230,7 @@ async function captureUrl(url) {
     const imageResponses = watchImageResponses(page);
     const response = await openArticlePage(page, url);
     if (response && [403, 429].includes(response.status())) {
-      throw new Error(`기사 사이트에서 접근을 제한했습니다 (HTTP ${response.status()}). 브라우저에서 열 수 있다면 저장한 기사 PDF 또는 HTML로 검토하세요.`);
+      throw new Error(`기사 사이트에서 접근을 제한했습니다 (HTTP ${response.status()}). `);
     }
     if (!response?.ok()) {
       throw new Error(`기사 페이지를 불러오지 못했습니다${response ? ` (HTTP ${response.status()})` : ""}. 기사 URL을 확인하세요.`);
@@ -536,8 +537,10 @@ app.post("/api/reviews", async (req, res) => {
     if (surveyFiles.length === 1 && (!surveyFiles[0].registration || !surveyFiles[0].questionnaire)) throw new Error("등록현황·질문지 PDF 2개를 올려주세요. 결과통계표는 없어도 됩니다.");
     const fileProblems = surveyProblems(surveyFiles);
     if (fileProblems.length) throw new Error(fileProblems.join(" "));
-    const articleUploads = articleUrl ? {} : { articlePdf: uploaded(files.articlePdf, "articlePdf"), articleHtml: uploaded(files.articleHtml, "articleHtml") };
-    if (!articleUrl && !articleUploads.articlePdf && !articleUploads.articleHtml) throw new Error("기사 URL을 입력하거나 기사 PDF 또는 HTML을 올려주세요.");
+    // 붙여 넣은 기사 본문이 있으면 주소로 접속하지 않고 그 글로 대조한다(2026-12-07, lib/pastedarticle.mjs).
+    const pasted = pastedArticle(req.body?.articleText, articleUrl);
+    const articleUploads = articleUrl || pasted ? {} : { articlePdf: uploaded(files.articlePdf, "articlePdf"), articleHtml: uploaded(files.articleHtml, "articleHtml") };
+    if (!articleUrl && !pasted && !articleUploads.articlePdf && !articleUploads.articleHtml) throw new Error("기사 URL을 입력하거나 기사 본문을 붙여 넣어 주세요.");
     for (const survey of surveyFiles) for (const role of PDF_ROLES) if (survey[role] && !isPdf(survey[role])) throw new Error(`${role}: PDF 파일이 아닙니다.`);
     if (articleUploads.articlePdf && !isPdf(articleUploads.articlePdf)) throw new Error("articlePdf: PDF 파일이 아닙니다.");
     const totalBytes = [...surveyFiles.flatMap(survey => PDF_ROLES.map(role => survey[role])), ...Object.values(articleUploads)].reduce((sum, file) => sum + (file?.raw.length || 0), 0);
@@ -556,10 +559,11 @@ app.post("/api/reviews", async (req, res) => {
       }
     };
     const readArticle = async () => {
+      if (pasted) return pasted;
       if (articleUrl) {
         let captured;
         try { captured = await captureUrl(articleUrl); }
-        catch (error) { rememberFailedUrl(articleUrl, error.message); throw error; }
+        catch (error) { rememberFailedUrl(articleUrl, error.message); throw new Error(`${error.message} ${PASTE_HINT}`); }
         const length = captured.text.replace(/\s+/g, "").length;
         if (length < SHORT_ARTICLE) rememberFailedUrl(articleUrl, `본문이 ${length}자뿐이었습니다(본문을 제대로 못 읽었을 수 있음). 검토는 계속했습니다.`);
         return { ...captured, url: articleUrl, source: "url-copy" };
