@@ -2,7 +2,6 @@
 // 이름이 다르거나 한 문장에 나란히 있으면("장동혁 7.5% 조국 7.5%") 계속 겹침(회색).
 import assert from "node:assert/strict";
 import { buildAiTables, applyAiCellPicks } from "../webservice/lib/aicells.mjs";
-import { tagAnswerSheets, applyAnswerPicks } from "../webservice/lib/answersheet.mjs";
 
 // 1) AI 칸 확인
 const cell = (row, column, value, y) => ({ value, unit: "%", raw: String(value), table_title: "정당 지지도", row_label: row, column_label: column,
@@ -39,21 +38,4 @@ assert.deepEqual(run("민주당은 31.8%였다. 서울에서 민주당은 31.8%�
   assert.deepEqual([a1.status, a2.status], [G, G], a2.detail);
 }
 
-// 2) 정답지
-const sheets = [{ id: "s", title: "앞선 기사", parts: [{ origin: "text", label: "기사 글", text: "정당 지지율은 국민의힘 38.5%, 민주당 34.8%였다. 장동혁 7.5% 조국 7.5%." }] }];
-const { numbers } = tagAnswerSheets(sheets);
-const rid = raw => numbers.find(n => n.raw === raw).rid;
-const answerRun = (text, pairs) => {
-  let from = 0;
-  const findings = pairs.map(([q], n) => { const s = text.indexOf(q, from); from = s + q.length;
-    return { id: `number-${n}`, status: "추가 확인 필요", comparisonReason: "statistics_unavailable", detail: "", article: { start: s, end: s + q.length, quote: q } }; });
-  applyAnswerPicks(findings, findings.map((f, n) => ({ id: f.id, ref: pairs[n][1] })), sheets, numbers, text);
-  return findings.map(f => f.status);
-};
-assert.deepEqual(answerRun("정당 지지율은 국민의힘 38.5%였다. 국민의힘 지지율은 39.4%에서 38.5%로 내려갔다.",
-  [["38.5%", rid("38.5%")], ["38.5%", rid("38.5%")]]), [G, G]);
-assert.deepEqual(answerRun("중도층, 민주 38.7% 대 국힘 34.8%\n중도층에서 국민의힘 34.8%였다.",
-  [["34.8%", rid("34.8%")], ["34.8%", rid("34.8%")]]).slice(0, 2), [Y, Y], "34.8은 정답지에서 '민주당' 숫자라 '국힘' 문장과 이름이 맞지 않는다");
-const [a, b] = numbers.filter(n => n.raw === "7.5%");
-assert.deepEqual(answerRun("장동혁 7.5% 조국 7.5%.", [["7.5%", a.rid], ["7.5%", a.rid]]), [Y, Y]);
 console.log("같은 사실 두 번 언급 시험 통과");

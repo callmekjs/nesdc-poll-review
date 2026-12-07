@@ -14,8 +14,7 @@ import { NOISE_SELECTORS, readArticleInPage, trimArticleHead, trimArticleTail } 
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
 import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
-  MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel, matchAnswerSheet, transcribeAnswerImages } from "./lib/ai.mjs";
-import { ANSWER_LIMITS, answerTargets, applyAnswerPicks, tagAnswerSheets } from "./lib/answersheet.mjs";
+  MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel } from "./lib/ai.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
 import { applyImageReadings } from "./lib/aiimages.mjs";
@@ -70,8 +69,8 @@ function rememberFailedUrl(url, reason) {
   try { db.prepare("INSERT INTO failed_urls (created_at, url, reason) VALUES (?, ?, ?)").run(new Date().toISOString(), String(url).slice(0, 2000), String(reason).slice(0, 500)); }
   catch (error) { console.error("[failed-urls]", error.message); }
 }
-// 정답지(2026-11-26): 결과통계표(_3)가 없는 조사의 결과 수치를 대조할, 담당자가 이미 확인한 같은 조사의 기사·사진.
-// 등록번호별로 저장하고 다음 검토에 자동으로 쓴다(lib/answersheet.mjs).
+// 정답지 표(2026-11-26~12-07): 정답지 기능은 2026-12-07 담당자 결정으로 없앴다("AI가 못 읽으면 기사 본문 붙여넣기").
+// 예전에 저장한 정답지는 지우지 않고 표만 남겨 둔다(더 이상 검토에 쓰지 않음).
 db.exec(`CREATE TABLE IF NOT EXISTS answer_sheets (
     id TEXT PRIMARY KEY, registration_number TEXT NOT NULL, created_at TEXT NOT NULL, source TEXT NOT NULL,
     title TEXT, url TEXT, article_sha256 TEXT, from_review_id TEXT, parts_json TEXT NOT NULL
@@ -335,62 +334,6 @@ function verifiedNumericExamples() {
     ORDER BY created_at DESC, rowid DESC LIMIT 50`).all().map(row => JSON.parse(row.corrected_location).example);
 }
 
-// ---------------------------------------------------------------- 정답지(2026-11-26)
-const sheetRow = row => ({ id: row.id, registration_number: row.registration_number, created_at: row.created_at, source: row.source,
-  title: row.title || "", url: row.url || null, article_sha256: row.article_sha256 || null, from_review_id: row.from_review_id || null,
-  parts: JSON.parse(row.parts_json || "[]") });
-// 이번 등록번호의 정답지(최근 것부터). 검토하는 기사 자신은 정답지로 쓰지 않는다.
-function answerSheetsFor(number, article = {}) {
-  if (!number) return [];
-  const sha = article.text ? createHash("sha256").update(article.text).digest("hex") : null;
-  return db.prepare("SELECT * FROM answer_sheets WHERE registration_number=? ORDER BY created_at DESC").all(String(number)).map(sheetRow)
-    .filter(sheet => !(sha && sheet.article_sha256 === sha) && !(article.url && sheet.url === article.url)).slice(0, ANSWER_LIMITS.sheets);
-}
-const sheetMeta = ({ parts, ...meta }) => ({ ...meta, parts: parts.map(part => ({ origin: part.origin, label: part.label, chars: part.text.length })) });
-
-// 기사 글과 그림(AI가 글자로 옮김)으로 정답지 내용을 만든다. images: [{label, type, raw}]
-async function answerParts({ text, images = [] }) {
-  const parts = [];
-  if (text?.trim()) parts.push({ origin: "text", label: "기사 글", text: text.trim() });
-  const read = images.length ? await transcribeAnswerImages(images) : null;
-  for (const item of read?.texts || []) if (item) parts.push({ origin: "image", label: `${item.label} (AI가 읽은 글자)`, text: item.text });
-  if (!parts.some(part => /\d\s*(?:%|퍼센트)/.test(part.text))) {
-    throw new Error(read?.state === "unavailable" ? `정답지 사진을 읽지 못했습니다: ${read.reason || "AI 응답 없음"}` : "정답지에서 비율(%) 숫자를 찾지 못했습니다. 결과 수치가 보이는 기사 주소나 사진을 넣어 주세요.");
-  }
-  return { parts, imageRead: read && { state: read.state, model: read.model, reason: read.reason, read: read.texts.filter(Boolean).length, asked: images.length } };
-}
-
-// 검토 화면에서 넣은 정답지(기사 주소 또는 사진)를 읽는다. 저장은 등록번호를 안 뒤에 한다.
-async function answerFromInput(input) {
-  const url = input.url ? safeUrl(String(input.url).slice(0, ANSWER_LIMITS.urlChars)) : null;
-  const photos = (Array.isArray(input.images) ? input.images : []).slice(0, ANSWER_LIMITS.images + 1);
-  if (photos.length > ANSWER_LIMITS.images) throw new Error(`정답지 사진은 ${ANSWER_LIMITS.images}장까지 넣을 수 있습니다.`);
-  const images = photos.map((photo, k) => {
-    const file = uploaded(photo, "정답지 사진");
-    const type = imageType(file.raw);
-    if (!type || file.raw.length > ANSWER_LIMITS.imageBytes) throw new Error(`정답지 사진 ${file.name}: 10MB 이하의 JPG·PNG·GIF·WEBP 그림만 넣을 수 있습니다.`);
-    return { label: `사진 ${k + 1}(${file.name})`, type, raw: file.raw, sha256: file.sha256 };
-  });
-  if (url) {
-    const page = await captureUrl(url);
-    const pageImages = (page.imageFiles || []).map(file => ({ label: `그림 ${file.index + 1}`, type: file.aiRaw ? "image/png" : file.type, raw: file.aiRaw || file.raw }));
-    const built = await answerParts({ text: page.text, images: [...pageImages, ...images] });
-    return { ...built, source: images.length ? "url+images" : "url", title: page.title || url, url, sha: createHash("sha256").update(page.text).digest("hex") };
-  }
-  const built = await answerParts({ images });
-  return { ...built, source: "images", title: `사진 ${images.length}장`, url: null,
-    sha: createHash("sha256").update(images.map(image => image.sha256).join(",")).digest("hex") };
-}
-
-function saveAnswerSheet(number, sheet, fromReview = null) {
-  const existing = sheet.sha && db.prepare("SELECT * FROM answer_sheets WHERE registration_number=? AND article_sha256=?").get(String(number), sheet.sha);
-  if (existing) return sheetRow(existing);
-  const row = { id: randomUUID(), registration_number: String(number), created_at: new Date().toISOString(), source: sheet.source,
-    title: String(sheet.title || "").slice(0, 300), url: sheet.url || null, article_sha256: sheet.sha || null, from_review_id: fromReview, parts_json: JSON.stringify(sheet.parts) };
-  db.prepare("INSERT INTO answer_sheets (id, registration_number, created_at, source, title, url, article_sha256, from_review_id, parts_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(...Object.values(row));
-  return sheetRow(row);
-}
-
 app.get("/api/checklists", (_req, res) => res.json(DEFAULT_CHECKLISTS));
 app.post("/api/check", async (req, res) => {
   try {
@@ -422,7 +365,7 @@ function aiPageCache(file) {
   return { get: async page => JSON.parse(await readFile(path(page), "utf8")), set: (page, tables) => writeFile(path(page), JSON.stringify(tables)) };
 }
 
-async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, profile, siblings, kind, wirelessPercentage, priorCases, timed, answerSheets = [], onPreview = null }) {
+async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, profile, siblings, kind, wirelessPercentage, priorCases, timed, onPreview = null }) {
   const article = { ...baseArticle, ...(baseArticle.images ? { images: structuredClone(baseArticle.images) } : {}) };
   const spans = surveySpans(article.text, profile, siblings);
   const aiArticle = { ...article, text: spans.ownText };
@@ -451,20 +394,15 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   }).catch(error => ({ state: "unavailable", reason: String(error.message || error), pages: [], cells: 0, adopted: 0 }))) : null;
   const ai = await timed("ai", async () => {
     const numericExamples = process.env.NESDC_AI_NUMBER_EVIDENCE === "1" && process.env.OPENAI_API_KEY ? verifiedNumericExamples() : [];
-    // 저장된 정답지와 회색 % 수치를 대조한다(정답지가 없으면 건너뜀). D3(2026-12-03): 결과통계표가 있어도 _3으로 못 맞춘
-    // 회색·연보라 숫자는 정답지와 대조한다(초록만, 다르면 회색). AI 칸 고르기와 동시에 묻고, 적용은 칸 고르기 뒤에 한다.
-    const answerOpts = { withStatistics: Boolean(pdfs.statistics), statisticsCells: pdfs.statistics?.table_values || [] };
-    const answer = answerSheets.length ? tagAnswerSheets(answerSheets) : null;
     // 작업별 시간(ai_*)도 남겨, 어느 AI 작업이 가장 오래 걸리는지 볼 수 있게 한다.
     // 후보자 경력 사실 확인(2026-12-06): 질문지에 '이름 현/전 경력' 보기가 있을 때만.
     const careerLines = findCareerLines(pdfs.questionnaire);
     const regText = (pdfs.registration?.pages || []).map(p => p.text).join(" ").replace(/\s+/g, " ");
     const careerContext = { surveyDate: [...new Set(regText.match(/\d{4}-\d{2}-\d{2}/g) || [])].slice(0, 2).join(" ~ "), // 앞 두 날짜(조사 기간). 세 번째는 최초 공표일
       region: /조사대상\s*(.{0,60}?)(?:에\s*거주|표본)/.exec(regText)?.[1]?.trim() || "" };
-    const [suggestion, numeric, confirm, imageRead, answerPick, careerCheck] = await Promise.all([
+    const [suggestion, numeric, confirm, imageRead, careerCheck] = await Promise.all([
       evidence, timed("ai_numeric", () => suggestNumericEvidence(aiArticle, findings, numericExamples)),
       timed("ai_confirm", () => confirmNumbersWithAi(aiArticle, findings, pdfs)), imageReading,
-      answer ? timed("ai_answer", () => matchAnswerSheet(article, answerTargets(findings, answer.numbers, answerOpts), answer.tagged)) : null,
       careerLines.length ? timed("ai_career", () => checkCareersWithAi(careerLines, careerContext, { loadPage: loadCareerPage })).catch(error => ({ state: "unavailable", items: [], reason: String(error.message || error) })) : null,
     ]);
     if (careerCheck) suggestion.careerCheck = careerCheck;
@@ -484,11 +422,6 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
       const again = await timed("ai_rescue", () => confirmNumbersWithAi(aiArticle, findings, pdfs, { model: rescue }));
       const rescued = again.state === "used" ? applyAiCellPicks(findings, again.picks, again.tables, article.text, { allowRed: false, rescue }) : null;
       suggestion.numberRescue = { state: again.state, model: rescue, asked: again.asked, failed: again.failed || 0, usage: again.usage, reason: again.reason, ...(rescued || {}) };
-    }
-    if (answer) {
-      const answered = applyAnswerPicks(findings, answerPick.picks, answerSheets, answer.numbers, article.text, answerOpts);
-      suggestion.answerCheck = { state: answerPick.state, model: answerPick.model, asked: answerPick.asked, failed: answerPick.failed || 0,
-        usage: answerPick.usage, reason: answerPick.reason, sheets: answerSheets.length, withStatistics: answerOpts.withStatistics, ...answered };
     }
     if (numeric.length) {
       suggestion.suggestions.push(...numeric);
@@ -525,7 +458,7 @@ app.post("/api/reviews", async (req, res) => {
   let previewIds = [];
   if (progressId) { if (progress.size > 200) progress.clear(); progress.set(progressId, tracker); }
   try {
-    const { kind = "initial", url, files = {}, surveys: requested, wirelessPercentage: rawWireless, model: requestedModel, answer: answerInput } = req.body || {};
+    const { kind = "initial", url, files = {}, surveys: requested, wirelessPercentage: rawWireless, model: requestedModel } = req.body || {};
     const aiModel = pickModel(requestedModel);
     if (!["initial", "citation"].includes(kind)) throw new Error("검토 모드를 확인하세요.");
     const articleUrl = url ? safeUrl(url) : null;
@@ -575,20 +508,10 @@ app.post("/api/reviews", async (req, res) => {
       }
       return { text: await readSavedHtml(articleUploads.articleHtml.raw.toString("utf8")), title: articleUploads.articleHtml.name, source: "html" };
     };
-    // 정답지(선택, 2026-11-26): 어느 조사의 정답지인지 분명할 때만 받는다 — 결과통계표(_3)가 없는 조사가 정확히 하나이거나,
-    // 조사가 하나뿐일 때(D3 2026-12-03: _3이 있어도 _3에 없는 숫자를 정답지와 대조한다).
-    const wantsAnswer = Boolean(answerInput && (answerInput.url || answerInput.images?.length));
-    const withoutStats = surveyFiles.filter(survey => !survey.statistics).length;
-    const answerSurvey = withoutStats === 1 ? surveyFiles.findIndex(survey => !survey.statistics) : surveyFiles.length === 1 ? 0 : -1;
-    if (wantsAnswer && answerSurvey < 0) {
-      throw new Error("한 기사에 조사가 여럿이면 정답지는 결과통계표(_3)가 없는 조사가 하나일 때만 넣을 수 있습니다. 조사를 하나씩 나누어 검토해 주세요.");
-    }
-    if (wantsAnswer && answerInput.url && articleUrl && safeUrl(answerInput.url) === articleUrl) throw new Error("정답지 주소가 검토할 기사 주소와 같습니다. 이미 확인한 다른 기사의 주소를 넣어 주세요.");
     const pdfJobs = surveyFiles.flatMap((survey, k) => PDF_ROLES.filter(role => survey[role]).map(role => ({ k, role, file: survey[role] })));
-    const [article, extracted, answerBuilt] = await Promise.all([
+    const [article, extracted] = await Promise.all([
       timed("article", readArticle),
       timed("pdf", () => mapLimit(pdfJobs, 3, job => pdfExtract(job.file))),
-      wantsAnswer ? timed("answer", () => withModel(aiModel, () => answerFromInput(answerInput))) : null,
     ]);
     const surveyPdfs = surveyFiles.map(() => ({}));
     pdfJobs.forEach((job, n) => { surveyPdfs[job.k][job.role] = { ...extracted[n], name: job.file.name, sha256: job.file.sha256 }; });
@@ -601,10 +524,6 @@ app.post("/api/reviews", async (req, res) => {
     if (imageFiles.length) article.images = imageFiles.map(({ raw, aiRaw, ...meta }) => meta);
     article.captured_at = new Date().toISOString();
     const priorCases = verifiedPriorCases(article.text);
-    if (answerBuilt && answerBuilt.sha === createHash("sha256").update(article.text).digest("hex")) throw new Error("정답지 내용이 검토할 기사와 같습니다. 이미 확인한 다른 기사를 넣어 주세요.");
-    if (answerBuilt && !profiles[answerSurvey].number) throw new Error("등록현황에서 등록번호를 읽지 못해 정답지를 저장할 수 없습니다.");
-    const answerSaved = answerBuilt ? saveAnswerSheet(profiles[answerSurvey].number, answerBuilt) : null;
-    const sheetsFor = k => answerSheetsFor(profiles[k].number, article);
     // 화면에서 고른 AI 모델로 이 검토의 AI 단계(쪽 읽기·칸 고르기·그림 숫자·근거 찾기)를 모두 돌린다.
     // 검토 번호는 먼저 정한다: 미리 보여 준 화면이 같은 번호로 PDF를 열고, 최종 결과도 그 번호로 저장된다.
     const ids = surveyFiles.map(() => randomUUID());
@@ -621,7 +540,7 @@ app.post("/api/reviews", async (req, res) => {
         registration_number: profiles[0].number, files: fileMeta(0) };
     };
     const reviewed = await withModel(aiModel, () => mapLimit(surveyPdfs, 2, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, statisticsFile: surveyFiles[k].statistics, profile: profiles[k],
-      siblings: profiles.filter((_, other) => other !== k), kind, wirelessPercentage, priorCases, timed, answerSheets: sheetsFor(k),
+      siblings: profiles.filter((_, other) => other !== k), kind, wirelessPercentage, priorCases, timed,
       onPreview: k === 0 && progressId ? onPreview : null })));
     // 조사마다 검토 기록을 따로 만들어 수정 의견·완료 표시·정확도를 그대로 쓴다. 묶음 정보로 탭을 만든다.
     const group = surveyFiles.length > 1 ? { id: randomUUID(), members: reviewed.map((review, k) => ({ id: ids[k],
@@ -631,8 +550,6 @@ app.post("/api/reviews", async (req, res) => {
       issues: review.findings.filter(f => f.status === "수치 불일치" || f.status === "내용 불일치").length })) } : null;
     const results = reviewed.map((review, k) => ({ id: ids[k], kind, article: review.article, pdfs: surveyPdfs[k], findings: review.findings, ai: review.ai,
       priorCases, created_at: article.captured_at, timings, registration_number: profiles[k].number, ...(group ? { group } : {}),
-      ...(sheetsFor(k).length ? { answerSheets: sheetsFor(k) } : {}),
-      ...(answerSaved && k === answerSurvey ? { answerSaved: { ...sheetMeta(answerSaved), imageRead: answerBuilt.imageRead } } : {}),
       files: fileMeta(k) }));
     const tSave = performance.now();
     const articleHash = createHash("sha256").update(article.text).digest("hex");
@@ -743,42 +660,6 @@ app.post("/api/reviews/:id/feedback", (req, res) => {
     verified: verified ? 1 : 0, wrong_location: wrongLocation, corrected_location: correctedLocation };
   db.prepare("INSERT INTO feedback (id, review_id, finding_id, created_at, corrected_status, error_type, corrected_quote, note, verified, wrong_location, corrected_location) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(...Object.values(item));
   res.json(item);
-});
-
-// 이미 검토한 기사를 정답지로 저장한다(담당자가 그 기사의 숫자를 확인했다는 뜻). 기사 그림은 AI가 글자로 옮긴다.
-app.post("/api/reviews/:id/answer-sheet", async (req, res) => {
-  try {
-    if (!/^[0-9a-f-]{36}$/.test(req.params.id)) return res.sendStatus(404);
-    const row = db.prepare("SELECT result_json, registration_number FROM reviews WHERE id=?").get(req.params.id);
-    if (!row) return res.status(404).json({ error: "검토 이력이 없습니다." });
-    if (!row.registration_number) return res.status(400).json({ error: "등록번호를 모르는 검토라 정답지로 저장할 수 없습니다." });
-    const result = store.readResult(row.result_json);
-    const sha = createHash("sha256").update(result.article.text || "").digest("hex");
-    const existing = db.prepare("SELECT * FROM answer_sheets WHERE registration_number=? AND article_sha256=?").get(String(row.registration_number), sha);
-    if (existing) return res.json({ sheet: sheetMeta(sheetRow(existing)), existed: true });
-    const images = [];
-    for (const image of result.article.images || []) {
-      try {
-        const raw = await readFile(join(dataDir, req.params.id, `image-${image.index}`));
-        const type = imageType(raw);
-        if (type) images.push({ label: `그림 ${image.index + 1}`, type, raw });
-      } catch { /* 저장되지 않은 그림은 건너뛴다 */ }
-    }
-    const built = await withModel(pickModel(req.body?.model), () => answerParts({ text: result.article.text, images }));
-    const sheet = saveAnswerSheet(row.registration_number, { ...built, source: "review", title: result.article.title || result.article.url || "검토한 기사",
-      url: result.article.url || null, sha }, req.params.id);
-    res.json({ sheet: { ...sheetMeta(sheet), imageRead: built.imageRead } });
-  } catch (error) { res.status(400).json({ error: error.message }); }
-});
-app.get("/api/answer-sheets", (req, res) => {
-  const number = String(req.query.registration || "").slice(0, 40);
-  if (!number) return res.status(400).json({ error: "등록번호가 필요합니다." });
-  res.json(db.prepare("SELECT * FROM answer_sheets WHERE registration_number=? ORDER BY created_at DESC").all(number).map(row => sheetMeta(sheetRow(row))));
-});
-app.delete("/api/answer-sheets/:id", (req, res) => {
-  const info = db.prepare("DELETE FROM answer_sheets WHERE id=?").run(String(req.params.id));
-  if (!info.changes) return res.status(404).json({ error: "정답지가 없습니다." });
-  res.json({ deleted: true });
 });
 
 app.post("/api/reviews/:id/complete", (req, res) => {
