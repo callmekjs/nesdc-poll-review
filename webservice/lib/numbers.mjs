@@ -798,7 +798,8 @@ function methodologyField(text, sentence, number, numbers, multiSurvey = false) 
 // 숫자가 어느 조사의 것인지 문장 속 조사 이름으로 정한다. 등록현황 조사 이름(선거명·여론조사 명칭)과 맞는 이름이 하나는
 // 있어야 쓴다. 반환: "own" | "other" | null(모름).
 // "대통령 국정 수행 평가 조사 표본오차는"처럼 '조사' 바로 뒤에 다른 낱말이 와도 조사 이름으로 읽는다(2026-12-03 17383).
-const SURVEY_TOPIC = /([가-힣A-Za-z·]+(?:\s+[가-힣A-Za-z·]+){0,3}?)\s*조사(?:의|는|에서|에선|에서는|결과|\s)/g;
+// "대통령 국정수행 평가의 응답률은 2.5%"(2026-12-07 한국경제 17393)처럼 '조사' 없이 주제 이름 뒤에 바로 응답률·표본오차가 와도 같다.
+const SURVEY_TOPIC = /([가-힣A-Za-z·]+(?:\s+[가-힣A-Za-z·]+){0,3}?)\s*(?:조사(?:의|는|에서|에선|에서는|결과|\s)|의\s*(?=응답률|표본\s*오차))/g;
 const TOPIC_END = /(?:지지도|지지율|평가|적합도|선호도|호감도|신뢰도)$/;
 function surveyOfMethodNumber(articleText, sentences, sentenceIndex, number, registration) {
   const sentence = sentences[sentenceIndex];

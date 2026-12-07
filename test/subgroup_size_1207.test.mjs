@@ -44,3 +44,23 @@ const RED = /불일치/;
 assert.ok([...rowForms("대 구 / 경 북").forms].includes("대구"));
 assert.equal(rowForms("대 구 / 경 북").demographic, true);
 console.log("집단 응답자 수·만 18세 이상 표본 수 시험 통과");
+
+// ③ 한국경제(2026-12-07 저녁): "대통령 국정수행 평가의 응답률은 2.5%, 표본오차는 … ±2.0%포인트다. 정당 지지도 조사의 응답률은 2.7% …"
+//    '조사' 없이 '국정수행 평가의'로 적은 다른 조사 숫자가 빨강이었다 → 연보라(다른 조사). "임의번호"는 RDD.
+{
+  const text = readFileSync(join(dir, "hankyung.txt"), "utf8");
+  const initial = t => reviewSources({ article: { text: t }, pdfs, kind: "initial" }); // 첫 보도: 필수 항목(⑨ 응답률 등)도 본다
+  const f = initial(text);
+  for (const q of ["2.5%", "2.0%포인트"]) {
+    const x = find(f, text, q, "국정수행 평가의 응답률");
+    assert.equal(x.comparisonReason, "other_survey", `${q}: ${x.status}`);
+  }
+  for (const q of ["2.7%", "3.1%포인트"]) assert.equal(find(f, text, q, "정당 지지도 조사의 응답률").status, "충족·일치", q);
+  assert.equal(f.find(x => x.id === "check-response_rate").status, "충족·일치");
+  assert.equal(f.find(x => x.id === "check-margin_of_error").status, "충족·일치");
+  assert.equal(f.find(x => x.id === "check-sampling_method").status, "충족·일치");
+  // 이번 조사 쪽 응답률이 틀리면 그대로 빨강
+  const wrong = text.replace("정당 지지도 조사의 응답률은 2.7%", "정당 지지도 조사의 응답률은 2.9%");
+  assert.equal(find(initial(wrong), wrong, "2.9%").status, "수치 불일치");
+}
+console.log("'조사' 없는 다른 조사 응답률·임의번호 시험 통과");
