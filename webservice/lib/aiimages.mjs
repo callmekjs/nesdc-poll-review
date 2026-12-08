@@ -3,7 +3,7 @@
 // 그림 읽기는 잘못 읽을 수 있으므로 값이 같을 때만 초록, 달라도 회색이다(빨강 금지).
 // 다른 조사의 그림은 값이 우연히 같아도 대조하지 않는다.
 import { buildAiTables } from "./aicells.mjs";
-import { PARTYLESS_NONE, isCurrentWeek, isPastPoint, partylessOptions, periodRowName, segments } from "./numbers.mjs";
+import { PARTYLESS_NONE, approvalOnlyElsewhere, isCurrentWeek, isPastPoint, partylessOptions, periodRowName, segments } from "./numbers.mjs";
 import { ownPollNames, pollScope } from "./pollscope.mjs";
 
 const TOTAL_ROW = /^(?:전\s*체|합\s*계|총\s*계)$/;
@@ -47,6 +47,13 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
     for (const image of images) image.note = "결과통계표(_3)가 없어 그림 속 숫자는 대조하지 않았습니다. 직접 확인하세요.";
     return { findings, stats };
   }
+  // (2026-12-08 리얼미터 17393 기사 5건) 결과표에 대통령 국정 평가 문항이 없고 기사가 함께 발표된 국정수행 조사(표본 수가 다름)를
+  // 설명하면, 그림의 긍정·부정 평가 숫자는 그 다른 조사의 값이다. 이번 PDF에 없는 정보(연보라)로 둔다.
+  const approvalElsewhere = approvalOnlyElsewhere(articleText, pdfs);
+  const approvalReading = item => {
+    const text = `${clean(item.label)} ${clean(item.row)} ${clean(item.column)}`;
+    return /긍정|부정|잘하고|잘못하고|국정|직무/.test(text) && !/민주|국민의힘|국힘|혁신|정당|무당|진보당|개혁/.test(text);
+  };
   for (const image of images) {
     const answer = (answers || []).find(item => item.index === image.index);
     if (!answer || answer.state !== "ok") {
@@ -145,7 +152,11 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
       const name = `그림 ${image.index + 1}의 ${label ? `${label} ` : ""}${raw}`;
       const finding = { id: `image-${image.index}-${k}`, item: `그림 ${image.index + 1} 수치`, status: "추가 확인 필요",
         article: null, pdf: null, image: { index: image.index, raw, label }, detail: "" };
-      if (!cell && past && image.pollScope === "own") {
+      if (approvalElsewhere && approvalReading(item) && !(cell && cell.value === value)) {
+        stats.unusable++;
+        Object.assign(finding, { outsidePdf: true, comparisonReason: "other_survey",
+          detail: `${name}: 대통령 국정 평가 숫자입니다. 이번 조사 결과통계표에는 이 문항이 없고, 기사에 따로 적힌 다른 조사(표본 수가 다름)의 값이라 이번 PDF로 확인할 수 없습니다.` });
+      } else if (!cell && past && image.pollScope === "own") {
         stats.unusable++;
         Object.assign(finding, { outsidePdf: true, changeKind: "prior",
           detail: `${name}: 이번 조사보다 앞선 시점의 값이라 이번 결과통계표에는 없는 정보입니다(지난 조사 자료로 확인하세요).` });

@@ -2036,6 +2036,11 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     if (otherPeriod) {
       return push({ comparisonReason: "other_period", periodCellValue: cell.value, detail: `숫자 앞에 이번 조사와 다른 시점('${otherPeriod}')이 적혀 있어 그때의 결과로 보입니다. 이번 결과표 칸(${cellLabel(pick.table, cell)} ${cell.raw})과 비교하지 않았습니다. 직접 확인하세요.` });
     }
+    // 시점 뒤에 나열된 숫자(2026-12-08)는 이번 칸 값과 다를 때만 그때의 값으로 본다(초록은 그대로 둔다).
+    const listedPeriod = pick.rowSource === "period" || matches(cell.value) ? null : otherPeriodBefore(articleText.slice(sentence.start, number.index), ownDates, { list: true });
+    if (listedPeriod) {
+      return push({ comparisonReason: "other_period", periodCellValue: cell.value, detail: `앞에 적힌 다른 시점('${listedPeriod}')의 값을 나열한 숫자로 보입니다. 이번 결과표 칸(${cellLabel(pick.table, cell)} ${cell.raw})과 비교하지 않았습니다. 직접 확인하세요.` });
+    }
     // 2026-11-27 매경(17380): "부정 평가자는 그 이유로 … '부동산 정책'(14%)"의 14%를 앞 문단 흐름 때문에 직무 평가
     // '잘못하고 있다 50%'와 비교해 거짓 빨강이 났다. 문장에서 숫자 앞에 '이유'가 나오면 이유 목록의 숫자이므로,
     // 이유 표가 아닌 직무 평가 칸(잘하고/잘못하고 있다·긍정/부정)과는 맞다·틀리다를 말하지 않는다.
@@ -2258,7 +2263,77 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     ? { ...f, status: "추가 확인 필요", comparisonReason: "cell_connection_uncertain",
       detail: `${f.detail} 이 결과표의 '전체' 줄과 값이 다르지만, 같은 기사에 다른 조사·지난 시점 값이 함께 나오는 경우가 많아 오류로 단정하지 않았습니다. 직접 확인하세요.` }
     : f;
-  const finish = list => (statistics ? list : list.map(withoutStatistics)).map(decoratedRed).map(pastSentence).map(markOutsidePdf);
+  // (2026-12-08 위키트리 "진보층에서 조 원장은 11.1%, 14.0%, 18.5%를 기록했다") 이름 하나 뒤에 숫자만 쉼표로 나열되면 세 시점의
+  // 값처럼 한 칸의 값이 아닐 수 있다. 셋 이상이거나 나열 속 다른 숫자가 비교한 칸 값과 같으면 빨강으로 단정하지 않는다.
+  // 칸 값과 같은 숫자가 따로 있으면 이 숫자는 다른 시점의 값(연보라)이다.
+  const bareSeries = (f, _, list) => {
+    if (f.status !== "수치 불일치" || f.pdf?.role !== "statistics" || !f.article) return f;
+    const vals = [], starts = [];
+    let head = articleText.slice(0, f.article.start), tail = articleText.slice(f.article.end), m, pos = f.article.end;
+    while ((m = head.match(/(\d+(?:\.\d+)?)\s*%\s*[,·ㆍ]\s*$/))) { vals.push(Number(m[1])); starts.push(m.index); head = head.slice(0, m.index); }
+    while ((m = tail.match(/^\s*[,·ㆍ]\s*(\d+(?:\.\d+)?)\s*%(?!\s*p|포인트)/))) { vals.push(Number(m[1])); starts.push(pos + m[0].indexOf(m[1])); pos += m[0].length; tail = tail.slice(m[0].length); }
+    // "서울과 충청, 호남에서 각각 12.3%, 10.8%, 11.2%"처럼 집단을 차례로 짝지은 나열은 칸이 숫자마다 다르다(그대로 판정).
+    if (/각각\s*$/.test(head) || list.some(o => starts.includes(o.article?.start) && o.pdf?.role === "statistics" && (o.pdf.row !== f.pdf.row || o.pdf.column !== f.pdf.column))) return f;
+    const expected = Number(String(f.expected ?? "").replace(/,/g, ""));
+    const twin = vals.some(v => v === expected);
+    if (!vals.length || (vals.length < 2 && !twin)) return f;
+    return { ...f, status: "추가 확인 필요", comparisonReason: "series_uncertain", ...(twin ? { changeKind: "prior", periodCellValue: expected } : {}),
+      detail: `${f.detail} 이름 하나 뒤에 숫자만 나열돼 있어${twin ? ` 칸 값(${f.expected})과 같은 숫자가 따로 있으므로 이 숫자는 다른 시점의 값으로 보입니다.` : " 어느 시점·집단의 값인지 확실하지 않아 오류로 단정하지 않았습니다."}` };
+  };
+  // (2026-12-08 위키트리 "지난달 조사에서 … 14.4%였다. 같은 응답층에서 … 10.9%, 10.8%였다. 중도층에서는 … 8.4%로 나타났다")
+  // 문장 첫머리(첫 숫자 앞)에 '지난달 조사에서·10월 조사에서'가 있으면, 그 문장과 같은 문단 뒤 두 문장까지의 숫자는 그때의 값이다.
+  // '이번·현재·최근'이 나오면 끊는다. 초록은 건드리지 않고, 빨강·회색만 '지난 시점'(연보라)으로 둔다. 칸 값과 같은 숫자는 그대로.
+  const PAST_LEAD = /(?:지난\s*달|직전|지난|전월|(\d{1,2})\s*월)\s*조사(?:에서는|에서도|에서|에선|의|결과)/;
+  const NOW_CUE = /이번|현재|최근|금번|오늘|이날/;
+  const pastLead = text => {
+    const cut = text.search(/\d+(?:\.\d+)?\s*%/);
+    const m = (cut < 0 ? text : text.slice(0, cut)).match(PAST_LEAD);
+    if (!m) return null;
+    if (m[1] && !otherPeriodBefore(m[0], ownDates)) return null;
+    // "직전 조사에서 유일하게 긍정 우위를 보였던 호남이 긍정 42.4%"(17388): 시점이 '…던' 꾸밈말로 집단을 꾸미면 숫자는 이번 값이다.
+    if (/던\s/.test((cut < 0 ? text : text.slice(0, cut)).slice(m.index + m[0].length))) return null;
+    // "직전 조사에서는 50대 지지율이 48.3%에서 30.5%로 낮아진 바 있다"처럼 '바 있다'로 끝나는 문장은 그 시점의 값이 맞다(위 조건 통과).
+
+    return m[0].replace(/\s+/g, " ").replace(/(?:에서는|에서도|에서|에선|의|결과)$/, "");
+  };
+  const carriedPast = f => {
+    if (!["수치 불일치", "추가 확인 필요"].includes(f.status) || !f.article || f.changeKind || f.comparisonReason === "other_period"
+      || f.comparisonReason === "other_survey" || (f.pdf && f.pdf.role !== "statistics")) return f;
+    const q = parseFloat(String(f.article.quote).replace(/,/g, "")), c = parseFloat(String(f.expected ?? f.pdf?.quote ?? "").replace(/,/g, ""));
+    if (!/%$/.test(f.article.quote) || q === c) return f;
+    const si = sentences.findIndex(x => f.article.start >= x.start && f.article.start < x.end);
+    if (si < 0) return f;
+    const here = sentences[si];
+    if (NOW_CUE.test(articleText.slice(here.start, here.end))) return f;
+    for (let back = 0; back <= 2; back++) {
+      const p = sentences[si - back];
+      if (!p || p.paragraph !== here.paragraph) break;
+      const text = articleText.slice(p.start, back === 0 ? f.article.start : p.end);
+      if (back > 0 && NOW_CUE.test(text)) break;
+      const lead = pastLead(text);
+      if (lead) return { ...f, status: "추가 확인 필요", comparisonReason: "other_period", changeKind: "prior", ...(Number.isFinite(c) ? { periodCellValue: c } : {}),
+        detail: `${back ? "앞 문장" : "문장 첫머리"}에 이번 조사와 다른 시점('${lead}')이 적혀 있어 그때의 결과로 보입니다. 이번 PDF로 확인할 수 없는 값입니다.` };
+    }
+    return f;
+  };
+  // (2026-12-08 매일신문 17393) 기사가 함께 발표된 다른 조사(대통령 국정수행 평가 2510명)를 설명하는데 이번 결과표에는 그 문항이 없으면,
+  // 그 문항의 숫자는 이번 PDF에 없는 정보(연보라)다. 기사에 등록 표본과 다른 'N명'이 국정평가 낱말과 같은 문장에 있을 때만 쓴다.
+  const otherApprovalSurvey = statistics && approvalOnlyElsewhere(articleText, pdfs, tables, sentences);
+  const APPROVAL_WORD = /국정|직무\s*(?:수행|평가)|긍정\s*평가|부정\s*평가|긍정률|부정률|(?:대통령|李)[^.%\d]{0,12}지지(?:율|도)/g;
+  const PARTY_WORD = /민주당|국민의힘|국힘|혁신당|개혁신당|진보당|정당|무당층|與|野|민주(?=\s*\d)/g;
+  const approvalElsewhere = f => {
+    if (!otherApprovalSurvey || !["수치 불일치", "추가 확인 필요"].includes(f.status) || !f.article || !/%$/.test(f.article.quote)
+      || f.comparisonReason === "other_survey" || (f.pdf && f.pdf.role !== "statistics")) return f;
+    const s = sentences.find(x => f.article.start >= x.start && f.article.start < x.end);
+    if (!s) return f;
+    const before = articleText.slice(s.start, f.article.start);
+    const lastAt = re => Math.max(-1, ...[...before.matchAll(re)].map(m => m.index));
+    const a = lastAt(APPROVAL_WORD), b = lastAt(PARTY_WORD);
+    if (a < 0 || a < b) return f;
+    return { ...f, status: "추가 확인 필요", comparisonReason: "other_survey",
+      detail: "대통령 국정 평가 숫자로 보입니다. 이번 조사 결과표에는 이 문항이 없고, 기사에 따로 적힌 다른 조사(표본 수가 다름)의 결과라 이번 PDF로 확인할 수 없습니다." };
+  };
+  const finish = list => (statistics ? list : list.map(withoutStatistics)).map(decoratedRed).map(bareSeries).map(approvalElsewhere).map(carriedPast).map(pastSentence).map(markOutsidePdf);
   // 한 기사에 조사가 여럿이면 이번 조사 구간의 숫자만 판정한다(lib/surveys.mjs).
   const surveyed = surveys?.active ? results.map(f => inSurvey(f, surveys)) : results;
   if (!scope.multi) return finish(surveyed);
@@ -2276,6 +2351,35 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     }
     return { ...f, scope: where };
   }));
+}
+
+// (2026-12-08 리얼미터 17393) 결과표(_3)에 대통령 국정 평가 문항이 없고, 기사에 등록 표본과 다른 'N명'이 국정·대통령 낱말과 같은 문장에
+// 있으면(함께 발표된 국정수행 조사 2510명), 기사·그림의 국정 평가 숫자는 이번 PDF에 없는 다른 조사의 정보다.
+// 조사 전체 표본만 본다("전국 만 18세 이상 유권자 2천510명을 대상으로"). "중도층(423명)" 같은 집단 인원은 아니다.
+const SAMPLE_OF = t => {
+  const m = t.match(/(?:전국|유권자|성인|남녀|국민)[^.%()]{0,25}?(\d+\s*천\s*\d*|\d{1,3}(?:,\d{3})+|\d{3,6})\s*명|(\d+\s*천\s*\d*|\d{1,3}(?:,\d{3})+|\d{3,6})\s*명\s*(?:을|를)?\s*(?:대상|상대)/);
+  const raw = m?.[1] || m?.[2];
+  if (!raw) return null;
+  const k = raw.match(/(\d+)\s*천\s*(\d*)/);
+  return k ? Number(k[1]) * 1000 + Number(k[2] || 0) : Number(raw.replace(/,/g, ""));
+};
+export function approvalOnlyElsewhere(articleText, pdfs, tables = null, sentences = null) {
+  if (!pdfs?.statistics || !articleText) return false;
+  // 등록현황의 조사 이름이 정당 지지도만 말할 때만 쓴다("정기(정례)조사,정당지지도 … 주간집계"). 결과표 제목이 깨져 국정 평가 표를
+  // 못 알아본 경우(여론조사꽃 글꼴 깨짐)에 잘못 쓰지 않도록, 결과표만 보고 판단하지 않는다.
+  const name = registrationText(pdfs).match(/선거명\s*(.{0,160}?)\s*조사의뢰자/)?.[1] || "";
+  if (!/정당\s*지지/.test(name) || /국정|대통령|직무|평가/.test(name)) return false;
+  tables ||= buildTables(pdfs.statistics, registeredDates(pdfs));
+  if (!tables.length) return false;
+  if (tables.some(t => /국정|직무|대통령|긍정|부정|잘하고|잘못하고|잘함|잘못함/.test(`${t.title || ""} ${[...new Set(t.cells.map(c => c.column))].join(" ")}`))) return false;
+  const ownSample = Number(registrationValue(registrationText(pdfs), "sample")?.value) || 0;
+  if (!ownSample) return false;
+  return (sentences || segments(articleText)).some(x => {
+    const t = articleText.slice(x.start, x.end);
+    if (!/국정|대통령/.test(t)) return false;
+    const n = SAMPLE_OF(t);
+    return n && n !== ownSample && n >= 100;
+  });
 }
 
 // D1(2026-12-02 담당자 결정): 지난 시점의 값이나 다른 조사의 수치는 이번 PDF에 원래 없는 정보다.
@@ -2566,7 +2670,7 @@ const PERIOD_BEFORE = /(?:(20\d{2})\s*년\s*|(올해|지난해|작년)\s*)?(\d{1
 // 2026-11-29 아이뉴스24: "지난 10월 3주 39%를 기록한 뒤"처럼 '조사'라는 말 없이 숫자 바로 앞에 'N월 N주'만 적힌 경우.
 // 조사 기간의 어느 날짜와도 달이 다를 때만 다른 시점으로 본다(11월 30일~12월 2일 조사의 '12월 1주'는 이번 조사).
 const WEEK_BEFORE = /(?:(20\d{2})\s*년\s*)?(\d{1,2})\s*월\s*(\d)\s*주\s*(?:차)?[^.%\d]{0,6}$/;
-export function otherPeriodBefore(text, registered) {
+export function otherPeriodBefore(text, registered, { list = false } = {}) {
   const own = registered.dates.find(d => d.month);
   if (!own) return null;
   const week = text.match(WEEK_BEFORE);
@@ -2576,7 +2680,15 @@ export function otherPeriodBefore(text, registered) {
     if (!sameTime) return `${year ? `${year}년 ` : ""}${month}월 ${week[3]}주`;
   }
   const found = [...text.matchAll(PERIOD_BEFORE)].at(-1);
-  if (!found || /\d\s*%/.test(text.slice(found.index + found[0].length))) return null;
+  if (!found) return null;
+  const rest = text.slice(found.index + found[0].length);
+  // list: "10월 조사의 민주당 지지층에서는 김 대표가 20.4%, 조 원장이 10.3%"(2026-12-08 위키트리)처럼 시점 뒤 숫자들이
+  // 쉼표·가운뎃점으로만 나열됐으면 같은 시점이다. '이번·현재'·증감(%p)·'에서 …로'가 끼면 끊는다.
+  if (/\d\s*%/.test(rest)) {
+    if (!list || /%\s*p|포인트|이번|현재|최근|금번|반면|하지만|그러나|대비|보다|비해/.test(rest)) return null;
+    const gaps = rest.split(/\d+(?:\.\d+)?\s*%/).slice(1);
+    if (!gaps.every(g => /^\s*(?:,|·|ㆍ)[^.%\d]{0,16}$/.test(g))) return null;
+  }
   const month = Number(found[3]);
   const year = found[1] ? Number(found[1]) : found[2] === "올해" ? own.year : found[2] ? own.year && own.year - 1 : null;
   const otherYear = year && own.year && year !== own.year;
