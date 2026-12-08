@@ -234,3 +234,34 @@ export function markSiblingImageValues(surveys) {
     }
   });
 }
+
+// 그림 다시 읽기(2026-12-08 담당자 결정 "3번은 지금 바로 하자"): gpt-5-mini가 읽고도 회색으로 남은 그림 숫자가 있는 그림만
+// 더 좋은 모델(gpt-5)로 한 번 더 읽는다. 다시 읽은 결과에서 '초록'이 된 숫자만, 같은 그림·같은 값의 회색 숫자에 옮긴다.
+// 초록·빨강·연보라였던 숫자는 건드리지 않고, 새 빨강·새 연보라도 만들지 않는다. 이미 초록 숫자가 가리키는 칸은 다시 쓰지 않는다.
+export function imagesToRescue(findings) {
+  return new Set(findings.filter(f => f.image && f.status === "추가 확인 필요" && !f.outsidePdf).map(f => f.image.index));
+}
+export function mergeImageRescue(findings, rescued, model) {
+  const value = f => Number(String(f.image?.raw ?? "").replace(/[^\d.]/g, ""));
+  const cellOf = f => f.pdf ? `${f.pdf.tableId}|${f.pdf.page}|${f.pdf.row}|${f.pdf.column}` : null;
+  const taken = new Set(findings.filter(f => f.image && f.status === "충족·일치").map(f => `${f.image.index}|${cellOf(f)}`));
+  const used = new Set();
+  let adopted = 0;
+  for (const f of findings) {
+    if (!f.image || f.status !== "추가 확인 필요" || f.outsidePdf) continue;
+    const v = value(f);
+    if (!Number.isFinite(v)) continue;
+    const candidates = rescued.filter(g => g.image?.index === f.image.index && g.status === "충족·일치" && value(g) === v
+      && !used.has(g) && !taken.has(`${g.image.index}|${cellOf(g)}`));
+    // 같은 값이 여러 칸에서 초록이면 이름이 같은 것을 고르고, 그래도 여럿이면 어느 칸인지 모르므로 회색 그대로 둔다.
+    const sameLabel = candidates.filter(g => g.image.label === f.image.label);
+    const pick = candidates.length === 1 ? candidates[0] : sameLabel.length === 1 ? sameLabel[0] : null;
+    if (!pick) continue;
+    used.add(pick); taken.add(`${pick.image.index}|${cellOf(pick)}`);
+    Object.assign(f, { status: "충족·일치", aiConfirmed: true, aiRescue: model, pdf: pick.pdf, expected: pick.expected, difference: pick.difference,
+      image: { ...f.image, label: pick.image.label || f.image.label },
+      detail: `${pick.detail} (처음 AI가 확인하지 못해 ${model}로 그림을 다시 읽었습니다.)` });
+    adopted++;
+  }
+  return adopted;
+}

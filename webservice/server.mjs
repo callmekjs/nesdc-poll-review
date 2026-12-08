@@ -17,7 +17,7 @@ import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, rescueMo
   MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel } from "./lib/ai.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
-import { applyImageReadings, markSiblingImageValues } from "./lib/aiimages.mjs";
+import { applyImageReadings, markSiblingImageValues, imagesToRescue, mergeImageRescue } from "./lib/aiimages.mjs";
 import { IMAGE_LIMITS, collectArticleImages, enlargeForAi, imageType, loadImagesInPage, watchImageResponses } from "./lib/articleimages.mjs";
 import { verifiedNumericLocation } from "./lib/numeric_examples.mjs";
 import { createLogin, passwordProblem } from "./lib/auth.mjs";
@@ -419,6 +419,16 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
       findings.push(...checkedImages.findings);
       suggestion.imageCheck = { state: imageRead.state, model: imageRead.model, usage: imageRead.usage, reason: imageRead.reason, ...checkedImages.stats };
     }
+    // 그림 다시 읽기(2026-12-08): 회색 그림 숫자가 남은 그림만 gpt-5로 다시 읽어, 초록이 된 숫자만 받아들인다(아래 숫자 다시 묻기와 동시에).
+    const imageRescueModel = article.images?.length && imageRead.state === "used" ? rescueModel(imageRead.model) : null;
+    const rescueImages = imageRescueModel ? imagesToRescue(findings) : new Set();
+    const imageRescue = rescueImages.size ? timed("ai_image_rescue", async () => {
+      const again = await readImagesWithAi(aiArticle, imageFiles, pdfs, surveyInfo, { model: imageRescueModel, only: rescueImages });
+      if (again.state !== "used") return { state: again.state, model: imageRescueModel, images: rescueImages.size, adopted: 0, reason: again.reason, usage: again.usage };
+      const copies = article.images.filter(image => rescueImages.has(image.index)).map(image => ({ ...image }));
+      const reread = applyImageReadings(copies, again.answers, pdfs, article.text, spans);
+      return { state: "used", model: imageRescueModel, images: rescueImages.size, usage: again.usage, rescued: reread.findings };
+    }).catch(error => ({ state: "unavailable", model: imageRescueModel, images: rescueImages.size, adopted: 0, reason: String(error.message || error) })) : null;
     // AI가 고른 칸의 값이 기사 숫자와 같으면 초록(AI 확인). 다르면 회색, 단 프로그램이 줄·칸을 직접 확인한 경우만 빨강(D2).
     const checked = applyAiCellPicks(findings, confirm.picks, confirm.tables, article.text);
     suggestion.numberCheck = { state: confirm.state, model: confirm.model, asked: confirm.asked, failed: confirm.failed || 0,
@@ -429,6 +439,11 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
       const again = await timed("ai_rescue", () => confirmNumbersWithAi(aiArticle, findings, pdfs, { model: rescue }));
       const rescued = again.state === "used" ? applyAiCellPicks(findings, again.picks, again.tables, article.text, { allowRed: false, rescue }) : null;
       suggestion.numberRescue = { state: again.state, model: rescue, asked: again.asked, failed: again.failed || 0, usage: again.usage, reason: again.reason, ...(rescued || {}) };
+    }
+    if (imageRescue) {
+      const { rescued, ...info } = await imageRescue;
+      suggestion.imageRescue = { ...info, adopted: rescued ? mergeImageRescue(findings, rescued, info.model) : 0 };
+      if (suggestion.imageCheck && suggestion.imageRescue.adopted) suggestion.imageCheck.confirmed = (suggestion.imageCheck.confirmed || 0) + suggestion.imageRescue.adopted;
     }
     if (numeric.length) {
       suggestion.suggestions.push(...numeric);

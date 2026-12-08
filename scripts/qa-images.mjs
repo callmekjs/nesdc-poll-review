@@ -18,7 +18,8 @@ const reuse = arg("--reuse") ? JSON.parse(readFileSync(join(root, arg("--reuse")
 const reviewModel = arg("--model") || "gpt-5-mini", judge = arg("--judge") || "gpt-5.5", out = join(root, arg("--out") || "tmp/qa-images.json");
 
 const { readImagesWithAi, withModel } = await import("../webservice/lib/ai.mjs");
-const { applyImageReadings } = await import("../webservice/lib/aiimages.mjs");
+const { applyImageReadings, imagesToRescue, mergeImageRescue } = await import("../webservice/lib/aiimages.mjs");
+const { rescueModel } = await import("../webservice/lib/ai.mjs");
 const { enlargeForAi, imageType } = await import("../webservice/lib/articleimages.mjs");
 const { surveyProfile, surveySpans } = await import("../webservice/lib/surveys.mjs");
 const { launchBrowser } = await import("../webservice/lib/browser.mjs");
@@ -90,7 +91,19 @@ for (const c of CASES) {
   const read = reused ? { answers: reused } : await withModel(reviewModel, () => readImagesWithAi({ ...saved.article, images }, files, pdfs, null));
   const seconds = (performance.now() - started) / 1000;
   const checked = applyImageReadings(images, read.answers, pdfs, saved.article.text, spans);
-  console.log(`${c.name}: 그림 ${files.length}장 · ${seconds.toFixed(1)}초 · ${JSON.stringify(checked.stats)}`);
+  // --rescue: 서버처럼 회색이 남은 그림만 더 좋은 모델로 다시 읽어 초록만 받아들인다(2026-12-08).
+  let rescue = null;
+  const rescueWith = process.argv.includes("--rescue") ? rescueModel(reviewModel) : null;
+  const only = rescueWith ? imagesToRescue(checked.findings) : new Set();
+  if (only.size) {
+    const t0 = performance.now();
+    const again = await readImagesWithAi({ ...saved.article, images }, files, pdfs, null, { model: rescueWith, only });
+    const copies = images.filter(image => only.has(image.index)).map(image => ({ ...image }));
+    const adopted = again.state === "used" ? mergeImageRescue(checked.findings, applyImageReadings(copies, again.answers, pdfs, saved.article.text, spans).findings, rescueWith) : 0;
+    rescue = { model: rescueWith, images: only.size, adopted, seconds: (performance.now() - t0) / 1000, state: again.state };
+    checked.stats.confirmed += adopted;
+  }
+  console.log(`${c.name}: 그림 ${files.length}장 · ${seconds.toFixed(1)}초 · ${JSON.stringify(checked.stats)}${rescue ? ` · 다시 읽기 ${JSON.stringify(rescue)}` : ""}`);
   results.push({ ...c, url: saved.article.url, seconds, pdfs, files, images, answers: read.answers, glanced: read.glanced, findings: checked.findings, stats: checked.stats });
 }
 await browser.close();

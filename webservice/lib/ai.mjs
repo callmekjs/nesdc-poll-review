@@ -270,8 +270,10 @@ export const pageReadLimitMs = () => limitFrom("NESDC_AI_PAGE_LIMIT_MS", 90000);
 // 비율·소수 숫자는 '○'로 가려 보낸다(표본 수·날짜 같은 정수는 조사 구분에 쓰이므로 둔다).
 export const hidePercents = text => text == null ? text
   : String(text).replace(/\d+(?:[.,]\d+)?\s*(?:%\s*(?:[pP]|포인트)?|％|퍼센트(?:\s*포인트)?)/g, "○%").replace(/\d+\.\d+/g, "○");
-export async function readImagesWithAi(article, images, pdfs, surveys = null) {
-  const model = currentModel();
+// { model, only }: 다시 읽기(2026-12-08)는 더 좋은 모델로 회색이 남은 그림(only: 그림 번호 Set)만 읽고, 훑어보기는 건너뛴다(이미 숫자 그림으로 확인됨).
+export async function readImagesWithAi(article, images, pdfs, surveys = null, { model: chosen = null, only = null } = {}) {
+  const model = chosen || currentModel();
+  if (only) images = (images || []).filter(image => only.has(image.index));
   const apiKey = process.env.OPENAI_API_KEY;
   if (!images?.length) return { state: "skipped", model, answers: [] };
   // 대조할 결과표가 없으면 그림을 AI에게 보내지 않는다(비용·시간 절약).
@@ -284,12 +286,13 @@ export async function readImagesWithAi(article, images, pdfs, surveys = null) {
   let lastError = "", glanced = 0;
   // 그림 하나에 쓰는 시간 상한(2026-12-05 속도: 알파경제 17392 그림 하나가 102초로 검토 전체를 붙잡았다).
   // 훑어보기와 읽기를 합쳐 이 시간 안에 못 끝낸 그림은 '시간 초과'로 두고 회색(직접 확인)으로 남긴다. 빨강은 만들지 않는다.
-  const limitMs = imageReadLimitMs();
+  // 다시 읽기는 회색을 초록으로 바꿀 기회일 뿐이므로 60초 안에 못 끝내면 회색 그대로 둔다(검토가 너무 길어지지 않게).
+  const limitMs = only ? Math.min(imageReadLimitMs(), 60000) : imageReadLimitMs();
   const compact = process.env.NESDC_AI_IMAGE_COMPACT !== "0";
   const answers = await Promise.all(images.map(async image => {
     const signal = AbortSignal.timeout(limitMs);
     try {
-      const look = await glanceImage(image, { apiKey, model, usage, signal });
+      const look = only ? null : await glanceImage(image, { apiKey, model, usage, signal });
       if (signal.aborted) return { index: image.index, state: "timeout" };
       if (look && !look.numbers) { glanced++; return { index: image.index, state: "ok", poll: "unclear", source_text: "", values: [], glance: "no_numbers" }; }
       const context = { caption: hidePercents(image.caption), alt: hidePercents(image.alt), own_poll_names: ownNames, tables: promptTables,
