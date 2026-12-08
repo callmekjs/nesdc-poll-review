@@ -74,6 +74,7 @@ button.armed{color:#fff!important;background:#c62828!important;border-radius:4px
 // 웹 배포 로그인(2026-11-21): 로그인을 쓰는 서버면 로그아웃 버튼을 보이고, 로그인이 만료되면(401) 로그인 화면으로 보낸다.
 (() => {
   const plainFetch = window.fetch.bind(window);
+  window.__plainFetch = plainFetch; // 행동 기록 전송용(401이어도 로그인 화면으로 보내지 않음)
   window.fetch = async (...args) => {
     const response = await plainFetch(...args);
     if (response.status === 401 && response.headers.get('content-type')?.includes('json')) {
@@ -88,13 +89,14 @@ button.armed{color:#fff!important;background:#c62828!important;border-radius:4px
   let loadedRevision = null;
   const checkVersion = () => plainFetch('/api/version', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(v => {
     if (!v?.revision) return;
-    if (loadedRevision === null) { loadedRevision = v.revision; return; }
+    if (loadedRevision === null) { loadedRevision = window.__revision = v.revision; return; }
     if (v.revision !== loadedRevision && !document.getElementById('newVersionBar')) {
       const bar = document.createElement('div');
       bar.id = 'newVersionBar'; bar.setAttribute('role', 'alert');
       bar.style.cssText = 'position:sticky;top:0;z-index:50;background:#1f5aa6;color:#fff;padding:9px 14px;font-size:14px;display:flex;gap:12px;align-items:center;justify-content:center';
       bar.innerHTML = '<span>새 버전이 배포되었습니다. 새로고침하면 바뀐 화면과 판정을 쓸 수 있습니다.</span><button type="button" style="font:inherit;padding:4px 12px;border:0;border-radius:4px;background:#fff;color:#1f5aa6;cursor:pointer">새로고침</button>';
-      bar.querySelector('button').onclick = () => location.reload();
+      bar.querySelector('button').onclick = () => { window.logActivity?.('reload_prompt', { from: loadedRevision, to: v.revision, clicked: true }); window.flushActivity?.(true); location.reload(); };
+      window.logActivity?.('reload_prompt', { from: loadedRevision, to: v.revision });
       document.body.prepend(bar);
     }
   }).catch(() => {});
@@ -587,6 +589,67 @@ $('pdfFitBtn').onclick=()=>{pdfFit=true;renderPdf()};
 let resizeTimer=null;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(pdfFit&&pdfDoc)renderPdf()},200)});
 </script>
 <script src="/accuracy.js"></script>
-<script type="module">import { groupSurveyFiles } from "/surveygroups.mjs";window.groupSurveyFiles=groupSurveyFiles;renderSurveyInputs();</script>
+<script type="module">import { groupSurveyFiles } from "/surveygroups.mjs";window.groupSurveyFiles=groupSurveyFiles;renderSurveyInputs();
+// ── 담당자 행동 기록(2026-12-08) ── 화면에는 아무것도 보이지 않는다. 5초마다 서버로 보내고, Claude가 의견 전용 열쇠로 읽는다.
+// 보내기에 실패해도 검토 흐름에는 영향이 없다(다음에 이어서 보냄, 쌓인 것은 최대 300건).
+// 설계 docs/superpowers/specs/2026-12-08-activity-watch-design.md
+(() => {
+  const session = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+  let queue = [], lastPdf = { key: '', at: 0 };
+  const send = (events, beacon) => {
+    const body = JSON.stringify({ session, events });
+    if (beacon && navigator.sendBeacon) return navigator.sendBeacon('/api/activity', new Blob([body], { type: 'application/json' }));
+    return (window.__plainFetch || fetch)('/api/activity', { method: 'POST', headers: { 'content-type': 'application/json' }, body, keepalive: true })
+      .then(r => { if (!r.ok) throw Error(); }).catch(() => { queue = [...events, ...queue].slice(-300); });
+  };
+  window.flushActivity = (beacon = false) => { if (!queue.length) return; const events = queue.splice(0, 100); send(events, beacon); };
+  window.logActivity = (type, detail = {}, reviewId = null) => { try { queue.push({ type, detail, review_id: reviewId || undefined }); if (queue.length > 300) queue = queue.slice(-300); } catch {} };
+  setInterval(() => window.flushActivity(), 5000);
+  // 화면 열림: 버전 확인(위 스크립트)이 끝날 시간을 조금 기다렸다 남긴다.
+  setTimeout(() => window.logActivity('page_open', { revision: window.__revision || '' }), 1500);
+  addEventListener('pagehide', () => window.flushActivity(true));
+  addEventListener('error', e => window.logActivity('ui_error', { message: String(e.message || e.error || '').slice(0, 200) }));
+  addEventListener('unhandledrejection', e => window.logActivity('ui_error', { message: String(e.reason?.message || e.reason || '').slice(0, 200) }));
+  const colorCounts = list => { const c = { green: 0, red: 0, gray: 0, purple: 0 };
+    for (const f of list) { if (f.status === '충족·일치') c.green++; else if (f.status === '수치 불일치' || f.status === '내용 불일치') c.red++; else if (outsidePdf(f) || f.status === '비해당') c.purple++; else c.gray++; } return c; };
+  const resultDetail = (d, extra = {}) => ({ number: d.registration_number, numbers: (d.group?.members || []).map(m => m.registration_number).filter(Boolean),
+    url: d.article?.url || '', counts: colorCounts((d.findings || []).filter(f => !f.image)), image: colorCounts((d.findings || []).filter(f => f.image)),
+    model: d.ai?.model, preview: Boolean(d.preview), ...extra });
+  // 검토 요청·담당자 수정·의견: fetch를 지켜본다(요청과 결과는 그대로 돌려준다).
+  const watchedFetch = window.fetch;
+  window.fetch = async (input, init = {}) => {
+    const url = typeof input === 'string' ? input : input?.url || '', method = (init.method || 'GET').toUpperCase();
+    let body = null; try { body = init.body && typeof init.body === 'string' ? JSON.parse(init.body) : null; } catch {}
+    const started = Date.now();
+    if (method === 'POST' && url === '/api/reviews' && body) window.logActivity('review_start', { url: body.url || '', surveys: (body.surveys || []).length || 1,
+      files: (body.surveys || []).flatMap(s => Object.values(s || {}).map(f => f?.name).filter(Boolean)).slice(0, 12), paste: Boolean(body.articleText), kind: body.kind, model: body.model || '기본' });
+    const response = await watchedFetch(input, init);
+    try {
+      if (method === 'POST' && url === '/api/reviews') {
+        const d = await response.clone().json();
+        if (response.ok) window.logActivity('review_done', resultDetail(d, { seconds: Math.round((Date.now() - started) / 1000), ids: (d.group?.members || [{ id: d.id }]).map(m => m.id) }), d.id);
+        else window.logActivity('review_error', { message: String(d.error || response.status).slice(0, 300), url: body?.url || '' });
+      } else if (method === 'POST' && /^\/api\/reviews\/[^/]+\/feedback$/.test(url)) {
+        window.logActivity('correction', { finding: body?.finding_id, status: body?.corrected_status, ok: response.ok }, url.split('/')[3]);
+      } else if (method === 'POST' && /^\/api\/reviews\/[^/]+\/notes$/.test(url)) {
+        const d = response.ok ? null : await response.clone().json().catch(() => ({}));
+        window.logActivity('note', { ok: response.ok, finding: body?.finding_id, text: String(body?.text || '').slice(0, 40), error: d?.error }, url.split('/')[3]);
+      }
+    } catch {}
+    return response;
+  };
+  // 화면 동작: 원래 함수를 감싸 기록만 더한다.
+  const wrap = (name, before) => { const original = window[name]; if (typeof original !== 'function') return;
+    window[name] = function (...args) { try { before(...args); } catch {} return original.apply(this, args); }; };
+  wrap('selectFinding', (id, clicked) => { if (!clicked || !current) return; const f = current.findings.find(x => x.id === id);
+    window.logActivity('select', { finding: id, item: f?.item, status: outsidePdf(f || {}) ? 'PDF에 없음' : f?.status,
+      quote: f?.article?.quote ? String(f.article.quote).slice(0, 60) : f?.image ? `그림 ${f.image.index + 1}: ${f.image.label || ''} ${f.image.raw}` : '' }, current.id); });
+  wrap('openSurveyTab', id => { const m = (current?.group?.members || []).find(x => x.id === id); window.logActivity('tab', { number: m?.registration_number }, id); });
+  wrap('renderPdf', () => { const role = $('pdfRole')?.value, key = `${current?.id}/${role}/${pdfPage}`, now = Date.now();
+    if (key === lastPdf.key && now - lastPdf.at < 1000) return; lastPdf = { key, at: now }; window.logActivity('pdf_view', { role, page: pdfPage }, current?.id); });
+  // 지난 검토 열기: 기록 목록 단추
+  document.addEventListener('click', e => { const b = e.target.closest?.('.history-item'); if (b) window.logActivity('review_open', { number: b.textContent.trim().slice(0, 40) }, b.dataset.id); }, true);
+})();
+</script>
 </body>
 </html>
