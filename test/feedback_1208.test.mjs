@@ -123,4 +123,17 @@ const bump = (text, near, quote, to) => { const i = text.indexOf(quote, text.ind
   const c = load("dt17395"), f = review(c);
   assert.equal(at(f, c.article, "‘잘하고 있다’가 지난주(186차)보다", "43.5%").status, GREEN);
 }
+// 5) "여론조사꽃의 이번 조사에서" 단락부터 다시 이번 조사(앞 갤럽 단락의 '다른 조사'를 잇지 않음), 뜻 단어 나열 이어받기
+{
+  const c = load("wiki1140_17395"), f = review(c);
+  for (const [near, q] of [["인천·경기는 55.1%", "55.1%"], ["대구·경북은 69.9%", "69.9%"], ["부산·울산·경남은 61.0%", "61.0%"], ["30대가 63.9%", "63.9%"], ["70세 이상이 60.3%", "60.3%"]]) {
+    const x = at(f, c.article, near, q);
+    assert.equal(x.status, GREEN, `${q}: ${x.detail}`);
+    assert.equal(x.pdf.column, "잘못하고있다");
+    // 숫자를 바꾸면 초록도 빨강도 아니다(이어받은 연결은 맞을 때만 초록)
+    const t = bump(c.article, near, q, (parseFloat(q) + 1).toFixed(1) + "%");
+    const y = at(review(c, t), t, near.replace(q, (parseFloat(q) + 1).toFixed(1) + "%"), (parseFloat(q) + 1).toFixed(1) + "%");
+    assert.notEqual(y.status, GREEN, q); assert.notEqual(y.status, RED, q);
+  }
+}
 console.log("feedback_1208 ok");

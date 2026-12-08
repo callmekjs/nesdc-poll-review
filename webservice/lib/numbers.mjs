@@ -1704,9 +1704,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         // "진보층에서 65%"·"중도층은 46%"처럼 집단 이름과 숫자 사이에 조사만 있어도 된다.
         const groupLed = p => rows.some(r => r.end <= p && p - r.end <= 4 && /^\(?(?:은|는|이|가|도|에서|에선|에서는|의)?\(?$/.test(compact.slice(r.end, p)));
         const cleanSpan = (a, b, m) => !meanings.some(o => o !== m && o.start >= a && o.end <= b) && !columns.some(c => c.start >= a && c.end <= b);
+        // (2026-12-08 위키트리 "서울은 부정 평가가 63.5%, 인천·경기는 55.1%, …, 부산·울산·경남은 61.0%") 나열 첫 숫자는 집단 이름 대신
+        // 뜻 단어에 조사만 끼고 바로 붙어 있어도 된다(그 뜻 단어의 바로 앞에 집단 이름이 있을 때).
+        const headOf = (m, p) => /^(?:은|는|이|가|도|에서|에선|에서는|의)?$/.test(compact.slice(m.end, p)) && rows.some(r => r.end <= m.start && m.start - r.end <= 4);
         const carriedBefore = !said && !saidAfter && row && groupLed(nPos) && meanings.filter(m => m.start >= sStart && m.end <= nPos && nPos - m.end <= 160
           && realBetween.some(p => p >= m.end && p < nPos)
-          && realBetween.filter(p => p >= m.end && p < nPos).every(groupLed) && cleanSpan(m.end, nPos, m)).at(-1);
+          && realBetween.filter(p => p >= m.end && p < nPos).every(p => groupLed(p) || headOf(m, p)) && cleanSpan(m.end, nPos, m)).at(-1);
         // 뜻 단어가 나열 끝에 오는 경우("70대 이상(38%)과 60대(36%), 30대(33%)는 30%대 지지율", "중도층은 46%, 보수층은 16%의 지지도").
         // 뒤쪽 숫자들도 모두 집단 이름이 앞에 붙어 있어야 하고, 마지막 숫자는 조사만 끼고 그 단어에 붙어 있어야 한다.
         const carriedAfter = !said && !saidAfter && !carriedBefore && row && groupLed(nPos) && meanings.find(m => {
@@ -2187,8 +2190,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     });
     const ownDate = text => [...text.matchAll(/(?:\d{1,2}\s*월\s*)?\d{1,2}\s*(?:일?\s*[~～∼〜\-–]|일\s*(?:부터|에서))\s*(?:\d{1,2}\s*월\s*)?\d{1,2}\s*일/g)]
       .some(m => compareSurveyDate(m[0].replace(/일\s*에서/, "일부터"), pdfs)?.ok);
-    const paraState = new Map();
+    const paraState = new Map(), paraLabel = new Map();
     let state = null, otherLabel = "";
+    // (2026-12-08 위키트리 여론조사꽃 17395) 다른 조사(갤럽 1000명) 단락 뒤 "여론조사꽃의 이번 조사에서 …"처럼 단락 첫 문장이
+    // 이번 조사 기관·의뢰자 이름과 '이번 조사'를 함께 말하고 다른 날짜가 없으면, 그 단락부터 다시 이번 조사다.
+    const ownLead = k => !otherDateSentences.has(k) && /이번\s*(?:조사|여론조사)/.test(articleText.slice(sentences[k].start, sentences[k].end))
+      && ownNames.some(name => squeeze(articleText.slice(sentences[k].start, sentences[k].end)).includes(name));
     for (const p of paragraphs) {
       const ks = sentences.map((s, k) => s.paragraph === p ? k : -1).filter(k => k >= 0);
       const text = articleText.slice(sentences[ks[0]].start, sentences[ks.at(-1)].end);
@@ -2196,8 +2203,9 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         && ks.includes(sentenceAt(n.index)) && otherDateSentences.has(sentenceAt(n.index)));
       const ownSample = numbers.some(n => n.unit === "명" && n.value === registeredSample && ks.includes(sentenceAt(n.index)));
       if (otherSample) { state = "other"; otherLabel = `${otherSample.raw} 대상`; }
-      else if (ownSample || ownDate(text) || ownTopic(text)) state = "own";
+      else if (ownSample || ownDate(text) || ownTopic(text) || ownLead(ks[0])) state = "own";
       paraState.set(p, state);
+      paraLabel.set(p, otherLabel);
     }
     // 숫자 앞(같은 문장)에 이번 결과표의 칸 이름(정당 이름 등)이 있으면 이번 조사 숫자일 수 있다("진보층의 민주당 지지도는 … 53.8%",
     // "국민의힘은 55.9%"). 이런 숫자는 그대로 두어 AI 확인으로 넘긴다.
@@ -2211,7 +2219,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       // "혁신당 지지도는 최근 리얼미터 조사에서 8.5%"처럼 문장이 이번 조사 기관·의뢰자를 직접 말하고 다른 날짜가 없으면 이번 조사 숫자일 수 있다.
       if (!otherDateSentences.has(at) && ownNames.some(name => squeeze(articleText.slice(sentences[at].start, sentences[at].end)).includes(name))) return;
       results[k] = { ...f, status: "추가 확인 필요", comparisonReason: "other_survey",
-        detail: `기간·표본이 다른 조사(${otherLabel})를 설명하는 단락의 수치로 보여 이번 조사 PDF와 대조하지 않았습니다. (참고: ${f.detail})` };
+        detail: `기간·표본이 다른 조사(${paraLabel.get(sentences[at].paragraph)})를 설명하는 단락의 수치로 보여 이번 조사 PDF와 대조하지 않았습니다. (참고: ${f.detail})` };
     });
   }
   for (const later of aiPageLater) {
