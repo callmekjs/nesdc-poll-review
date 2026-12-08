@@ -91,6 +91,9 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
       // AI가 줄과 칸을 뒤바꿔 적은 경우(2026-12-06 이데일리 추이 그림: 줄 '더불어민주당', 칸 '8월'): 칸 자리에 시점 이름이 있고
       // 줄 자리 이름이 그 표의 칸 이름이면 서로 바꾼다.
       if (table && /\d{1,2}\s*월/.test(column) && !table.columns.includes(column) && table.columns.includes(picked)) [picked, column] = [column, picked];
+      // 표를 못 고른 경우도 같다(2026-12-08 뉴스1 리얼미터 추이 그림: 줄 '더불어민주당', 칸 '11월 4주', 표 -1).
+      // 칸 자리가 시점 이름뿐이고 줄 자리 이름이 어느 표의 칸 이름이면 서로 바꾼다.
+      else if (!table && /^\s*(?:20\d{2}\s*년\s*)?\d{1,2}\s*월/.test(column) && !allColumns.includes(column) && allColumns.includes(picked)) [picked, column] = [column, picked];
       // 고른 표에 '전체' 줄이 없으면(2026-12-02 톱스타: 줄 이름이 깨진 10쪽 '정당지지도 추이'), 제목이 서로 포함되는
       // 다른 표 중 '전체' 줄에 그 칸이 있는 표가 딱 하나면 그 표로 대조한다(값이 같을 때만 초록인 것은 그대로).
       if (table && isTotalRow(picked) && !table.rows.some(name => isTotalRow(name))) {
@@ -146,6 +149,18 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
     }).slice(0, MAX_VALUES_PER_IMAGE);
     const used = new Map();
     for (const { cell } of readings) if (cell) used.set(cellKey(cell), (used.get(cellKey(cell)) || 0) + 1);
+    // 두 조사를 나란히 실은 그림(2026-12-08 디지털타임스: 여론조사꽃 전화면접 15.1·28.4… 와 ARS 24.8·13.0…가 같은 칸을 가리킴).
+    // 같은 칸을 가리키는 숫자가 둘씩인 칸이 셋 이상이고, 그 칸마다 '값이 같은 숫자'가 꼭 하나씩이면, 같은 쪽은 이번 조사 값,
+    // 다른 쪽은 함께 실린 다른 조사 값으로 본다. 한 칸이라도 그렇지 않으면 지금처럼 모두 회색.
+    const pairedOwn = new Set(), pairedOther = new Set();
+    {
+      const byCell = new Map();
+      readings.forEach((r, k) => { if (r.cell && used.get(cellKey(r.cell)) > 1) byCell.set(cellKey(r.cell), [...(byCell.get(cellKey(r.cell)) || []), k]); });
+      const groups = [...byCell.values()];
+      const clean = groups.length >= 3 && groups.every(ks => ks.length === 2 && ks.filter(k => readings[k].cell.value === readings[k].value).length === 1);
+      // 일곱 칸이 모두 한쪽만 정확히 같은 것은 우연이 아니므로, 이번 조사 그림인지 불분명(unclear)한 그림에도 쓴다.
+      if (clean && image.pollScope !== "other") for (const ks of groups) for (const k of ks) (readings[k].cell.value === readings[k].value ? pairedOwn : pairedOther).add(k);
+    }
     readings.forEach(({ item, value, table, row, column, cell, past }, k) => {
       stats.values++;
       const raw = clean(item.raw), label = clean(item.label).slice(0, 40);
@@ -170,7 +185,11 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
         finding.expected = cell.raw;
         finding.difference = Number(Math.abs(cell.value - value).toFixed(10));
         const same = cell.value === value;
-        if (same && image.pollScope === "own" && used.get(cellKey(cell)) === 1) {
+        if (pairedOther.has(k)) {
+          stats.unusable++;
+          Object.assign(finding, { pdf: null, expected: undefined, difference: undefined, outsidePdf: true, comparisonReason: "other_survey",
+            detail: `${name}: 같은 그림에 함께 실린 다른 조사의 값으로 보입니다. 같은 항목의 이번 조사 값(${cell.raw})은 그림의 다른 숫자와 정확히 일치합니다. 이번 PDF로는 확인할 수 없습니다.` });
+        } else if (same && ((image.pollScope === "own" && used.get(cellKey(cell)) === 1) || pairedOwn.has(k))) {
           Object.assign(finding, { status: "충족·일치", aiConfirmed: true,
             detail: `AI 그림 확인 일치: ${name} ↔ 결과통계표 ${where} ${cell.raw}. AI가 그림을 읽고 칸을 고른 뒤, 프로그램이 그 칸의 값이 같음을 확인했습니다.` });
           stats.confirmed++;

@@ -31,6 +31,9 @@ const CASES = [
   { name: "뉴스1(숫자 48개·초록 0)", dir: "auto-20261202-194920-68824c80/사례_17383_17abb165" },
 ];
 
+// --dirs 꾸러미/사례,꾸러미/사례 로 다른 사례 묶음을 점검한다(2026-12-08).
+if (arg("--dirs")) CASES.splice(0, CASES.length, ...arg("--dirs").split(",").map(dir => ({ name: dir.split("/").pop(), dir })));
+
 function pdfExtractRaw(raw) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.env.PYTHON || "python", [join(web, "extract_pdf.py")], { windowsHide: true, env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
@@ -47,7 +50,10 @@ function tablesText(statistics) {
     const key = `${v.page}|${v.table_index ?? 0}|${v.table_title || ""}`;
     const t = tables.get(key) || { page: v.page, title: v.table_title || "", columns: [], rows: new Map() };
     if (!t.columns.includes(v.column_label)) t.columns.push(v.column_label);
-    const row = t.rows.get(v.row_label) || {}; row[v.column_label] = v.raw; t.rows.set(v.row_label, row); tables.set(key, t);
+    // 같은 이름 줄이 여러 묶음에 나오면(연령 18/20대 → 남성 18/20대 …) 덮어쓰지 않고 "18/20대 #2"처럼 순서를 붙인다(2026-12-08).
+    let name = v.row_label, n = 1;
+    while (t.rows.get(name)?.[v.column_label] !== undefined) name = `${v.row_label} #${++n}`;
+    const row = t.rows.get(name) || {}; row[v.column_label] = v.raw; t.rows.set(name, row); tables.set(key, t);
   }
   return [...tables.values()].map(t => `■ ${t.page}쪽 「${t.title}」 열: ${t.columns.join(" | ")}\n` + [...t.rows.entries()].map(([row, cells]) => `${row}: ${t.columns.map(c => cells[c] ?? "-").join(" | ")}`).join("\n")).join("\n");
 }

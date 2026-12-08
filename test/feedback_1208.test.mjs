@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { reviewSources } from "../webservice/lib/review.mjs";
 import { surveyProfile } from "../webservice/lib/surveys.mjs";
 import { applyImageReadings } from "../webservice/lib/aiimages.mjs";
+import { buildAiTables } from "../webservice/lib/aicells.mjs";
 
 const dir = join(import.meta.dirname, "fixtures", "feedback-1208");
 const load = name => JSON.parse(readFileSync(join(dir, `${name}.json`), "utf8"));
@@ -135,5 +136,35 @@ const bump = (text, near, quote, to) => { const i = text.indexOf(quote, text.ind
     const y = at(review(c, t), t, near.replace(q, (parseFloat(q) + 1).toFixed(1) + "%"), (parseFloat(q) + 1).toFixed(1) + "%");
     assert.notEqual(y.status, GREEN, q); assert.notEqual(y.status, RED, q);
   }
+}
+// 6) 그림: 표를 못 고르고 줄·칸을 뒤바꿔 적은 이번 주 값(뉴스1 리얼미터), 두 조사를 나란히 실은 그림(디지털타임스 여론조사꽃)
+{
+  const c = load("news1_17393");
+  const images = [{ index: 0, caption: "정당 지지도 추이", alt: "" }];
+  const v = (raw, party, week) => ({ raw, label: `${party} ${week}`, row: party, column: week, table_id: -1, poll_name: "" });
+  const answers = [{ index: 0, state: "ok", poll: "own", values: [v("32.2%", "더불어민주당", "12월 1주"), v("42.7%", "국민의힘", "12월 1주"),
+    v("31.8%", "더불어민주당", "11월 4주"), v("11.1%", "무당층", "12월 1주")] }];
+  const { findings } = applyImageReadings(images, answers, c.pdfs, c.article);
+  assert.equal(findings[0].status, GREEN, findings[0].detail);
+  assert.equal(findings[1].status, GREEN, findings[1].detail);
+  assert.equal(findings[2].outsidePdf, true, findings[2].detail);        // 지난주 값은 연보라
+  assert.notEqual(findings[3].status, GREEN); assert.notEqual(findings[3].status, RED);  // 값이 다르면 회색(그림은 빨강 없음)
+}
+{
+  const c = load("dt17395");
+  const images = [{ index: 0, caption: "여론조사꽃 7일자 공표 자료 중 국정수행 평가 그래프", alt: "" }];
+  const cols = ["매우잘하고있다", "잘하는편이다", "잘못하는편이다", "매우잘못하고있다", "잘하고있다", "잘못하고있다", "모름·무응답"];
+  const tableId = buildAiTables(c.pdfs).findIndex(t => /국정운영/.test(t.title));
+  assert.ok(tableId >= 0);
+  const set = (raws, poll) => raws.map((raw, k) => ({ raw, label: `전체 ${cols[k]}`, row: "전체", column: cols[k], table_id: tableId, poll_name: poll }));
+  const own = ["15.1", "28.4", "24.5", "31.3", "43.5", "55.8", "0.7"], ars = ["24.8", "13.0", "11.9", "49.1", "37.9", "61.1", "1.1"];
+  const run = (a, b) => applyImageReadings(images.map(i => ({ ...i })), [{ index: 0, state: "ok", poll: "own", values: [...set(a, "여론조사꽃"), ...set(b, "여론조사꽃")] }], c.pdfs, c.article).findings;
+  const f = run(own, ars);
+  assert.equal(f.slice(0, 7).filter(x => x.status === GREEN).length, 7, f[0].detail);
+  assert.equal(f.slice(7).filter(x => x.outsidePdf && x.status !== GREEN && x.status !== RED).length, 7, f[7].detail);
+  // 한 칸이라도 이번 조사 값이 어긋나면(변조) 묶음 규칙을 쓰지 않는다: 초록 0
+  const g = run(["15.1", "28.4", "24.5", "31.3", "43.5", "55.8", "0.8"], ars);
+  assert.equal(g.filter(x => x.status === GREEN).length, 0);
+  assert.equal(g.filter(x => x.status === RED).length, 0);
 }
 console.log("feedback_1208 ok");
