@@ -8,7 +8,8 @@ export const FEEDBACK_TOKEN_HASHES = [
 ];
 
 // 열쇠로 새 의견 수와 꾸러미를 받고, 저장한 의견을 확인한다.
-const ROUTES = new Set(["GET /api/notes/counts", "POST /api/feedback-bundle", "POST /api/feedback-bundle/received"]);
+// 2026-12-08: 담당자 행동 기록 읽기와 의견 없는 검토 꾸러미(실시간 지켜보기, scripts/watch-activity.mjs)도 연다.
+const ROUTES = new Set(["GET /api/notes/counts", "POST /api/feedback-bundle", "POST /api/feedback-bundle/received", "GET /api/activity", "POST /api/review-bundle"]);
 
 export function allowedHashes() {
   const extra = String(process.env.FEEDBACK_TOKEN_SHA256 || "").split(",").map(s => s.trim().toLowerCase());
