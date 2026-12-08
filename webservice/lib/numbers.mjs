@@ -893,6 +893,7 @@ const MONTHLY_PAGE = /\d{1,2}\s*월\s*(?:\([^()]*\)\s*)?통합/;
 const MONTHLY_CUE = /통합|월간|월별|월\s*평균/;                              // 기사가 통합 값을 말하는 문장
 const RANGE_AFTER = /^\s*(?:[초중후]\s*반|[~～∼〜–]\s*\d)/;              // "40% 초반대", "39%~41%"의 앞 값
 const RANGE_BEFORE = /\d\s*(?:%\s*[~～∼〜–\-]|[~～∼〜–])\s*$/;          // "39%~41%"·"39~41%"의 뒤 값
+const AUX_TIGHT = /^(?:은|는|이|가|도)?(?:전주|지난주|직전조사|직전|전월|지난달|전주보다|지난주보다|전주대비|지난주대비)?\d+(?:\.\d+)?%?p(?:포인트)?(?:내린|오른|하락한|상승한|떨어진|낮아진|높아진|빠진|반등한|급락한|급등한|증가한|감소한|줄어든|늘어난|만회한|이탈한|이탈해|내려|올라|하락해|상승해|떨어져|빠져|줄어|늘어)$/;
 const CHANGE_CUE = /하락|상승|증가|감소|올랐|내렸|떨어|늘었|줄었|오른|내린|반등|급등|급락/;
 
 const REASON_CONTINUE = /뒤를\s*이|뒤따|이어|순으로|순이었|순이다|다음으로/;
@@ -1623,7 +1624,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         const rowLed = p => rows.some(r => r.end <= p && p - r.end <= 2);
         const listed = row && row.start > Math.max(...real) && nPos - row.end <= 2 && real.every(rowLed);
         if (nPos - nearest.end <= 40 && !between.length) column = nearest;
-        else if (nPos - nearest.end <= 40 && !real.length) { column = nearest; columnVia = "aux"; }
+        else if (nPos - nearest.end <= 40 && !real.length) {
+          column = nearest;
+          // "국민의힘은 1.3%p 내린 25.8%"(2026-12-08 디지털타임스 — 실제 27.1): 이름과 숫자 사이가 '증감 값 + 오르내림 말'뿐이면
+          // 확실한 연결이다(틀리면 빨강). 그 밖의 증감 값 끼임은 지금처럼 맞을 때만 초록.
+          columnVia = AUX_TIGHT.test(compact.slice(nearest.end, nPos)) ? "before" : "aux";
+        }
         else if (nPos - nearest.end <= 40 && row && row.start > Math.max(...between)) { column = nearest; columnVia = "list"; }
         else if (real.length && listed) { column = nearest; columnVia = "list"; }
       }
