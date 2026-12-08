@@ -161,6 +161,12 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
       // 일곱 칸이 모두 한쪽만 정확히 같은 것은 우연이 아니므로, 이번 조사 그림인지 불분명(unclear)한 그림에도 쓴다.
       if (clean && image.pollScope !== "other") for (const ks of groups) for (const k of ks) (readings[k].cell.value === readings[k].value ? pairedOwn : pairedOther).add(k);
     }
+    // 이번 조사 그림인지 불분명한 그림(2026-12-08 디지털타임스: 한 기사·두 조사 검토에서 두 조사가 함께 실린 그림)이라도,
+    // 같은 표의 서로 다른 칸 4개 이상이 그림 숫자와 정확히 같으면 우연이 아니므로 그 숫자들은 이번 조사 값으로 본다(맞는 숫자만 초록).
+    if (image.pollScope === "unclear") {
+      const exact = readings.map((r, k) => ({ r, k })).filter(({ r }) => r.cell && r.cell.value === r.value && used.get(cellKey(r.cell)) === 1);
+      if (exact.length >= 4 && new Set(exact.map(({ r }) => r.table)).size === 1) for (const { k } of exact) pairedOwn.add(k);
+    }
     readings.forEach(({ item, value, table, row, column, cell, past }, k) => {
       stats.values++;
       const raw = clean(item.raw), label = clean(item.label).slice(0, 40);

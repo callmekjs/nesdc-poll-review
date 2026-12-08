@@ -167,4 +167,26 @@ const bump = (text, near, quote, to) => { const i = text.indexOf(quote, text.ind
   assert.equal(g.filter(x => x.status === GREEN).length, 0);
   assert.equal(g.filter(x => x.status === RED).length, 0);
 }
+// 7) 한 기사·두 조사 검토(그림이 '불분명'): 같은 표 서로 다른 칸 4개 이상이 정확히 같으면 그 숫자만 초록, 3개 이하면 회색
+{
+  const c = load("dt17395");
+  const tableId = buildAiTables(c.pdfs).findIndex(t => /국정운영/.test(t.title));
+  const cols = ["매우잘하고있다", "잘하는편이다", "잘못하는편이다", "매우잘못하고있다", "잘하고있다", "잘못하고있다", "모름·무응답"];
+  const surveys = { active: true, identify: () => null };
+  const run = (raws, extra = []) => {
+    const images = [{ index: 0, caption: "여론조사꽃 7일자 공표 자료 중 국정수행 평가 그래프", alt: "" }];
+    const values = [...raws.map((raw, k) => ({ raw, label: `전체 ${cols[k]}`, row: "전체", column: cols[k], table_id: tableId, poll_name: "" })), ...extra];
+    const out = applyImageReadings(images, [{ index: 0, state: "ok", values }], c.pdfs, c.article, surveys);
+    assert.equal(images[0].pollScope, "unclear");
+    return out.findings;
+  };
+  const f = run(["15.1", "28.4", "24.5", "31.3", "43.5", "55.8", "0.7"], [{ raw: "24.8", label: "ARS 매우잘하고있다", row: "ARS", column: "매우잘하고있다", table_id: -1, poll_name: "" }]);
+  assert.equal(f.slice(0, 7).filter(x => x.status === GREEN).length, 7, f[0].detail);
+  assert.notEqual(f[7].status, GREEN);
+  const g = run(["15.1", "28.4", "24.5"]);                      // 3개뿐이면 그대로 회색
+  assert.equal(g.filter(x => x.status === GREEN).length, 0);
+  const h = run(["15.1", "28.4", "24.5", "31.3", "44.5"]);       // 하나 틀리면 맞는 4개만 초록, 틀린 것은 회색(빨강 없음)
+  assert.equal(h.filter(x => x.status === GREEN).length, 4);
+  assert.equal(h.filter(x => x.status === RED).length, 0);
+}
 console.log("feedback_1208 ok");
