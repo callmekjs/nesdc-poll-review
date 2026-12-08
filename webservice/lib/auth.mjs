@@ -62,7 +62,8 @@ export function createLogin({ password, user = "nesdc", now = () => Date.now(), 
   if (!password) throw new Error("비밀번호가 비어 있습니다.");
   const expected = digest(`${user}:${password}`);
   // 서명 열쇠를 비밀번호에서 만든다 — 비밀번호를 바꾸면 기존 로그인은 모두 풀린다.
-  const key = createHmac("sha256", "nesdc-session-v1").update(`${user}:${password}`).digest();
+  // 이름 끝 번호를 올리면 비밀번호는 그대로 두고 모든 로그인을 한 번 풀 수 있다(2026-12-08 v2: 예전 화면을 모두 닫게 하려고).
+  const key = createHmac("sha256", "nesdc-session-v2").update(`${user}:${password}`).digest();
   const sign = exp => createHmac("sha256", key).update(String(exp)).digest("base64url");
   const credentialsOk = (u, p) => timingSafeEqual(digest(`${u}:${p}`), expected);
 

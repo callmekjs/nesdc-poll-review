@@ -83,6 +83,23 @@ button.armed{color:#fff!important;background:#c62828!important;border-radius:4px
     return response;
   };
   plainFetch('/api/session').then(r => { if (r.ok) document.getElementById('logoutForm').hidden = false; }).catch(() => {});
+  // 새 버전 안내(2026-12-08): 처음 연 때의 서버 버전과 지금 버전이 다르면 위쪽에 새로고침 안내 띠를 띄운다.
+  // 1분마다, 그리고 이 창으로 돌아올 때 확인한다. 검토 중인 내용은 저장돼 있으므로 새로고침해도 기록에서 다시 열 수 있다.
+  let loadedRevision = null;
+  const checkVersion = () => plainFetch('/api/version', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(v => {
+    if (!v?.revision) return;
+    if (loadedRevision === null) { loadedRevision = v.revision; return; }
+    if (v.revision !== loadedRevision && !document.getElementById('newVersionBar')) {
+      const bar = document.createElement('div');
+      bar.id = 'newVersionBar'; bar.setAttribute('role', 'alert');
+      bar.style.cssText = 'position:sticky;top:0;z-index:50;background:#1f5aa6;color:#fff;padding:9px 14px;font-size:14px;display:flex;gap:12px;align-items:center;justify-content:center';
+      bar.innerHTML = '<span>새 버전이 배포되었습니다. 새로고침하면 바뀐 화면과 판정을 쓸 수 있습니다.</span><button type="button" style="font:inherit;padding:4px 12px;border:0;border-radius:4px;background:#fff;color:#1f5aa6;cursor:pointer">새로고침</button>';
+      bar.querySelector('button').onclick = () => location.reload();
+      document.body.prepend(bar);
+    }
+  }).catch(() => {});
+  checkVersion(); setInterval(checkVersion, 60000);
+  window.addEventListener('focus', checkVersion);
 })();
 </script>
 <script src="/pdfjs/pdf.min.js"></script>

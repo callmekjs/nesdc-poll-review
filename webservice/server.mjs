@@ -103,6 +103,8 @@ if (process.env.APP_PASSWORD) {
   });
   app.get("/api/session", (_req, res) => res.json({ login: true }));
 }
+// 화면이 열린 뒤 새 버전이 배포됐는지 알기 위한 버전 값(2026-12-08 담당자: 배포 뒤 예전 화면으로 검토해 그림 결과가 안 보임).
+app.get("/api/version", (_req, res) => res.set("Cache-Control", "no-store").json({ revision: process.env.RAILWAY_GIT_COMMIT_SHA || RULE_VERSION }));
 app.use(express.json({ limit: "65mb" }));
 app.use(express.static(join(root, "public")));
 app.use("/pdfjs", express.static(join(root, "..", "viewer", "vendor", "pdfjs")));
