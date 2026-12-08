@@ -148,6 +148,8 @@ export function columnForms(column) {
   // 제목·요약에서 사람 이름을 한자 성 한 글자로 줄여 쓴다("吳 17.8% 金 14.1% 韓 13.1%", 2026-11-22 뉴스핌).
   // 같은 표에 성이 같은 사람이 둘 이상이면 prepareTable에서 이 표현은 빠진다(한 칸만 가리킬 때만 사용).
   if (/^[가-힣]{3}$/.test(base) && !/(?:당|다|음|름|층|함|임|요)$/.test(base)) for (const h of HANJA_SURNAMES[base[0]] || []) out.push(h);
+  // 제목의 "與 32.2%"(여당 = 지금은 더불어민주당, 2026-12-08 디지털타임스). 한 글자 한자라 맞을 때만 초록(columnVia "hanja").
+  if (base === "더불어민주당") out.push("與");
   return out;
 }
 const HANJA_SURNAMES = Object.entries({ 金: "김", 李: "이", 朴: "박", 崔: "최", 鄭: "정", 姜: "강", 趙: "조", 尹: "윤", 張: "장", 林: "임",
@@ -339,6 +341,14 @@ function prepareTable(table) {
       ["부동층", "이념성향모름", "성향모름"].forEach(f => add(f, row, "alias"));
     }
   });
+  // 국정평가별 줄 '잘 못하고 있음'·'잘하고 있음'을 기사는 "국정 부정평가층(612명)"·"긍정 평가층"으로 쓴다(2026-12-08 디지털타임스 17394).
+  rows.forEach(row => {
+    const label = squeeze(rawLabels.get(row));
+    const side = /^(?:잘못하고있(?:음|다)|잘못함|잘못한다|부정평가|부정적)$/.test(label) ? "부정" : /^(?:잘하고있(?:음|다)|잘함|잘한다|긍정평가|긍정적)$/.test(label) ? "긍정" : null;
+    if (side && rows.some(r => r !== row && /^(?:잘못하고있|잘하고있|잘못함|잘함|잘못한다|잘한다|부정평가|긍정평가|부정적|긍정적)/.test(squeeze(rawLabels.get(r)))))
+      [`${side}평가층`, `국정${side}평가층`, `${side}평가자`, `국정${side}평가자`, `${side}평가응답층`, `${side}평가응답자`].forEach(f => add(f, row, "alias"));
+  });
+  table.partyRowLabels = rows.filter(r => /^(?:더불어민주당|국민의힘|조국혁신당|개혁신당|진보당|기본소득당|사회민주당)$/.test(squeeze(rawLabels.get(r)))).map(r => [r, rawLabels.get(r)]);
   table.rowForms = [];
   for (const [form, map] of rowFormMap) if (map.size === 1) { const [[key, type]] = map; table.rowForms.push({ form, key, type }); }
   table.meaningForms = meaningForms(table, columns, new Set(allColumnForms));
@@ -597,6 +607,8 @@ function tableMentions(table, compact, labelForms, globalForms) {
     for (const start of findAll(compact, form)) {
       const end = start + form.length;
       if (form === "민주" && key === "더불어민주당" && !isPartyMention(compact, form, start)) continue;
+      // "與 32.2%"처럼 숫자가 바로 붙을 때만 '여당' 칸이다("與 10년 만에 최저…총선 심판론 56.4%"의 與는 아님, 2026-12-08).
+      if (form === "與" && !/^\d+(?:\.\d+)?%/.test(compact.slice(end, end + 8))) continue;
       if (SUPPORTER_SUFFIXES.some(s => compact.startsWith(s, end))) continue; // "민주당 지지층"은 행
       // "신뢰하지 않는다"·"지지 안 해"는 '신뢰'·'지지' 칸이 아니라 그 반대(2026-11-21, 천지일보 3449950)
       if (NEGATED_AFTER.test(compact.slice(end, end + 6))) continue;
@@ -649,7 +661,19 @@ function tableMentions(table, compact, labelForms, globalForms) {
     if (/찍고싶지않은/.test(title)) tokens.push("안찍겠", "찍지않겠", "안찍을", "찍지않을");
     for (const needle of new Set([title, ...tokens])) for (const at of findAll(compact, needle)) titles.push(at);
   }
-  return { rows, columns, looseRows: dropContained(looseRows), titles: titles.sort((a, b) => a - b), meanings: meaningMentions(table, compact) };
+  // 지지정당별 줄(더불어민주당·국민의힘·조국혁신당…)의 정당 이름이 나온 자리. 열 이름과 겹쳐 줄 표현에서 빠진 이름('혁신당' ⊂ 후보
+  // '조국'과 겹침)도 넣는다. "민주당 지지층에선 … 순, 혁신당 조국 46.9%"처럼 앞에서 말한 집단이 중간에 바뀌었는지 볼 때만 쓴다(2026-12-08).
+  const partyRows = [];
+  for (const [key, label] of table.partyRowLabels || []) {
+    for (const form of rowForms(label).forms) {
+      if (form.length < 2) continue;
+      for (const start of findAll(compact, form)) {
+        if (form === "민주" && !isPartyMention(compact, form, start)) continue;
+        partyRows.push({ start, end: start + form.length, key, form });
+      }
+    }
+  }
+  return { rows, columns, looseRows: dropContained(looseRows), partyRows: dropContained(partyRows), titles: titles.sort((a, b) => a - b), meanings: meaningMentions(table, compact) };
 }
 
 // 모든 표의 열·행 표현 → 가리키는 이름들. 짧은 표현이 기사에서 더 긴 '다른 대상' 이름의 일부로 쓰였는지 본다.
@@ -1806,8 +1830,23 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         && cells.some(c => c.column === column.key && c.row === otherLoose.at(-1).key) ? otherLoose.at(-1) : null;
       if (hereLoose) { rowKey = hereLoose.key; rowSource = "loose"; }
       else if (otherLoose.length && !ordered && !response && rowSource !== "listed") rowSource = rowSource === "explicit" ? "listed" : rowSource === "default" ? "default-doubt" : "far";
+      // (2026-12-08 디지털타임스·뉴스1 거짓 빨강) 문장 앞에서 말한 집단과 숫자 사이에서 집단이 바뀌었을 수 있으면 그 집단으로 단정하지 않는다.
+      // ① "민주당 지지층에선 김민석 18.3% … 순, 혁신당 조국 46.9%"·"민주당(8.0%)·혁신당(5.6%)": 사이에 다른 정당 이름이 나오면 그
+      //    정당 줄 값과 정확히 같을 때만 그 줄로 초록(switched), 아니면 맞을 때만 초록(listed).
+      // ② "호남 -11%p·TK -6.4%p…국힘 42.7%": 제목의 말줄임표(…)는 토막을 끊는다. 앞 토막의 집단은 맞을 때만 초록.
+      let switched = null;
+      if (rowSource === "explicit" && row && !ordered && !response) {
+        const sw = mentions.get(table).partyRows.filter(p => p.start >= row.end && p.end <= nPos && p.key !== row.key).at(-1);
+        if (sw) {
+          rowSource = "listed";
+          const alt = cells.filter(c => c.column === column?.key && c.row === sw.key);
+          if (column && alt.some(c => Math.abs(c.value - number.value) <= tol)) switched = { key: sw.key, cells: alt };
+        }
+        else if (/…|\.{3}/.test(articleText.slice(map[row.end - 1] + 1, number.index))) rowSource = "listed";
+      }
       if (periodKey) { rowKey = periodKey; rowSource = "period"; }
-      let matched = cells.filter(c => (tie ? ["높다", "낮다"].includes(c.column) : c.column === column.key)
+      if (switched && !periodKey) { rowKey = switched.key; rowSource = "loose"; }
+      let matched = switched && !periodKey ? switched.cells : cells.filter(c => (tie ? ["높다", "낮다"].includes(c.column) : c.column === column.key)
         && (rowKey ? c.row === rowKey : TOTAL_ROW_LABELS.includes(c.row)));
       // 값이 안 맞으면 숫자에 가장 가까운 그 이름의 행을 시도한다(맞을 때만 초록).
       // 기사의 "무당층"은 표의 '★무당층'(없음+모름)일 수도, '지지정당없음'일 수도 있다. 맞는 쪽을 쓰고, 둘 다 달라도 빨강으로 단정하지 않는다.
@@ -1840,7 +1879,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       const groupBefore = doubtGroup && (groupKind(doubtGroup.key) !== "other"
         || cells.some(c => c.row === doubtGroup.key && regionForms(c.row_label || c.row))) ? doubtGroup : null;
       candidates.push({
-        table, rowSource, crossLabel, tie, columnVia, partyless, periodTotal: matched.some(c => c.periodTotal), saidAs: column?.form, saidEnd: column?.end, rowKey, groupBefore, cells: matched, values: new Set(matched.map(c => c.value)),
+        table, rowSource, crossLabel, tie, columnVia, partyless, switched: Boolean(switched && rowSource === "loose"), periodTotal: matched.some(c => c.periodTotal), saidAs: column?.form, saidEnd: column?.end, rowKey, groupBefore, cells: matched, values: new Set(matched.map(c => c.value)),
         columnGap: column ? (column.start >= nPos ? column.start - nEnd : nPos - column.end) : 99,
         unsureFallback: Boolean(column?.fallback), titledNear: titles.some(t => t >= nearStart && t < nPos),
         inSentence: titles.some(t => t >= sStart && t < sEnd), lastBefore: Math.max(-1, ...titles.filter(t => t < nPos)),
@@ -1874,6 +1913,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       if (c.periodTotal && !c.titledNear && !c.inSentence && c.table !== context?.table) candidates.splice(i, 1);
     }
     let chosen = candidates;
+    // 바뀐 정당 집단 줄에서 값이 정확히 맞은 표가 하나뿐이면 그 표다(2026-12-08, 위 switched).
+    if (chosen.filter(c => c.switched).length === 1 && chosen.length > 1) chosen = chosen.filter(c => c.switched);
     // 갤럽 분야별 평가 표(제목 속 분야 이름)는 문장·앞 문장에 그 분야 이름이 없으면 이 숫자의 표가 아니다(2026-12-04).
     const areaOf = c => String(c.table.title || "").match(/^분야별\s*평가\s*\[\s*\d+\s*\/\s*\d+\s*\]\s*(.+)$/)?.[1];
     const areaText = squeeze(articleText.slice(previousSentence ? previousSentence.start : sentence.start, sentence.end));
