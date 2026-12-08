@@ -92,6 +92,32 @@ import { feedbackAgent } from "../webservice/lib/feedbacktoken.mjs";
     assert.ok(zip.includes(A.slice(0, 8)) && zip.includes(B.slice(0, 8)), "묶음의 다른 조사도 함께");
     assert.equal((await call("/api/review-bundle", { method: "POST", headers: bearer, body: { ids: [] } })).status, 400);
     assert.equal((await call("/api/review-bundle", { method: "POST", headers: bearer, body: { ids: Array(11).fill(A) } })).status, 400, "한 번에 10건까지");
+    // 지켜보기: 처음엔 지난 기록을 건너뛰고, 새 기록을 한 줄씩 내고, 검토 끝이면 꾸러미를 풀고, 쉬면 스스로 끝난다.
+    const inbox = await mkdtemp(join(tmpdir(), "nesdc-watch-"));
+    const watchEnv = { ...process.env, FEEDBACK_URL: base, FEEDBACK_INBOX: inbox, FEEDBACK_TOKEN: token, WATCH_INTERVAL_MS: "300", WATCH_IDLE_MS: "3000" };
+    const run = () => new Promise(resolve => {
+      const child = spawn(process.execPath, [join(import.meta.dirname, "..", "scripts", "watch-activity.mjs")], { env: watchEnv });
+      let out = ""; child.stdout.on("data", d => { out += d; }); child.stderr.on("data", d => { out += d; });
+      child.on("close", code => resolve({ code, out }));
+      return child;
+    });
+    const watching = run();
+    await new Promise(r => setTimeout(r, 1200));
+    await call("/api/activity", { method: "POST", headers: admin, body: { session: "s2", events: [
+      { type: "select", review_id: A, detail: { item: "기사 수치", status: "충족·일치", quote: "41.5%" } },
+      { type: "review_done", review_id: A, detail: { number: "17001", numbers: ["17001", "17002"], seconds: 12, counts: { green: 1, red: 0, gray: 0, purple: 0 }, ids: [A, B] } }] } });
+    const first = await watching;
+    assert.equal(first.code, 0, first.out);
+    assert.ok(!first.out.includes("화면 열림"), "지난 기록은 건너뛴다: " + first.out);
+    assert.ok(first.out.includes("항목 누름: 기사 수치") && first.out.includes("검토 끝 17001·17002"), first.out);
+    assert.match(first.out, /꾸러미: .*live-/);
+    assert.match(first.out, /새 활동이 없어 지켜보기를 마칩니다/);
+    const { readdir } = await import("node:fs/promises");
+    const live = (await readdir(inbox)).find(n => n.startsWith("live-") && !n.endsWith(".zip"));
+    assert.ok((await readdir(join(inbox, live))).some(n => n.includes(A.slice(0, 8))));
+    // 다시 켜면 이어 읽기: 같은 기록을 두 번 내지 않는다.
+    const second = await run();
+    assert.ok(!second.out.includes("항목 누름"), second.out);
   } finally { server.kill(); }
 }
 console.log("activity ok");
