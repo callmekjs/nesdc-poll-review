@@ -17,7 +17,7 @@ import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, rescueMo
   MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel } from "./lib/ai.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
-import { applyImageReadings } from "./lib/aiimages.mjs";
+import { applyImageReadings, markSiblingImageValues } from "./lib/aiimages.mjs";
 import { IMAGE_LIMITS, collectArticleImages, enlargeForAi, imageType, loadImagesInPage, watchImageResponses } from "./lib/articleimages.mjs";
 import { verifiedNumericLocation } from "./lib/numeric_examples.mjs";
 import { createLogin, passwordProblem } from "./lib/auth.mjs";
@@ -544,6 +544,8 @@ app.post("/api/reviews", async (req, res) => {
     const reviewed = await withModel(aiModel, () => mapLimit(surveyPdfs, 2, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, statisticsFile: surveyFiles[k].statistics, profile: profiles[k],
       siblings: profiles.filter((_, other) => other !== k), kind, wirelessPercentage, priorCases, timed,
       onPreview: k === 0 && progressId ? onPreview : null })));
+    // 같은 그림에서 다른 조사 탭이 일치를 확인한 숫자는 이 탭에서 연보라(함께 실린 다른 조사 값)로 둔다.
+    if (reviewed.length > 1) markSiblingImageValues(reviewed.map((review, k) => ({ findings: review.findings, number: profiles[k].number })));
     // 조사마다 검토 기록을 따로 만들어 수정 의견·완료 표시·정확도를 그대로 쓴다. 묶음 정보로 탭을 만든다.
     const group = surveyFiles.length > 1 ? { id: randomUUID(), members: reviewed.map((review, k) => ({ id: ids[k],
       registration_number: profiles[k].number, method: profiles[k].modes.join("·"), sample: profiles[k].sample,

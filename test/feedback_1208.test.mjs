@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { reviewSources } from "../webservice/lib/review.mjs";
 import { surveyProfile } from "../webservice/lib/surveys.mjs";
-import { applyImageReadings } from "../webservice/lib/aiimages.mjs";
+import { applyImageReadings, markSiblingImageValues } from "../webservice/lib/aiimages.mjs";
 import { buildAiTables } from "../webservice/lib/aicells.mjs";
 
 const dir = join(import.meta.dirname, "fixtures", "feedback-1208");
@@ -188,5 +188,16 @@ const bump = (text, near, quote, to) => { const i = text.indexOf(quote, text.ind
   const h = run(["15.1", "28.4", "24.5", "31.3", "44.5"]);       // 하나 틀리면 맞는 4개만 초록, 틀린 것은 회색(빨강 없음)
   assert.equal(h.filter(x => x.status === GREEN).length, 4);
   assert.equal(h.filter(x => x.status === RED).length, 0);
+}
+// 8) 한 기사·여러 조사: 다른 조사 탭에서 초록인 같은 그림 숫자는 이 탭에서 연보라(어느 조사 값인지 적음). 초록은 그대로.
+{
+  const img = (i, status, label, raw) => ({ id: `image-0-${i}`, status, image: { index: 0, label, raw }, detail: "" });
+  const a = { number: "17394", findings: [img(0, "추가 확인 필요", "CATI 매우잘하고있다", "15.1"), img(1, "충족·일치", "전체 매우잘하고있다", "24.8"), img(2, "추가 확인 필요", "CATI 기타", "99.9")] };
+  const b = { number: "17395", findings: [img(0, "충족·일치", "전체 매우잘하고있다", "15.1"), img(1, "추가 확인 필요", "ARS 매우잘하고있다", "24.8")] };
+  markSiblingImageValues([a, b]);
+  assert.equal(a.findings[0].outsidePdf, true); assert.match(a.findings[0].detail, /17395/);
+  assert.equal(a.findings[1].status, GREEN); assert.equal(a.findings[1].outsidePdf, undefined);
+  assert.equal(a.findings[2].outsidePdf, undefined);           // 다른 탭에서도 확인 안 된 숫자는 회색 그대로
+  assert.equal(b.findings[1].outsidePdf, true); assert.match(b.findings[1].detail, /17394/);
 }
 console.log("feedback_1208 ok");

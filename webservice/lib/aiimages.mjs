@@ -215,3 +215,22 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
   }
   return { findings, stats };
 }
+
+// 한 기사·여러 조사 검토(2026-12-08 디지털타임스 17394·17395: "그림 속 CATI 부분은 못 읽는다"): 같은 그림의 숫자가
+// 한 조사 탭에서는 결과표와 일치(초록)했는데 다른 조사 탭에서는 칸을 못 정해 회색이면, 그 숫자는 함께 실린 다른 조사의 값이다.
+// 회색을 연보라(이번 PDF에 없는 정보)로 바꾸고 어느 조사 값인지 적는다. 초록·빨강은 건드리지 않는다.
+export function markSiblingImageValues(surveys) {
+  const value = f => Number(String(f.image?.raw ?? "").replace(/[^\d.]/g, ""));
+  surveys.forEach((own, k) => {
+    for (const f of own.findings) {
+      if (!f.image || f.status !== "추가 확인 필요" || f.outsidePdf) continue;
+      const v = value(f);
+      if (!Number.isFinite(v)) continue;
+      const other = surveys.find((s, j) => j !== k && s.findings.some(g => g.image?.index === f.image.index && g.status === "충족·일치" && value(g) === v));
+      if (!other) continue;
+      const label = other.number ? `등록번호 ${other.number}` : "다른 조사";
+      Object.assign(f, { outsidePdf: true, comparisonReason: "other_survey",
+        detail: `그림 ${f.image.index + 1}의 ${f.image.label ? `${f.image.label} ` : ""}${f.image.raw}: 같은 그림에 함께 실린 다른 조사(${label})의 값입니다. 그 조사 탭에서 결과표와 일치를 확인했습니다. 이번 PDF에는 없는 정보입니다.` });
+    }
+  });
+}
