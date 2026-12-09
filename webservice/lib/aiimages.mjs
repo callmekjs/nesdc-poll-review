@@ -233,6 +233,27 @@ export function markSiblingImageValues(surveys) {
         detail: `그림 ${f.image.index + 1}의 ${f.image.label ? `${f.image.label} ` : ""}${f.image.raw}: 같은 그림에 함께 실린 다른 조사(${label})의 값입니다. 그 조사 탭에서 결과표와 일치를 확인했습니다. 이번 PDF에는 없는 정보입니다.` });
     }
   });
+  // (2026-12-09 디지털타임스 의견 "그림에는 ARS와 CATI가 있어, 지금 읽은 건 CATI야") AI가 탭마다 그림을 따로 읽어, 한 탭에서는
+  // 이번 조사 줄만 읽고 다른 조사 줄은 빠뜨리기도 한다. 다른 탭에서 결과표와 일치(초록)를 확인한 그림 숫자가 이 탭에 아예 없으면,
+  // 이 탭에도 '다른 조사 값(연보라)'으로 넣어 같은 그림의 숫자가 두 탭에서 모두 보이게 한다. 판정 색은 연보라뿐(초록·빨강 안 만듦).
+  const additions = surveys.map(() => []);
+  surveys.forEach((own, k) => {
+    const images = new Set(own.findings.filter(f => f.image).map(f => f.image.index));
+    surveys.forEach((other, j) => {
+      if (j === k) return;
+      const label = other.number ? `등록번호 ${other.number}` : "다른 조사";
+      for (const g of other.findings) {
+        if (!g.image || g.status !== "충족·일치" || !images.has(g.image.index)) continue;
+        const v = value(g);
+        if (!Number.isFinite(v) || own.findings.some(f => f.image?.index === g.image.index && value(f) === v)
+          || additions[k].some(f => f.image.index === g.image.index && value(f) === v)) continue;
+        additions[k].push({ id: `image-${g.image.index}-sib${j}-${additions[k].length}`, item: g.item, status: "추가 확인 필요", article: null, pdf: null,
+          image: { ...g.image }, outsidePdf: true, comparisonReason: "other_survey", siblingCopy: true,
+          detail: `그림 ${g.image.index + 1}의 ${g.image.label ? `${g.image.label} ` : ""}${g.image.raw}: 같은 그림에 함께 실린 다른 조사(${label})의 값입니다. 그 조사 탭에서 AI가 읽고 결과표와 일치를 확인했습니다. 이번 PDF에는 없는 정보입니다.` });
+      }
+    });
+  });
+  surveys.forEach((own, k) => own.findings.push(...additions[k]));
 }
 
 // 그림 다시 읽기(2026-12-08 담당자 결정 "3번은 지금 바로 하자"): gpt-5-mini가 읽고도 회색으로 남은 그림 숫자가 있는 그림만
