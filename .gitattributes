@@ -4,3 +4,5 @@ viewer/vendor/pdfjs/*.js -text binary
 # 시험 자료(기사 글)는 글자 위치를 비교하므로 줄바꿈을 바꾸지 않는다(2026-12-02, Windows autocrlf로 feedback_1201 실패)
 test/fixtures/** text eol=lf
 *.pdf binary
+# 압축 시험 자료(2026-12-09)는 줄바꿈 변환 없이 그대로
+*.gz binary
