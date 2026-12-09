@@ -145,6 +145,9 @@ const NAME_CONDUCTED = /^(?:이|가|은|는|의[^.!?]{0,20}?조사(?:는|은|가
 // "한국갤럽이 4일 공개한 … 조사에서", "4일 한국갤럽에 따르면", "<한국갤럽>의 … 조사결과", "한국갤럽 여론조사(1~3일 …)"처럼
 // 이름 바로 뒤 조사(이·가·은·는·의)가 붙고 같은 문장(40자 안)에 조사·발표·공개·따르면·대상으로·결과가 오면 조사기관으로 소개한 것이다(2026-12-04).
 const NAME_SOURCE = /^[>」』’'"]?(?:이|가|은|는|의|에따르면|측은)[^.!?[\]]{0,40}?(?:조사|발표|공개|따르면|대상으로|결과)/;
+// "아시아경제가 여론조사 전문기관 리얼미터에 의뢰해"(2026-12-09 데일리안 17393): 의뢰자 이름과 '의뢰' 사이에 조사기관 소개가 길게
+// 끼어도(14글자 넘게) '○○가 … ○○에 의뢰'면 의뢰자로 소개된 문장이다. 문장(마침표)을 넘지 않는다.
+const REQUESTER_ASKED = /^(?:이|가|은|는|측이|측은)[^.]{0,30}?(?:에|에게|측에)의뢰/;
 function findNameInArticle(text, core, cue, conducted = null, source = null) {
   const forms = nameForms(core);
   const found = forms.map(form => findNameForm(text, form, cue, conducted, source)).filter(Boolean);
@@ -195,11 +198,16 @@ function matchingArticleQuote(text, item, engineFinding, scope, pdfs) {
   if (id === "date") {
     const prior = match => priorDate(text, match);
     // "방송일 : 2026년 11월 17일"처럼 조사일이 아닌 날짜 항목
-    const labeled = match => /(?:방송|발표|공표|보도|게재|입력|수정|등록|송고|기사)\s*(?:일|일시|날짜)?\s*[:：]?\s*$/.test(text.slice(Math.max(0, match.index - 10), match.index));
+    // "11월 16일 발표 조사부터 47.0%→…"(2026-12-09 톱스타)처럼 날짜 바로 뒤가 '발표·공표'면 발표일이다.
+    const labeled = match => /(?:방송|발표|공표|보도|게재|입력|수정|등록|송고|기사)\s*(?:일|일시|날짜)?\s*[:：]?\s*$/.test(text.slice(Math.max(0, match.index - 10), match.index))
+      || /^\s*(?:에\s*)?(?:발표|공표)(?:한|된|된\s*조사|\s*조사|했|됐)/.test(text.slice(match.index + match[0].length, match.index + match[0].length + 12));
     const found = [];
     for (const match of ownFirst(text.matchAll(DATE), scope)) {
       const context = text.slice(Math.max(0, match.index - 40), match.index + match[0].length + 40);
-      if (/조사|실시|진행|여론/.test(context) && !prior(match) && !labeled(match)) found.push(match[0]);
+      // "정당 지지도는 12월 3일부터 4일까지 전국 만 18세 이상 1007명을 대상으로"(2026-12-09 톱스타 17393): '조사' 낱말이 멀어도
+      // 바로 뒤에 조사 대상(전국·성인·유권자·N명)이 오면 조사일이다.
+      const after = text.slice(match.index + match[0].length, match.index + match[0].length + 30);
+      if ((/조사|실시|진행|여론/.test(context) || /^\s*(?:동안\s*)?(?:전국|성인|유권자|만\s*18)/.test(after)) && !prior(match) && !labeled(match)) found.push(match[0]);
     }
     for (const match of ownFirst(text.matchAll(DAY_ONLY), scope)) {
       const context = text.slice(Math.max(0, match.index - 40), match.index + match[0].length + 60);
@@ -286,8 +294,16 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
   const checklist = items.map((item, index) => {
     const itemEngine = engine[index];
     const question = item.id === "questions" ? questionEvidence(view, pdfs.questionnaire) : null;
-    const quote = question?.topic || matchingArticleQuote(view, item, itemEngine, scope, pdfs);
-    const articleEvidence = articleAnchor(view, quote);
+    let quote = question?.topic || matchingArticleQuote(view, item, itemEngine, scope, pdfs);
+    let quoteSource = view;
+    // 여러 조사 기사에서 이번 조사 구간에 등록 조사일과 같은 날짜가 없으면, 기사 전체에서 등록 조사일과 정확히 같은 날짜를 찾는다
+    // (2026-12-09 톱스타: 끝의 '조사개요' 문단이 앞 ARS 문단을 이어받아 다른 조사로 분류됨 — 두 조사의 날짜가 같다).
+    // 같은 날짜일 때만 쓰므로 빨강은 새로 생기지 않는다.
+    if (item.id === "date" && surveys.active && !(quote && compareSurveyDate(dateQuote(quote), pdfs)?.ok)) {
+      const whole = matchingArticleQuote(text, item, itemEngine, null, pdfs);
+      if (whole && compareSurveyDate(dateQuote(whole), pdfs)?.ok) { quote = whole; quoteSource = text; }
+    }
+    const articleEvidence = articleAnchor(quoteSource, quote);
     const pdfEvidence = question?.pdf || findPdfQuote(pdfs, quote, item.id === "questions" ? "questionnaire" : "registration")
       || (!articleEvidence ? findPdfField(pdfs, item.id) : null);
     let status = itemEngine.observed === "해당 없음" ? "비해당" : item.alwaysManual ? "추가 확인 필요" : articleEvidence ? "추가 확인 필요" : "누락 의심";
@@ -314,7 +330,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
       if (registered) {
         const findName = source => item.id === "agency" || registered.self
           ? findNameInArticle(source, registered.core, /조사기관|여론조사|전문기관|의뢰로|실시|조사(?:했|한|를|결과|에서)/, NAME_CONDUCTED, NAME_SOURCE)
-          : findNameInArticle(source, registered.core, /의뢰/);
+          : findNameInArticle(source, registered.core, /의뢰/, REQUESTER_ASKED);
         let found = findName(view);
         if (!found && surveys.active) otherNameAnchor = findName(text);
         // 이름 자체가 등록된 기관·의뢰자 이름과 같고, 그 문장이 이번 조사일 수도 있는 곳(같은 기관의 두 조사를 함께 말한 문장)이면
