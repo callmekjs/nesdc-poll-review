@@ -198,6 +198,32 @@ function buildRanges(text, sentences, markers) {
   return ranges;
 }
 
+// "무선 전화면접 조사는 1005명, 무선 ARS 조사는 1003명을 대상으로 진행됐으며 응답률은 각각 9.7%, 2.3%다"(2026-12-09 TV조선
+// 여론조사꽃 17394·17395): '각각' 앞에 한 조사씩 가리키는 표지가 차례로 나오고, '각각' 뒤 숫자 수가 그 조사 수와 같으면
+// 숫자를 차례대로 그 조사에 준다. 반환: Map(숫자 시작 위치 → 조사 번호). 조건이 안 맞으면 아무것도 정하지 않는다.
+function respectiveOwners(text, sentences, markers) {
+  const out = new Map();
+  for (const s of sentences) {
+    const body = text.slice(s.start, s.end);
+    const each = body.indexOf("각각");
+    if (each < 0) continue;
+    const order = [];
+    for (const m of markers) {
+      if (m.at < s.start || m.at >= s.start + each || m.owners.size !== 1) continue;
+      const k = [...m.owners][0];
+      if (order.at(-1) !== k) order.push(k);
+    }
+    if (order.length < 2 || new Set(order).size !== order.length) continue;
+    const list = /^각각\s*((?:\d+(?:\.\d+)?\s*(?:%|퍼센트)\s*(?:와|과|및|,|·|ㆍ)?\s*)+)/.exec(body.slice(each));
+    if (!list) continue;
+    const values = [...list[1].matchAll(/\d+(?:\.\d+)?/g)];
+    if (values.length !== order.length) continue;
+    const first = s.start + each + list[0].indexOf(list[1]);
+    values.forEach((v, k) => out.set(first + v.index, order[k]));
+  }
+  return out;
+}
+
 const blank = value => value.replace(/[^\n]/g, " ");
 const INACTIVE = text => ({ active: false, single: null, at: () => "own", ownText: text, identify: () => null });
 
@@ -229,10 +255,13 @@ export function surveySpans(text, own, siblings = []) {
   }
   if (!appearing.size) return { active: true, single: null, at: () => "unclear", mayBeOwn: () => true, ownText: blank(text), identify, others };
   const ranges = buildRanges(text, sentences, markers);
-  const at = index => ownerOf(ranges.find(range => index >= range.start && index < range.end)?.owners);
+  const respective = respectiveOwners(text, sentences, markers);
+  const at = index => respective.has(index) ? (respective.get(index) === 0 ? "own" : "other")
+    : ownerOf(ranges.find(range => index >= range.start && index < range.end)?.owners);
   // 아직 하나로 좁혀지지 않았지만 이번 조사가 후보에 든 곳(예: 같은 기관의 두 조사를 함께 말한 '여론조사 꽃의 … 결과').
   // 어느 조사인지 전혀 모르는 곳(owners 없음)도 이번 조사일 수 있다.
-  const mayBeOwn = index => { const owners = ranges.find(range => index >= range.start && index < range.end)?.owners; return !owners || owners.has(0); };
+  const mayBeOwn = index => { if (respective.has(index)) return respective.get(index) === 0;
+    const owners = ranges.find(range => index >= range.start && index < range.end)?.owners; return !owners || owners.has(0); };
   const ownText = ranges.map(({ start, end, owners }) => ownerOf(owners) === "own" ? text.slice(start, end) : blank(text.slice(start, end))).join("");
   return { active: true, single: null, at, mayBeOwn, ownText, identify, others };
 }
