@@ -57,6 +57,9 @@ function stemOf(label) {
   const cut = base.replace(/(?:이다|다)$/, "");
   return cut.length >= 2 ? cut : base;
 }
+// 기사의 정당 줄임 이름이 결과표 줄 이름과 같은 정당인지("민주당"·"민주" ↔ "더불어민주당", "국힘" ↔ "국민의힘", "혁신당" ↔ "조국혁신당").
+const PARTY_SHORT = { 민주당: "더불어민주당", 민주: "더불어민주당", 국힘: "국민의힘", 혁신당: "조국혁신당" };
+const partyName = (label, said) => { const l = squeeze(label); return l === said || l === PARTY_SHORT[said]; };
 const NO_PARTY = /^(?:지지정당없음|지지하는정당없음|지지정당없다|없음|무당층)$/;
 const formsOf = label => [stemOf(label), ...(NO_PARTY.test(label) ? ["무당층", "무당"] : [])];
 // 줄 이름이 끝난 뒤 숫자까지 허용하는 글자 수("고 본 응답층(", "고 답한 응답자는 가중값 적용 기준").
@@ -80,6 +83,15 @@ export function checkGroupCounts(findings, articleText, statistics, sentences) {
       const end = i + form.length;
       if (window.length - end > GAP) continue;
       if (!best || end > best.end || (end === best.end && form.length > best.form.length)) best = { end, form };
+    }
+    // "민주당 지지층에서는 … 해당 지지층 조사 응답자는 371명"(2026-12-09 뉴스핌): '해당 지지층'은 앞 문장에서 말한 지지층이다.
+    // 앞 문장에 'X 지지층'이 하나뿐일 때만 그 정당 줄로 본다(정당 이름 줄임: 민주당 → 더불어민주당).
+    if (!best && /(?:해당|이)\s*(?:지지층|지지자)/.test(articleText.slice(sentence.start, f.article.start))) {
+      const k = sentences.indexOf(sentence), prev = sentences[k - 1];
+      const prevText = prev ? squeeze(articleText.slice(prev.start, prev.end)) : "";
+      const named = [...prevText.matchAll(/([가-힣]{2,7}?)(?:지지층|지지자)/g)].map(m => m[1]);
+      const hit = named.length && new Set(named).size === 1 && rows.filter(row => partyName(row.label, named[0]));
+      if (hit?.length) best = { end: 0, form: stemOf(hit[0].label) };
     }
     if (!best) continue;
     // 같은 이름(같은 모양)의 줄은 표마다 반복된다. 가중값이 모두 같을 때만 쓴다(다르면 어느 표 집단인지 모른다).

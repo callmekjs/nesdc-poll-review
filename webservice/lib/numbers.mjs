@@ -254,6 +254,9 @@ const DEMOGRAPHIC_TAIL = /^(?:지역|권역|권|연령층|연령대|세대|층|�
 // "18·20대 긍정률은 직전 34.4%에서 20.7%로"(2026-12-05 리서치뷰 17388): 인구학적 집단 바로 뒤에 국정평가 낱말이 붙어도 집단이다.
 // "오세훈 서울시장은 8%"(2026-12-05)의 '서울'처럼 지역 이름 뒤에 직함·기관이 붙으면 지역 집단이 아니다.
 const TITLE_AFTER_REGION = /^(?:특별|광역)?(?:시장|시청|시당|시의회|시교육감|도지사|지사|도당|도청|도의회|도교육감|교육감|구청장|군수|시정)/;
+// "중도 외연 확장 가능성이 높은 보수 성향의 정치지도자들인 한동훈 … 10%"(2026-12-09 데일리안 갤럽 17392): 이념 낱말이 응답자가
+// 아니라 인물·정당을 꾸미는 말이면 집단이 아니다(보수 성향의 정치지도자, 진보 진영 후보, 중도 외연 확장).
+const IDEOLOGY_DESCRIBES = /^(?:성향|계열|진영|쪽)?(?:의|인|적인)?(?:정치지도자|지도자|정치인|인물|후보|주자|대선주자|잠룡|정당|진영|외연|확장|표심을|민심을)/;
 const DEMOGRAPHIC_APPROVAL_TAIL = /^(?:긍정|부정)(?:평가율|평가|률|율)?(?:은|는|이|가|도)/;
 // "내란에 해당한다고 본 응답층(497명)에서는"(2026-12-05 꽃 17386), "약간 보수적인 응답자에서"(갤럽 5단계 이념 줄 '약간 보수적', 톱스타뉴스): 응답 이름 뒤 '고 본·고 답한 … 응답층'도 그 응답 집단이다.
 const OTHER_TAIL = /^(?:지지층|지지자|응답자|응답층|평가층|평가자|이라고응답한|라고응답한|응답한|(?:고|라고)(?:본|답한|응답한|생각한|생각하는|평가한)(?:응답층|응답자|층|유권자))/;
@@ -372,7 +375,8 @@ const SAME_MEANING = [
   ] },
   // 갤럽 장래 정치 지도자(자유응답) 표(2026-12-05 톱스타뉴스): "특정 인물을 답하지 않은 비율 38%" = 의견유보, "기타 인물을 언급한 응답자 10%" = 이외 인물.
   { title: /지도자|선호도|적합도/, sides: [
-    { column: /^의견유보$/, words: ["특정인물을답하지않은", "특정인물을답하지않", "특정인물을언급하지않", "특정인물유보", "인물을답하지않은"] },
+    // "선호하는 인물이 없는 유보층(54%)"(2026-12-09 문화일보 갤럽 17392)
+    { column: /^의견유보$/, words: ["특정인물을답하지않은", "특정인물을답하지않", "특정인물을언급하지않", "특정인물유보", "인물을답하지않은", "유보층", "의견유보층"] },
     { column: /^이외인물$/, words: ["기타인물을언급한", "기타인물을꼽은", "기타인물", "그외인물", "이외인물"] },
   ] },
   // "정부 지원론 37%·정부 견제론 47%" ↔ 표 '현 정부 지원 여당 다수 당선'·'정부 견제 야당 다수 당선'(17369)
@@ -584,6 +588,7 @@ function tableMentions(table, compact, labelForms, globalForms) {
       const listed = type !== "supporter" && columnStarts.has(start + form.length) && !table.columnForms.some(c => c.form === form);
       // "오세훈 서울시장은 8%"(2026-12-05)의 '서울'은 지역 집단이 아니라 직함의 일부다.
       if (type === "demographic" && TITLE_AFTER_REGION.test(tail)) continue;
+      if (/^(?:진보|중도|보수)/.test(form) && IDEOLOGY_DESCRIBES.test(compact.slice(start + form.length - (/성향$/.test(form) ? 2 : 0), start + form.length + 12))) continue;
       const ok = type === "supporter" || listed || (type === "demographic" || type === "alias" ? DEMOGRAPHIC_TAIL.test(tail) || OTHER_TAIL.test(tail) || (type === "demographic" && DEMOGRAPHIC_APPROVAL_TAIL.test(tail)) : OTHER_TAIL.test(tail) || (/적$/.test(form) && /^인(?:응답자|응답층|유권자|층)/.test(tail)));
       // "국민의힘 장동혁 대표는 각각 4%"(2026-12-05 갤럽 17392)처럼 정당 이름 바로 뒤에 사람(열) 이름이 오면 소속 정당
       // 표시일 수 있다. 그 정당 지지층 줄로 쓰되 값이 맞을 때만 초록이고, 다르면 전체 줄로 다시 본다(빨강 금지, 아래 rowSource "listed").
@@ -599,6 +604,7 @@ function tableMentions(table, compact, labelForms, globalForms) {
     if (type === "supporter" || form.length < 2) continue;
     for (const start of findAll(compact, form)) {
       if (type === "demographic" && TITLE_AFTER_REGION.test(compact.slice(start + form.length, start + form.length + 6))) continue;
+      if (/^(?:진보|중도|보수)/.test(form) && IDEOLOGY_DESCRIBES.test(compact.slice(start + form.length - (/성향$/.test(form) ? 2 : 0), start + form.length + 12))) continue;
       looseRows.push({ start, end: start + form.length, key, form });
     }
   }
@@ -811,6 +817,9 @@ function methodologyField(text, sentence, number, numbers, multiSurvey = false) 
     if (at >= 0 && (!best || at > best.at)) best = { at, field };
   }
   if (!best) return null;
+  // "'없다'는 응답률은 41%에 달했다"(2026-12-09 미디어스 갤럽 17392): 응답 이름 바로 뒤의 '응답률'은 그 응답을 고른 비율이지
+  // 조사 응답률이 아니다.
+  if (best.field === "response_rate" && /(?:['"‘’“”]\s*(?:이?라?는|은|의)?|[가-힣](?:다|라)는|(?:없음|모름|무응답|유보)(?:이라는|의)?)\s*$/.test(tail.slice(0, best.at))) return null;
   // "1002명(무선 ARS)에게 물었더니 민주당 35.3%"처럼 그 말과 숫자 사이에 다른 내용이 끼면 조사방법 수치가 아니다.
   const word = keywords.find(([, f]) => f === best.field)[0];
   const between = tail.slice(best.at + word.length).replace(/전화|휴대|번호|비율|비중|방식|조사|자동응답|면접|가상|ARS|RDD|응답|[은는이가의로으로에서도율률]|[\s\d.,%()~:·\-]/gi, "");
@@ -1334,6 +1343,22 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       const word = each >= 0 && /(응답률|접촉률)[^.]{0,6}$/.exec(before.slice(0, each));
       if (word && /^\s*\d+(?:\.\d+)?\s*%(?:\s*[,·]\s*\d+(?:\.\d+)?\s*%)*\s*[,·]\s*$/.test(before.slice(each + 2))) field = word[1] === "응답률" ? "response_rate" : "contact_rate";
     }
+    // (2026-12-09 뉴스핌 갤럽 17392) "민주당 지지층에서는 … 해당 지지층 조사 응답자는 371명이며 표본오차는 ±5%포인트다": 집단의 사람 수와
+    // 그 집단의 표본오차다. 전체 표본(1,000명)·전체 표본오차와 비교하지 않는다(거짓 빨강이었음). 사람 수는 결과통계표 집단 줄의
+    // 가중값 적용 사례수와 따로 대조한다(groupcounts.mjs, 같을 때만 초록).
+    if (field === "sample" || field === "margin") {
+      const lead = articleText.slice(sentence.start, number.index);
+      const SUBGROUP_COUNT = /(?:지지층|지지자|[가-힣]{1,6}층)\s*(?:의\s*)?(?:조사\s*)?(?:응답자|표본|사례\s*수?)/;
+      if (field === "sample" && number.value !== registeredSample && SUBGROUP_COUNT.test(lead)) {
+        return push({ item: "기사 수치(집단 사람 수)", comparisonReason: "unresolved_cell",
+          detail: `한 집단의 응답자 수로 보입니다. 전체 표본(${registeredSample ?? "?"}명)과 비교하지 않았습니다. 직접 확인하세요.` });
+      }
+      const count = field === "margin" && SUBGROUP_COUNT.test(lead) && /([\d,]+)\s*명/.exec(lead);
+      if (count && Number(count[1].replace(/,/g, "")) !== registeredSample) {
+        return push({ item: "기사 수치(집단 표본오차)", comparisonReason: "subgroup_margin",
+          detail: `${count[0].replace(/\s+/g, "")}인 집단만 따로 적은 표본오차로 보입니다. 등록현황에는 전체(${registeredSample ?? "?"}명) 표본오차만 있어 대조하지 않았습니다.` });
+      }
+    }
     // 신뢰수준(95%)은 두 조사가 같은 게 보통이라 나누지 않는다.
     const methodSurvey = field && field !== "sample" && field !== "confidence" ? surveyOfMethodNumber(articleText, sentences, sentenceIndex, number, registration) : null;
     // 바로 앞에 나온 표본 수가 기간이 다른 조사의 표본(2026-12-05 QA 민주신문 17383: "23~27일 … 2504명" 문단 뒤
@@ -1474,6 +1499,24 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       if (named.length === 2 && !before.some(r => r.sentence === sentenceIndex)) {
         const found = named.map(k => before.filter(r => r.paragraph === sentence.paragraph && r.cell.column === k).at(-1));
         if (found.every(Boolean) && found[0].cell.row === found[1].cell.row) pair = found;
+      }
+      // "국민의힘은 … 42.7%, 민주당은 0.4%p 오른 32.2%로 집계됐다. (각각 전주보다 0.4%p, 0.1%p 상승했다.) 양당 격차는 10.5%p"
+      // (2026-12-09 리얼미터 17393 데일리안·파이낸셜·중앙이뉴스·톱스타): '격차·차이·앞섰다'라고 밝힌 숫자는 같은 문단(또는 바로 앞 문단)
+      // 앞 3문장 안의 같은 표·같은 집단 두 응답 중 차이가 정확히 같은 짝이 있으면 초록이다. 못 찾으면 예전처럼 회색(빨강 없음).
+      if (pair.length < 2 && /격차|차이|앞섰|앞서|앞선|뒤졌|뒤진|벌어/.test(articleText.slice(sentence.start, number.index))) {
+        const near = before.filter(r => r.sentence >= sentenceIndex - 3 && r.paragraph >= sentence.paragraph - 1);
+        let hit = null;
+        for (const [k, a] of near.entries()) for (const b of near.slice(k + 1)) {
+          if (a.cell.tableId !== b.cell.tableId || a.cell.row !== b.cell.row || a.cell.column === b.cell.column) continue;
+          // 같은 결과표에 적힌 두 값의 차이라 반올림 오차가 없다: 정확히 같을 때만(기사 숫자는 완벽 일치 원칙).
+          if (Math.abs(Math.abs(a.cell.value - b.cell.value) - number.value) <= 1e-9) hit = [a, b];
+        }
+        if (hit) {
+          const gap = Math.abs(hit[0].cell.value - hit[1].cell.value);
+          return push({ status: "충족·일치", expected: `${Number(gap.toFixed(3))}%p`, difference: Math.abs(number.value - gap),
+            pdf: { role: "statistics", page: hit[0].cell.page, rect: hit[0].cell.rect, quote: hit[0].cell.raw, method: "text" },
+            detail: `앞 문장의 두 수치 ${hit[0].cell.raw}·${hit[1].cell.raw}의 차이는 ${Number(gap.toFixed(3))}%p — 기사와 같습니다.` });
+        }
       }
       if (pair.length < 2) return push(changeCue ? { status: NOT_COMPARABLE, detail: changeNote, changeKind: "change" } : { detail: "격차·증감폭(%p)으로 보이나 어떤 두 수치의 차이인지 확정하지 못했습니다." });
       if (pair[0].cell.tableId !== pair[1].cell.tableId || pair[0].cell.row !== pair[1].cell.row || pair[0].cell.column === pair[1].cell.column) {
@@ -1816,7 +1859,9 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
           if (!prev || prev.paragraph !== sentence.paragraph) break;
           const pStart = toCompact(map, prev.start), pEnd = toCompact(map, prev.end);
           // "무당층 18.3%"처럼 숫자가 바로 붙은 별칭은 그 숫자의 응답(열)이었으므로 다음 문장이 집단(행)으로 이어받지 않는다(2026-12-02).
-          const inherited = rows.filter(r => r.start >= pStart && r.end <= pEnd && !(r.type === "alias" && /^\D{0,2}\d/.test(compact.slice(r.end, r.end + 3)))).at(-1);
+          // "민주당 정청래 의원과 … 1%로 집계됐다. 그 외 인물을 꼽은 응답은 10%"(2026-12-09 뉴스앤조이 갤럽 17392): 사람 이름 앞
+          // 소속 정당(affiliation)은 지지층 집단이 아니므로 다음 문장이 이어받지 않는다.
+          const inherited = rows.filter(r => r.start >= pStart && r.end <= pEnd && !r.affiliation && !(r.type === "alias" && /^\D{0,2}\d/.test(compact.slice(r.end, r.end + 3)))).at(-1);
           if (inherited) { rowKey = inherited.key; rowSource = back === 1 ? "inherited" : "far"; break; }
         }
         // 안전장치(2026-12-02 17388 "경기·인천 역시 … 29.3%"가 앞 문장 '서울'로 빨강): 이어받았는데 이 문장(숫자 앞)에
@@ -2341,7 +2386,24 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     return { ...f, status: "추가 확인 필요", comparisonReason: "other_survey",
       detail: "대통령 국정 평가 숫자로 보입니다. 이번 조사 결과표에는 이 문항이 없고, 기사에 따로 적힌 다른 조사(표본 수가 다름)의 결과라 이번 PDF로 확인할 수 없습니다." };
   };
-  const finish = list => (statistics ? list : list.map(withoutStatistics)).map(decoratedRed).map(bareSeries).map(approvalElsewhere).map(carriedPast).map(pastSentence).map(markOutsidePdf);
+  // (2026-12-09 파이낸셜뉴스·중앙이뉴스 리얼미터 17393) "대통령 국정수행 조사의 표본오차는 … ±2.0%p, 응답률은 2.5%다. 정당 지지도 조사의
+  // 표본오차는 … ±3.1%p, 응답률은 2.7%다": 함께 발표된 국정수행 조사의 조사 설명 수치는 이번(정당 지지도) 등록현황과 비교하지 않는다.
+  // 문장(앞 문장 포함) 속 숫자 앞에 마지막으로 나온 조사 이름이 국정수행 조사일 때만 연보라로 바꾸고, 초록은 그대로 둔다.
+  const APPROVAL_SURVEY = /(?:국정\s*(?:수행|운영)?\s*(?:평가|지지도?)?|직무\s*(?:수행|평가)|대통령\s*(?:지지율|평가))\s*조사/g;
+  const PARTY_SURVEY = /정당\s*지지(?:도|율)?\s*조사/g;
+  const methodElsewhere = f => {
+    if (!otherApprovalSurvey || !["수치 불일치", "추가 확인 필요"].includes(f.status) || !f.article
+      || !["margin", "response_rate", "contact_rate"].includes(f.registrationField) || f.comparisonReason === "other_survey") return f;
+    const i = sentences.findIndex(x => f.article.start >= x.start && f.article.start < x.end);
+    if (i < 0) return f;
+    const before = articleText.slice(sentences[Math.max(0, i - 1)].start, f.article.start);
+    const lastAt = re => Math.max(-1, ...[...before.matchAll(re)].map(m => m.index));
+    const a = lastAt(APPROVAL_SURVEY), b = lastAt(PARTY_SURVEY);
+    if (a < 0 || a < b) return f;
+    return { ...f, status: "추가 확인 필요", pdf: null, comparisonReason: "other_survey",
+      detail: `함께 발표된 대통령 국정수행 조사의 ${REGISTRATION_FIELDS[f.registrationField].label}입니다. 이번 조사(정당 지지도) PDF에는 원래 없는 값이라 대조하지 않았습니다.` };
+  };
+  const finish = list => (statistics ? list : list.map(withoutStatistics)).map(decoratedRed).map(bareSeries).map(approvalElsewhere).map(methodElsewhere).map(carriedPast).map(pastSentence).map(markOutsidePdf);
   // 한 기사에 조사가 여럿이면 이번 조사 구간의 숫자만 판정한다(lib/surveys.mjs).
   const surveyed = surveys?.active ? results.map(f => inSurvey(f, surveys)) : results;
   if (!scope.multi) return finish(surveyed);
