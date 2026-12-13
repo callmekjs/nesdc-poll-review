@@ -7,6 +7,7 @@ import { buildAiTables, applyAiCellPicks } from "../webservice/lib/aicells.mjs";
 
 const load = name => JSON.parse(gunzipSync(readFileSync(new URL(`./fixtures/feedback-1213/${name}`, import.meta.url))).toString());
 const c = load("cases-17400.json.gz");
+const run2 = load("run-17400.json.gz").articles;
 const RED = new Set(["수치 불일치", "내용 불일치"]);
 const run = (text, kind = "citation") => reviewSources({ article: { text }, pdfs: c.pdfs, kind });
 const at = (findings, text, snippet, quote) => {
@@ -86,5 +87,23 @@ for (const [key, a] of Object.entries(c.articles)) {
   assert.ok(target);
   applyAiCellPicks(findings, [{ id: target.id, table_id: ti, row: "진보", column: "김민석" }], tables, text, { allowRed: true });
   assert.notEqual(findings.find(f => f.id === target.id).status, "수치 불일치");
+}
+// 2차(같은 날 자동 검토 중 발견): 연합·한겨레·TV조선·MBC·한국경제·연합인포맥스
+for (const [key, a] of Object.entries(run2)) {
+  const reds = run(a.text, a.kind).filter(f => f.article && RED.has(f.status) && f.id.startsWith("number-"));
+  assert.equal(reds.length, 0, `${key}: ${reds.map(f => f.article.quote).join(", ")}`);
+}
+{
+  const g = (key, snippet, quote, column) => { const t = run2[key].text, x = at(run(t), t, snippet, quote); assert.equal(x.status, "충족·일치", key + " " + quote); if (column) assert.match(x.pdf.column, column); };
+  g("yna.co.kr", "부적합하다고 한 응답은 54%", "54%", /적합하지않다/);          // '부적합하다' 속 '(적)합하다'
+  g("yna.co.kr", "35%가 부적합하다고", "35%", /적합하지않다/);                 // 숫자 바로 뒤 이름
+  g("hani.co.kr", "5%만 적합하다고", "5%", /^적합하다$/);                      // '만'
+  g("news.einfomax.co.kr", "73%가 청년 고용", "73%", /청년고용/);             // 'A와 B 중' 보기 나열
+  g("news.tvchosun.com", "한 후보자는 적합 37%", "37%", /^적합하다$/);          // 성+직함, 사례수 이웃으로 표 확정 금지
+  const t = run2["yna.co.kr"].text;
+  assert.ok(!RED.has(at(run(t), t, "응답률 16%", "16%").status));               // 응답 비율 '응답률'
+  // 값을 틀리게 바꾸면 초록이 아니다
+  const bad = t.replace("부적합하다고 한 응답은 54%", "부적합하다고 한 응답은 57%");
+  assert.notEqual(at(run(bad), bad, "부적합하다고 한 응답은 57%", "57%").status, "충족·일치");
 }
 console.log("false_red_1213 ok");
