@@ -728,6 +728,29 @@ function normalizeCell(v) {
   return { ...v, title: parts[0], row: parts.length > 2 ? squeeze(parts[1]) : "전체", column: squeeze(parts.at(-1)) };
 }
 
+// 쪽을 넘기며 다시 찍힌 같은 표인지: 제목(괄호 설명 빼고)이 같고, 쪽이 이어지고(한 쪽 차이), 열 이름이 같고,
+// '전체' 줄의 열별 값이 열 3개 이상에서 모두 같다. 하나라도 어긋나면 다른 표로 본다(회색 유지).
+function sameTableRepeated(tables) {
+  const unique = [...new Set(tables)];
+  if (unique.length < 2) return false;
+  const titleOf = t => squeeze(String(t.title || "").replace(/\(.*?\)/g, ""));
+  if (unique.some(t => titleOf(t) !== titleOf(unique[0]))) return false;
+  const pageOf = t => Math.min(...t.cells.map(c => c.page ?? Infinity));
+  const pages = unique.map(pageOf).sort((a, b) => a - b);
+  if (!Number.isFinite(pages[0]) || pages.some((p, i) => i && p - pages[i - 1] !== 1)) return false;
+  const signature = t => {
+    const total = new Map();
+    for (const c of t.cells) if (TOTAL_ROW_LABELS.includes(c.row)) {
+      if (total.has(c.column) && total.get(c.column) !== c.value) return null;
+      total.set(c.column, c.value);
+    }
+    const columns = [...new Set(t.cells.map(c => c.column))].sort().join("|");
+    return total.size >= 3 ? `${columns}#${[...total].sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => `${k}=${v}`).join("|")}` : null;
+  };
+  const first = signature(unique[0]);
+  return first != null && unique.every(t => signature(t) === first);
+}
+
 function buildTables(statistics, ownDates = null) {
   const byId = new Map();
   for (const raw of statistics?.table_values || []) {
@@ -2037,6 +2060,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         && chosen.every(c => [...c.values].some(v => matchesDisplayedValue(number.value, v, null)))) {
         chosen = [[...exact].sort((a, b) => (a.cells[0]?.page ?? 0) - (b.cells[0]?.page ?? 0))[0]];
       }
+    }
+    // 한 표가 다음 쪽으로 이어지며 머리글과 '전체' 줄을 다시 찍은 경우(2026-12-13 KSOI 17397 21·22쪽 표 4, 제목 미확인):
+    // 이어진 쪽에 있고, 열 이름이 같고, '전체' 줄 값이 열 3개 이상에서 모두 똑같으면 같은 표다. 기사 값과 정확히 같을 때만 앞쪽 표를 쓴다.
+    if (chosen.length > 1 && chosen.every(c => c.values.size === 1 && matchesDisplayedValue(number.value, [...c.values][0], null))
+      && sameTableRepeated(chosen.map(c => c.table))) {
+      chosen = [[...chosen].sort((a, b) => (a.cells[0]?.page ?? 0) - (b.cells[0]?.page ?? 0))[0]];
     }
     // 갤럽 '분야별 평가 [k/7] 복지 정책' 표들도 '잘하고 있다' 칸을 가진다. 문장(또는 앞 문장)에 그 분야 이름이 없으면
     // 대통령 직무 평가의 '잘하고 있다'다(2026-12-04 연합인포맥스 "'잘하고 있다'는 응답은 … 40%").
