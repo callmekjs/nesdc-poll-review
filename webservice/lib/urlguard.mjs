@@ -54,11 +54,14 @@ export async function guardPage(page, { check = assertPublicUrl, maxRedirects = 
   const state = { blocked: [] };
   await page.route("**/*", async route => {
     const request = route.request();
-    if (!/^https?:/i.test(request.url())) return route.continue(); // data:, blob: 등
+    // 페이지를 닫거나 시간이 지나 포기한 뒤 늦게 끝난 요청은 continue/fulfill이 실패한다("Fetch response has been disposed").
+    // 이 실패가 처리되지 않으면 서버 전체가 꺼지므로(2026-12-13 자동 검토 중) 모두 기다려 받고 무시한다.
+    const quiet = promise => promise.catch(() => {});
+    if (!/^https?:/i.test(request.url())) return quiet(route.continue()); // data:, blob: 등
     let url = request.url();
     try {
       await check(url);
-      if (!request.isNavigationRequest()) return route.continue();
+      if (!request.isNavigationRequest()) return await quiet(route.continue());
       for (let hop = 0; hop <= maxRedirects; hop++) {
         const response = await route.fetch({ url, maxRedirects: 0 });
         const location = response.headers().location;
@@ -67,7 +70,7 @@ export async function guardPage(page, { check = assertPublicUrl, maxRedirects = 
           await check(url);
           continue;
         }
-        return route.fulfill({ response });
+        return await quiet(route.fulfill({ response }));
       }
       throw new Error(`리다이렉트가 ${maxRedirects}번을 넘었습니다.`);
     } catch (error) {

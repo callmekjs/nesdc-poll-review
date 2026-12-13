@@ -57,4 +57,21 @@ else {
   } finally { await browser.close(); server.close(); }
 }
 
+// 2026-12-13: 페이지를 포기한 뒤 늦게 끝난 요청의 fulfill·continue가 실패해도 처리되지 않은 오류(서버 꺼짐)가 나면 안 된다.
+{
+  let handler;
+  const page = { route: async (_, h) => { handler = h; } };
+  await guardPage(page, { check: async () => {} });
+  const unhandled = [];
+  const onUnhandled = e => unhandled.push(e);
+  process.on("unhandledRejection", onUnhandled);
+  const disposed = () => Promise.reject(new Error("route.fulfill: Fetch response has been disposed"));
+  const route = nav => ({ request: () => ({ url: () => "https://news.example.com/a", isNavigationRequest: () => nav }),
+    fetch: async () => ({ status: () => 200, headers: () => ({}) }), fulfill: disposed, continue: disposed, abort: disposed });
+  await handler(route(true)); await handler(route(false));
+  await new Promise(r => setTimeout(r, 20));
+  process.off("unhandledRejection", onUnhandled);
+  assert.equal(unhandled.length, 0, String(unhandled[0]));
+}
+
 console.log("urlguard tests passed");
