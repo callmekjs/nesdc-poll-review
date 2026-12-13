@@ -27,16 +27,19 @@ button.armed{color:#fff!important;background:#c62828!important;border-radius:4px
 .mark.answer::after{content:"정답지";font-size:10px;font-weight:bold;color:#fff;background:#5a4fcf;border-radius:3px;padding:0 3px;margin-left:3px;vertical-align:super}.answerchip{display:inline-block;margin-left:4px;padding:1px 5px;border-radius:4px;font-size:11px;font-weight:bold;color:#4338a8;border:1px solid #5a4fcf;background:#fff;white-space:nowrap}
 #failedUrls{margin:8px 0 0;padding:8px 10px;border:1px solid #e3c9c9;border-radius:6px;background:#fffafa;font-size:13px}#failedUrls[hidden]{display:none}#failedUrls ol{margin:6px 0;padding-left:20px;max-height:260px;overflow:auto}#failedUrls li{margin:3px 0;overflow-wrap:anywhere}#failedUrls .why{color:#5f6c7b;font-size:12px}#checklistBox{margin:0 0 8px;padding:8px 10px;border:1px solid #d5dbe1;border-radius:6px;background:#fbfcfd;font-size:13px}#checklistBox .cktitle{font-weight:bold;margin-bottom:5px}#checklistBox .cktitle .muted{font-weight:400}#checklistBox ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:3px 12px}#checklistBox li{display:flex;gap:6px;align-items:baseline;cursor:pointer;padding:2px 4px;border-radius:4px}#checklistBox li:hover{background:#eef2f6}#checklistBox .mark{display:inline-block;width:18px;text-align:center;font-weight:bold;border-radius:3px;flex:none}#checklistBox .ck-good{background:#dff2e5;color:#176b35}#checklistBox .ck-issue{background:#ffe2e1;color:#9a1717}#checklistBox .ck-review{background:#fff1cd;color:#765900}#careerBox{margin:0 0 8px;padding:8px 10px;border:1px solid #d5dbe1;border-radius:6px;background:#fbfcfd;font-size:13px}#careerBox[hidden]{display:none}#careerBox .cktitle{font-weight:bold;margin-bottom:5px}#careerBox table{width:100%;border-collapse:collapse}#careerBox td{padding:4px 6px;border-top:1px solid #e6eaef;vertical-align:top}#careerBox .chip{display:inline-block;padding:1px 6px;border-radius:4px;font-weight:bold;white-space:nowrap}#careerBox .cg{background:#dff2e5;color:#176b35}#careerBox .cw{background:#ffe6cc;color:#a34d00}#careerBox .cn{background:#eceff3;color:#4a5563}#careerBox .why{color:#5f6c7b;font-size:12px}#checklistBox .ck-na{background:#e8ecf0;color:#566372}#checklistBox .why{color:#5f6c7b;font-size:12px}#pdfFind{display:inline-flex;flex-wrap:wrap;gap:4px;align-items:center}#pdfFind[hidden]{display:none}#pdfFindText{width:170px;padding:4px 6px;font-size:13px}#pdfFindCount{font-size:12px}.findhit{position:absolute;box-sizing:border-box;border:2px solid #d9a400;background:#ffd84d55;pointer-events:none}.findhit.now{border:3px solid #e06c00;background:#ff9a3d66;z-index:3}
 #pdfPage[hidden]{display:none}#answerView{text-align:left}#answerView[hidden]{display:none}#answerView h3{font-size:14px;margin:4px 0 6px}#answerView h4{font-size:12px;margin:10px 0 4px;color:#5f6c7b}#answerView pre{font:14px/1.75 "Malgun Gothic",sans-serif;white-space:pre-wrap;word-break:break-word;margin:0}#answerView mark{background:#e9e6ff;border:2px solid #5a4fcf;border-radius:2px}#answerView mark.issue{border-color:#c62828;background:#ffe6e4}
+.semi-only[hidden],.auto-only[hidden],#pasteField[hidden]{display:none!important}
+#modeBar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 12px}#modeBar[hidden]{display:none}
 </style>
 </head>
 <body>
 <h1>선거여론조사 보도 검토</h1>
 <p class="muted" style="margin:0 0 12px">등록자료 PDF와 기사 원문을 대조합니다. 자동 결과는 담당자의 확인을 돕는 후보입니다.</p>
+<div id="modeBar" hidden><b>모드</b><button type="button" class="modebtn" data-mode="semi">반자동 모드 (지금 방식)</button><button type="button" class="modebtn" data-mode="auto">자동 모드 (시험판)</button><small id="modeHelp" class="muted"></small></div>
 <section class="panel" id="inputPanel">
   <div id="reopenBar"><b>등록자료·기사 입력</b><button id="reopenInputs">입력 다시 열기</button><button type="button" class="startover" title="기사 주소·파일·결과 화면을 모두 비웁니다. 저장된 검토 기록은 지워지지 않습니다.">새로 시작</button><span id="surveyNow"></span></div>
   <div class="inputs">
-    <div class="field"><label for="url">기사 URL</label><input id="url" type="url" placeholder="https://…" aria-describedby="urlHelp"><small id="urlHelp">직접 찾은 기사 주소를 붙여넣으세요.</small></div>
-    <div class="field"><label for="kind">검토 모드</label><select id="kind"><option value="initial">최초 공표·보도 · 12개</option><option value="citation">인용 공표·보도 · 5개</option></select></div>
+    <div class="field semi-only"><label for="url">기사 URL</label><input id="url" type="url" placeholder="https://…" aria-describedby="urlHelp"><small id="urlHelp">직접 찾은 기사 주소를 붙여넣으세요.</small></div>
+    <div class="field semi-only"><label for="kind">검토 모드</label><select id="kind"><option value="initial">최초 공표·보도 · 12개</option><option value="citation">인용 공표·보도 · 5개</option></select></div>
     <div class="field"><label for="aiModel">AI 모델</label><select id="aiModel"><option value="">기본 모델</option></select><small id="aiModelHint">고른 모델로 이번 검토의 AI 확인을 합니다. 고른 값은 다음 검토에도 그대로 씁니다.</small></div>
     <div class="field"><label for="registration">등록현황 _1.pdf <span class="muted" style="font-weight:400">(조사가 여럿이면 모두 추가)</span></label><div class="filerow"><button type="button" class="addfile" data-role="registration" aria-label="등록현황 파일 추가">파일 추가</button><input id="registration" class="fileinput" type="file" multiple accept=".pdf,application/pdf"><div class="filelist" id="list-registration"></div></div></div>
     <div class="field"><label for="questionnaire">질문지 _2.pdf <span class="muted" style="font-weight:400">(조사가 여럿이면 모두 추가)</span></label><div class="filerow"><button type="button" class="addfile" data-role="questionnaire" aria-label="질문지 파일 추가">파일 추가</button><input id="questionnaire" class="fileinput" type="file" multiple accept=".pdf,application/pdf"><div class="filelist" id="list-questionnaire"></div></div></div>
@@ -46,9 +49,11 @@ button.armed{color:#fff!important;background:#c62828!important;border-radius:4px
     <div class="field admin-only"><label for="articleHtml">기사 HTML 대체 입력</label><input id="articleHtml" type="file" accept=".html,.htm,text/html"></div>
     <div id="surveyGroups" role="status" hidden></div>
   </div>
-  <div class="actions" id="runBar"><button id="run" class="primary">검토 시작</button><button type="button" class="startover" title="기사 주소·파일·결과 화면을 모두 비웁니다. 저장된 검토 기록은 지워지지 않습니다.">새로 시작</button><button type="button" id="failedUrlsBtn" title="기사 가져오기에 실패했거나 본문이 아주 짧았던 주소 목록을 봅니다.">실패한 기사 주소</button><span id="status" role="status"></span></div>
+  <div class="actions auto-only" id="autoBar" hidden><button id="autoRun" class="primary">자동 검토 시작</button><span id="autoStatus" role="status"></span></div>
+  <div class="actions semi-only" id="runBar"><button id="run" class="primary">검토 시작</button><button type="button" class="startover" title="기사 주소·파일·결과 화면을 모두 비웁니다. 저장된 검토 기록은 지워지지 않습니다.">새로 시작</button><button type="button" id="failedUrlsBtn" title="기사 가져오기에 실패했거나 본문이 아주 짧았던 주소 목록을 봅니다.">실패한 기사 주소</button><span id="status" role="status"></span></div>
   <div id="failedUrls" hidden></div>
 </section>
+<section class="panel" id="autoPanel" hidden><h2>자동 모드 결과 <small class="muted">자동 검토 · 사람 확인 전</small></h2><div id="autoFacts" class="summary"></div><table><thead><tr><th>#</th><th>언론사·기사</th><th>구분</th><th>판정</th><th></th></tr></thead><tbody id="autoRows"></tbody></table></section>
 <section class="panel admin-only" id="resultPanel" hidden>
   <div id="aiState" class="ai-note"></div>
   <div class="actions" id="completeBar"><label style="font-size:12px">도구가 아예 표시하지 못한 수치·항목 <input id="missedCount" type="number" min="0" step="1" value="0" style="width:60px"> 개</label><button id="completeBtn">이 사례 검토 완료</button><span id="completeState" class="muted"></span></div>
@@ -589,6 +594,7 @@ $('pdfFitBtn').onclick=()=>{pdfFit=true;renderPdf()};
 let resizeTimer=null;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(pdfFit&&pdfDoc)renderPdf()},200)});
 </script>
 <script src="/accuracy.js"></script>
+<script src="/automode.js"></script>
 <script type="module">import { groupSurveyFiles } from "/surveygroups.mjs";window.groupSurveyFiles=groupSurveyFiles;renderSurveyInputs();
 // ── 담당자 행동 기록(2026-12-08) ── 화면에는 아무것도 보이지 않는다. 5초마다 서버로 보내고, Claude가 의견 전용 열쇠로 읽는다.
 // 보내기에 실패해도 검토 흐름에는 영향이 없다(다음에 이어서 보냄, 쌓인 것은 최대 300건).

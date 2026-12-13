@@ -14,7 +14,8 @@ import { NOISE_SELECTORS, readArticleInPage, trimArticleHead, trimArticleTail } 
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
 import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
-  MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel } from "./lib/ai.mjs";
+  MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel, fetchResponses } from "./lib/ai.mjs";
+import { registrationFacts, findArticlesWithAi, guessKind, sameSurveyHints, AUTO_LIMIT } from "./lib/automode.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
 import { applyImageReadings, markSiblingImageValues, imagesToRescue, mergeImageRescue } from "./lib/aiimages.mjs";
@@ -461,6 +462,30 @@ app.get("/api/models", (_req, res) => res.json({ default: defaultModel(), choice
 
 // 검토 진행 상황(2026-11-27): 화면이 보낸 진행 번호로 지금 하고 있는 단계와 걸린 시간을 알려 준다(1초마다 물어봄).
 const progress = new Map();
+// 자동 모드 시험판(2026-12-13, 샌드박스 전용): NESDC_AUTO_MODE=1일 때만 켜진다. 운영 서버(Railway)에서는 꺼 둔다.
+const autoModeOn = () => process.env.NESDC_AUTO_MODE === "1";
+app.get("/api/auto/available", (_req, res) => res.json({ on: autoModeOn(), ai: Boolean(process.env.OPENAI_API_KEY), limit: AUTO_LIMIT }));
+// _1을 읽고(프로그램) AI 웹 검색으로 기사 후보를 찾는다. 기사 검토는 화면이 후보마다 /api/reviews를 하나씩 부른다.
+app.post("/api/auto/find", async (req, res) => {
+  if (!autoModeOn()) return res.status(404).json({ error: "자동 모드가 꺼져 있습니다." });
+  try {
+    if (!process.env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY가 없어 AI 웹 검색을 할 수 없습니다.");
+    const registration = uploaded(req.body?.registration, "registration");
+    if (!registration || !isPdf(registration)) throw new Error("등록현황 _1.pdf를 올려 주세요.");
+    const pdfs = { registration: await pdfExtract(registration) };
+    const facts = registrationFacts(pdfs);
+    if (!facts.agency) throw new Error("등록현황에서 조사기관 이름을 읽지 못했습니다.");
+    const model = pickModel(req.body?.model);
+    const t = performance.now();
+    const found = await findArticlesWithAi(facts, { request: fetchResponses, model });
+    const articles = found.articles.map(a => ({ ...a, kind: guessKind(facts, a) }));
+    res.json({ facts, articles, searches: found.searches, usage: found.usage, model, seconds: Math.round((performance.now() - t) / 1000) });
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+app.post("/api/auto/hints", (req, res) => {
+  if (!autoModeOn()) return res.status(404).json({ error: "자동 모드가 꺼져 있습니다." });
+  res.json(sameSurveyHints(req.body?.facts || {}, req.body?.text || ""));
+});
 app.get("/api/progress/:id", (req, res) => {
   const entry = progress.get(req.params.id);
   res.set("Cache-Control", "no-store").json(entry ? { elapsed: Math.round((performance.now() - entry.started) / 1000), active: [...entry.active.keys()], preview: Boolean(entry.preview) } : { unknown: true });
