@@ -12,10 +12,10 @@
     $('pasteField').hidden=mode==='auto';
     if(mode!=='auto')$('autoPanel').hidden=true;else if($('autoRows').children.length)$('autoPanel').hidden=false;
     $('modeHelp').textContent=mode==='auto'
-      ?'자동 모드(시험판): 등록현황·질문지(결과통계표는 선택)만 올리면, AI가 인터넷에서 최초 공표 기사와 인용 기사를 찾아 한 건씩 검토합니다. 찾은 기사가 이 조사 기사가 맞는지는 꼭 확인하세요.'
+      ?'자동 모드(시험판): 등록현황·질문지(결과통계표는 선택)만 올리면, 네이버 뉴스 목록과 AI 검색으로 최초 공표 기사와 인용 기사를 찾아 한 건씩 검토합니다. 찾은 기사가 이 조사 기사가 맞는지는 꼭 확인하세요.'
       :'반자동 모드(지금 방식): 직접 찾은 기사 주소를 붙여 넣고 검토합니다.';
   }
-  function row(a,k){return `<tr data-k="${k}"><td>${k+1}</td><td>${esc(a.outlet||'—')}<br><a href="${esc(a.url)}" target="_blank" rel="noreferrer noopener" class="muted" style="font-size:11px">${esc(a.title||a.url)}</a></td><td>${a.kind==='initial'?'최초 공표':'인용'}</td><td class="autostate">대기</td><td class="autoopen"></td></tr>`;}
+  function row(a,k){return `<tr data-k="${k}"><td>${k+1}</td><td>${esc(a.outlet||'—')}<br><a href="${esc(a.url)}" target="_blank" rel="noreferrer noopener" class="muted" style="font-size:11px">${esc(a.title||a.url)}</a></td><td>${a.kind==='initial'?'최초 공표':'인용'}<br><span class="muted" style="font-size:11px">${{naver:'네이버',ai:'AI 검색',both:'네이버+AI'}[a.source]||''}${a.published?' · '+esc(new Date(a.published).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})):''}</span></td><td class="autostate">대기</td><td class="autoopen"></td></tr>`;}
   async function runAuto(){
     if(autoRunning){autoStop=true;$('autoRun').textContent='멈추는 중…';return;}
     const status=$('autoStatus');status.className='';
@@ -28,17 +28,18 @@
       autoRunning=true;autoStop=false;$('autoRun').textContent='멈추기';
       const item={};for(const role of FILE_ROLES)if(survey[role])item[role]={name:survey[role].file.name,base64:await fileBase64(survey[role].file)};
       const model=$('aiModel').value||undefined,t0=Date.now();
-      const tick=setInterval(()=>{status.textContent=`① 등록현황을 읽고 AI가 인터넷에서 기사를 찾는 중입니다(1~3분)… ${Math.round((Date.now()-t0)/1000)}초`;},1000);
+      const tick=setInterval(()=>{status.textContent=`① 등록현황을 읽고 네이버 뉴스·AI 검색으로 기사를 찾는 중입니다(1~3분)… ${Math.round((Date.now()-t0)/1000)}초`;},1000);
       let found;
       try{const r=await fetch('/api/auto/find',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({registration:item.registration,model})});found=await r.json();if(!r.ok)throw Error(found.error);}
       finally{clearInterval(tick);}
       const f=found.facts;
-      $('autoFacts').innerHTML=`<b>등록번호 ${esc(f.number||'?')}</b> · ${esc(f.agency||'')} · 조사일 ${esc(f.surveyDays.join(', '))} · ${esc(f.sample||'?')}명<br>최초 공표 매체: ${esc(f.media||'?')} · 지정일시 ${esc(f.designated||'?')}<br><span class="muted">AI 웹 검색 ${found.searches}번 · ${found.seconds}초 · 기사 후보 ${found.articles.length}건(최대 ${found.limit||10}건)</span>`;
+      $('autoFacts').innerHTML=`<b>등록번호 ${esc(f.number||'?')}</b> · ${esc(f.agency||'')} · 조사일 ${esc(f.surveyDays.join(', '))} · ${esc(f.sample||'?')}명<br>최초 공표 매체: ${esc(f.media||'?')} · 지정일시 ${esc(f.designated||'?')}<br><span class="muted">${found.seconds}초 · 기사 후보 ${found.articles.length}건 · 네이버 ${found.naver?.state==='used'?`${found.naver.count}건(검색 ${found.naver.calls}번, 받은 기사 ${found.naver.raw}건 중)`:found.naver?.state==='no_key'?'열쇠 없음':'실패: '+esc(found.naver?.error||'')} · AI 검색 ${found.aiError?'실패: '+esc(found.aiError):`${found.aiCount}건(검색 ${found.searches}번)`} · 검토는 앞에서부터 ${found.reviewLimit}건까지</span>`;
       $('autoRows').innerHTML=found.articles.map(row).join('')||'<tr><td colspan="5">AI가 기사를 찾지 못했습니다. 반자동 모드로 직접 주소를 넣어 주세요.</td></tr>';
       $('autoPanel').hidden=false;
       let done=0;
       for(const [k,a] of found.articles.entries()){
         if(autoStop)break;
+        if(k>=found.reviewLimit){$('autoRows').querySelector(`tr[data-k="${k}"] .autostate`).textContent='검토 안 함(상한)';continue;}
         const tr=$('autoRows').querySelector(`tr[data-k="${k}"]`),cell=tr.querySelector('.autostate');
         cell.textContent='검토 중…';status.textContent=`② 기사 ${k+1}/${found.articles.length} 검토 중입니다(한 건에 30초~2분): ${a.outlet||a.url}`;
         try{

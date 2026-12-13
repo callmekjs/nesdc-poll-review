@@ -15,7 +15,7 @@ import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
 import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
   MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel, fetchResponses } from "./lib/ai.mjs";
-import { registrationFacts, findArticlesWithAi, guessKind, sameSurveyHints, AUTO_LIMIT } from "./lib/automode.mjs";
+import { registrationFacts, findArticlesWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, AUTO_LIMIT } from "./lib/automode.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
 import { applyImageReadings, markSiblingImageValues, imagesToRescue, mergeImageRescue } from "./lib/aiimages.mjs";
@@ -464,7 +464,8 @@ app.get("/api/models", (_req, res) => res.json({ default: defaultModel(), choice
 const progress = new Map();
 // 자동 모드 시험판(2026-12-13, 샌드박스 전용): NESDC_AUTO_MODE=1일 때만 켜진다. 운영 서버(Railway)에서는 꺼 둔다.
 const autoModeOn = () => process.env.NESDC_AUTO_MODE === "1";
-app.get("/api/auto/available", (_req, res) => res.json({ on: autoModeOn(), ai: Boolean(process.env.OPENAI_API_KEY), limit: AUTO_LIMIT }));
+const AUTO_REVIEW_LIMIT = Number(process.env.NESDC_AUTO_REVIEW_LIMIT) || 20; // 한 번에 검토할 기사 수 상한
+app.get("/api/auto/available", (_req, res) => res.json({ on: autoModeOn(), ai: Boolean(process.env.OPENAI_API_KEY), naver: naverReady(), limit: AUTO_LIMIT, reviewLimit: AUTO_REVIEW_LIMIT }));
 // _1을 읽고(프로그램) AI 웹 검색으로 기사 후보를 찾는다. 기사 검토는 화면이 후보마다 /api/reviews를 하나씩 부른다.
 app.post("/api/auto/find", async (req, res) => {
   if (!autoModeOn()) return res.status(404).json({ error: "자동 모드가 꺼져 있습니다." });
@@ -477,9 +478,18 @@ app.post("/api/auto/find", async (req, res) => {
     if (!facts.agency) throw new Error("등록현황에서 조사기관 이름을 읽지 못했습니다.");
     const model = pickModel(req.body?.model);
     const t = performance.now();
-    const found = await findArticlesWithAi(facts, { request: fetchResponses, model });
-    const articles = found.articles.map(a => ({ ...a, kind: guessKind(facts, a) }));
-    res.json({ facts, articles, searches: found.searches, usage: found.usage, model, seconds: Math.round((performance.now() - t) / 1000) });
+    // 네이버 뉴스 목록(열쇠가 있으면)과 AI 웹 검색을 동시에 돌려 합친다. 한쪽이 실패해도 다른 쪽 결과는 쓴다.
+    const [naver, ai] = await Promise.all([
+      findArticlesWithNaver(facts).catch(error => ({ articles: [], state: "error", error: error.message, calls: 0 })),
+      findArticlesWithAi(facts, { request: fetchResponses, model }).catch(error => ({ articles: [], error: error.message, searches: 0, usage: {} })),
+    ]);
+    // 게재 시각 순(이른 기사 먼저, 시각 모르는 AI 후보는 뒤)
+    const time = a => Date.parse(a.published) || Infinity;
+    const articles = mergeArticles(naver.articles, ai.articles).sort((a, b) => time(a) - time(b)).map(a => ({ ...a, kind: guessKind(facts, a) }));
+    if (!articles.length && (naver.error || ai.error)) throw new Error([naver.error, ai.error].filter(Boolean).join(" / "));
+    res.json({ facts, articles, reviewLimit: AUTO_REVIEW_LIMIT, model, seconds: Math.round((performance.now() - t) / 1000),
+      naver: { state: naver.state, calls: naver.calls, raw: naver.raw, names: naver.names, error: naver.error, count: naver.articles.length },
+      searches: ai.searches, usage: ai.usage, aiCount: ai.articles.length, aiError: ai.error });
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.post("/api/auto/hints", (req, res) => {

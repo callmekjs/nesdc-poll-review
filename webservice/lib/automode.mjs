@@ -54,7 +54,7 @@ export function cleanArticles(list, limit = AUTO_LIMIT) {
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({ url: u.toString(), title: String(a.title || "").slice(0, 200), outlet: String(a.outlet || "").slice(0, 60),
-      published: String(a.published || "").slice(0, 40), evidence: String(a.evidence || "").slice(0, 300) });
+      published: String(a.published || "").slice(0, 40), evidence: String(a.evidence || "").slice(0, 300), source: a.source || "ai" });
     if (out.length >= limit) break;
   }
   return out;
@@ -100,4 +100,79 @@ export async function findArticlesWithAi(facts, { request, model }) {
   const answer = answerOf(data);
   return { articles: cleanArticles(answer?.articles), searches: (data?.output || []).filter(o => o.type === "web_search_call").length,
     usage: { prompt: data?.usage?.input_tokens || 0, completion: data?.usage?.output_tokens || 0 } };
+}
+
+// ---------------------------------------------------------------- 네이버 뉴스 검색(NAVER API HUB, 2026-12-13)
+// 열쇠: NAVER_CLIENT_ID·NAVER_CLIENT_SECRET(webservice/.env). 찾기에는 AI 토큰이 들지 않는다.
+export const NAVER_NEWS_URL = "https://naverapihub.apigw.ntruss.com/search/v1/news";
+export const naverReady = () => Boolean(process.env.NAVER_CLIENT_ID && process.env.NAVER_CLIENT_SECRET);
+
+/** 검색어: 조사기관·의뢰자 이름을 짧은 표기까지(‘케이에스오아이 (한국사회여론연구소)’ → 두 이름, ‘한국갤럽조사연구소’ → ‘한국갤럽’). */
+export function searchNames(facts) {
+  const out = new Set();
+  for (const raw of [facts.agency, facts.requester]) {
+    if (!raw || /자체/.test(raw) && !/[:：]/.test(raw)) continue;
+    const name = String(raw).replace(/.*[:：]/, "");
+    for (const part of [name.replace(/\(.*?\)/g, ""), ...(name.match(/\(([^)]+)\)/g) || []).map(p => p.slice(1, -1))]) {
+      const n = part.replace(/주식회사|\(주\)|㈜/g, " ").replace(/\s+/g, " ").trim();
+      if (n.length < 2) continue;
+      out.add(n);
+      const short = n.replace(/조사연구소$/, "").trim(); // 한국갤럽조사연구소 → 한국갤럽
+      if (short.length >= 2) out.add(short);
+    }
+  }
+  return [...out].slice(0, 4);
+}
+
+const plain = html => String(html || "").replace(/<[^>]+>/g, "").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;|&apos;/g, "'");
+const hostOf = url => { try { return new URL(url).hostname.replace(/^(?:www|m|mobile)\./, ""); } catch { return ""; } };
+
+/** 지정일시 하루 전부터 days일 뒤까지의 기사만, 이름이 제목·요약에 있는 것만 남긴다. */
+export function naverCandidates(items, facts, names, days = 7) {
+  const start = facts.designated ? new Date(`${facts.designated.replace(" ", "T")}:00+09:00`).getTime() - 86400000 : -Infinity;
+  const end = Number.isFinite(start) ? start + (days + 1) * 86400000 : Infinity;
+  const out = [];
+  for (const it of items) {
+    const at = Date.parse(it.pubDate);
+    if (Number.isFinite(at) && (at < start || at > end)) continue;
+    const title = plain(it.title), summary = plain(it.description);
+    if (!names.some(n => (title + summary).replace(/\s+/g, "").includes(n.replace(/\s+/g, "")))) continue;
+    const url = it.originallink || it.link;
+    out.push({ url, title, outlet: hostOf(url), published: Number.isFinite(at) ? new Date(at).toISOString() : "", evidence: summary.slice(0, 200), source: "naver" });
+  }
+  return out;
+}
+
+/** 네이버 뉴스 목록 받기: 이름마다 최신순 100건씩, 지정일시보다 오래된 기사가 나오면 그 이름은 멈춘다(최대 3쪽). */
+export async function findArticlesWithNaver(facts, { request = fetch } = {}) {
+  if (!naverReady()) return { articles: [], calls: 0, state: "no_key" };
+  const names = searchNames(facts);
+  const oldest = facts.designated ? new Date(`${facts.designated.replace(" ", "T")}:00+09:00`).getTime() - 86400000 : null;
+  const items = [];
+  let calls = 0;
+  for (const name of names) {
+    for (let page = 0; page < 3; page++) {
+      const q = new URLSearchParams({ query: `${name} 여론조사`, display: "100", start: String(1 + page * 100), sort: "date" });
+      const response = await request(`${NAVER_NEWS_URL}?${q}`, { headers: {
+        "X-NCP-APIGW-API-KEY-ID": process.env.NAVER_CLIENT_ID, "X-NCP-APIGW-API-KEY": process.env.NAVER_CLIENT_SECRET } });
+      calls++;
+      if (!response.ok) throw new Error(`네이버 뉴스 검색 HTTP ${response.status}: ${(await response.text()).slice(0, 200)}`);
+      const data = await response.json();
+      items.push(...(data.items || []));
+      const last = Date.parse(data.items?.at(-1)?.pubDate);
+      if (!data.items?.length || data.items.length < 100 || (oldest && Number.isFinite(last) && last < oldest)) break;
+    }
+  }
+  return { articles: cleanArticles(naverCandidates(items, facts, names), 1000), calls, names, state: "used", raw: items.length };
+}
+
+/** 두 목록 합치기: 같은 기사 주소는 하나로(네이버 쪽 게재 시각을 남김). */
+export function mergeArticles(...lists) {
+  const map = new Map();
+  for (const a of lists.flat()) {
+    const key = a.url.replace(/[#?].*$/, "").replace(/\/$/, "").replace(/^https?:\/\/(?:www|m|mobile)\./, "https://");
+    const old = map.get(key);
+    map.set(key, old ? { ...a, ...old, published: old.published || a.published, source: old.source === a.source ? old.source : "both" } : a);
+  }
+  return [...map.values()];
 }
