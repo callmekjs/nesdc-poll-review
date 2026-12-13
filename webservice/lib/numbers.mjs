@@ -259,7 +259,7 @@ export function rowForms(label) {
 // 그 외 행(지지 후보·국정평가 응답 등)은 "지지층/응답자" 같은 표현이 있어야 인정한다.
 // 숫자가 바로 오는 경우("조국혁신당은 남성 8.4%, 여성 7.0%")도 인정한다(2026-11-21, 천지일보 3449773).
 // "무당층 대상 조사에서는"(2026-12-02 시민일보 17388)처럼 집단 뒤에 '대상 (조사)'가 붙기도 한다.
-const DEMOGRAPHIC_TAIL = /^(?:지역|권역|권|연령층|연령대|세대|층|응답자|응답층|유권자)?(?:대상(?:조사)?)?(?:에서는|에서도|에서의|에선|에서|서는|서도|서|선|은|는|도|의|이|가|와|과|만|역시|또한|\(|~|,|:|대비|['"‘’“”]|\d)/;
+const DEMOGRAPHIC_TAIL = /^(?:지역|권역|권|연령층|연령대|세대|층|응답자|응답층|유권자)?(?:대상(?:조사)?)?(?:에서는|에서도|에서의|에선|에서|서는|서도|서|선|은|는|도|의|이|가|와|과|만|마저|조차|까지|역시|또한|\(|~|,|:|대비|['"‘’“”]|\d)/;
 // "18·20대 긍정률은 직전 34.4%에서 20.7%로"(2026-12-05 리서치뷰 17388): 인구학적 집단 바로 뒤에 국정평가 낱말이 붙어도 집단이다.
 // "오세훈 서울시장은 8%"(2026-12-05)의 '서울'처럼 지역 이름 뒤에 직함·기관이 붙으면 지역 집단이 아니다.
 const TITLE_AFTER_REGION = /^(?:특별|광역)?(?:시장|시청|시당|시의회|시교육감|도지사|지사|도당|도청|도의회|도교육감|교육감|구청장|군수|시정)/;
@@ -627,6 +627,8 @@ function tableMentions(table, compact, labelForms, globalForms) {
       if (SUPPORTER_SUFFIXES.some(s => compact.startsWith(s, end))) continue; // "민주당 지지층"은 행
       // "신뢰하지 않는다"·"지지 안 해"는 '신뢰'·'지지' 칸이 아니라 그 반대(2026-11-21, 천지일보 3449950)
       if (NEGATED_AFTER.test(compact.slice(end, end + 6))) continue;
+      // "적합 여부를 판단하기 어렵다는 응답은 29%"(2026-12-13 한스경제 17400)의 '적합'은 응답이 아니라 질문 이름이다.
+      if (/^여부/.test(compact.slice(end, end + 2))) continue;
       if (form.length === 2 && /^(?:로|편|쪽|측|의견을|입장)/.test(compact.slice(end, end + 3)) && !/^로\d/.test(compact.slice(end, end + 2))) continue; // "반대로", "찬성 측"
       // (표에 '매우 찬성' 칸이 있으면 더 긴 그 표현이 먼저 잡히므로 여기 오지 않는다)
       if (INTENSIFIER.test(compact.slice(Math.max(0, start - 6), start))) continue;
@@ -835,7 +837,8 @@ function methodologyField(text, sentence, number, numbers, multiSurvey = false) 
     // "대구·경북의 실제 응답자는 88명"(2026-12-07 경북매일 17393)은 전체 표본이 아니라 그 집단의 사례수다(전체와 비교해 거짓 빨강이었음).
     if (SUBGROUP_RESPONDENTS.test(tail)) return null;
     // "더불어민주당 지지층 336명을 대상으로 한 조사에서"(2026-12-13 TV조선 17400)도 그 집단의 사례수다.
-    if (/(?:지지층|지지자|성향층|무당층)\s*(?:의|에서|에서는)?\s*$/.test(near)) return null;
+    // "부정평가자 540명을 대상으로 이유를 물은 결과"(2026-12-13 톱스타뉴스 17400)도 같다.
+    if (/(?:지지층|지지자|성향층|무당층|평가자|응답자\s*중)\s*(?:의|에서|에서는)?\s*$/.test(near)) return null;
     if (/전국\s*$/.test(near) && /^\s*[/|·]\s*(?:표본\s*오차|오차\s*범위|응답률|접촉률)/.test(after)) return "sample";
     // 여러 조사 기사의 "같은 기간 1007명에게 물은 ARS 조사"(2026-11-23). 조사 1개 기사의 판정은 바꾸지 않는다.
     if (multiSurvey && /^\s*에게\s*(?:물|질문|조사)/.test(after)) return "sample";
@@ -857,6 +860,8 @@ function methodologyField(text, sentence, number, numbers, multiSurvey = false) 
   if (!best) return null;
   // "'없다'는 응답률은 41%에 달했다"(2026-12-09 미디어스 갤럽 17392): 응답 이름 바로 뒤의 '응답률'은 그 응답을 고른 비율이지
   // 조사 응답률이 아니다. "장관직에 '적합하다'고 했던 응답률 16%"(2026-12-13 연합뉴스·MBC 17400)도 같다.
+  // "적합 응답률은 각각 22%, 13%"·"부적합 응답률은 43%"(2026-12-13 전자신문·헤럴드경제 17400): 응답 이름 바로 뒤의 '응답률'도 같다.
+  if (best.field === "response_rate" && /(?:적합|부적합|찬성|반대|긍정|부정|지지|동의|비동의|유보)\s*$/.test(tail.slice(0, best.at))) return null;
   if (best.field === "response_rate" && /(?:['"‘’“”]\s*(?:이?라?는|은|의)?|[가-힣](?:다|라)는|[가-힣](?:다|라)['"‘’“”]?\s*고\s*(?:했던|한|답한|응답한|본|밝힌)|(?:없음|모름|무응답|유보)(?:이라는|의)?)\s*$/.test(tail.slice(0, best.at))) return null;
   // "1002명(무선 ARS)에게 물었더니 민주당 35.3%"처럼 그 말과 숫자 사이에 다른 내용이 끼면 조사방법 수치가 아니다.
   const word = keywords.find(([, f]) => f === best.field)[0];
@@ -934,6 +939,7 @@ const PRIOR_PERIOD_CUE = /(?:지난|직전|이전)\s*(?:조사|주|달|번)|전�
 const SUBGROUP_CUE = /지지층|지지자|응답자\s*중|층에서|층은|층의|세대|연령|지역|성별|남성|여성|\d{2}\s*대|권에서|권은/;
 // "'기대한다'가 30%에도 미치지 못했다"·"40%를 넘지 못했다"·"과반에 미달"처럼 기준선과 견준 숫자도 칸 값이 아니다(2026-12-03 굿모닝충청).
 const APPROX_AFTER = /^\s*(?:를|을|이|가|에|에도|도|은|는|에는|을\s*채)?\s*(?:웃돌|넘|상회|밑돌|하회|육박|이상|이하|미만|초과|안팎|가량|정도|내외|가까이|근접|달하|달했|미치|못\s*미|미달|돌파|안\s*되|되지|못\s*넘|선\s*(?:위|아래))/;
+const NO_ANSWER_AFTER = /^\s*(?:는|은|가|이)?\s*(?:답하지|응답하지|답을\s*하지|대답하지|무응답이었|모른다고|잘\s*모르겠다고)/;
 const TOTAL_AVERAGE_BEFORE = /(?:전국|전체)\s*평균\s*(?:은|는|이|인|치)?\s*\(?\s*$/;
 const APPROX_BEFORE = /(?:약|대략|거의)\s*$/;
 // 갤럽 '1월(2~5주) 통합', 여론조사꽃 '11월(11/06~11/28) 통합'·'ARS 11월 통합 정당지지도' 같은 월별 통합 쪽(2026-12-01)
@@ -1393,7 +1399,9 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     if (!field && number.unit === "%") {
       const before = articleText.slice(sentence.start, number.index), each = before.lastIndexOf("각각");
       const word = each >= 0 && /(응답률|접촉률)[^.]{0,6}$/.exec(before.slice(0, each));
-      if (word && /^\s*\d+(?:\.\d+)?\s*%(?:\s*[,·]\s*\d+(?:\.\d+)?\s*%)*\s*[,·]\s*$/.test(before.slice(each + 2))) field = word[1] === "응답률" ? "response_rate" : "contact_rate";
+      // "적합 응답률은 각각 22%, 13%"(2026-12-13 전자신문 17400)는 응답 비율이다.
+      if (word && /(?:적합|부적합|찬성|반대|긍정|부정|지지|동의|비동의|유보)\s*$/.test(before.slice(0, each).slice(0, word.index))) { /* 응답 비율 */ }
+      else if (word && /^\s*\d+(?:\.\d+)?\s*%(?:\s*[,·]\s*\d+(?:\.\d+)?\s*%)*\s*[,·]\s*$/.test(before.slice(each + 2))) field = word[1] === "응답률" ? "response_rate" : "contact_rate";
     }
     // (2026-12-09 뉴스핌 갤럽 17392) "민주당 지지층에서는 … 해당 지지층 조사 응답자는 371명이며 표본오차는 ±5%포인트다": 집단의 사람 수와
     // 그 집단의 표본오차다. 전체 표본(1,000명)·전체 표본오차와 비교하지 않는다(거짓 빨강이었음). 사람 수는 결과통계표 집단 줄의
@@ -1730,6 +1738,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       // 단, "'긍정' 35.0% '부정' 61.9%"·"'매우 찬성한다'(23.4%)"·"'높다'(매우 13.2%)"처럼 이름 바로 뒤에 이 숫자가 오면 이 숫자의 응답이다.
       else if (ownedByPrevious && /['"‘’“”]$/.test(compact.slice(0, labelStart))
         && /[가-힣]/.test(compact.slice(nearest.end, nPos).replace(/매우|대체로|다소|약간|전혀|별로|아주/g, ""))) nearest = null;
+      // "9%는 답하지 않았다"(2026-12-13 한국경제 17400): 모름·응답거절 칸의 값이다. 그 칸이 있으면 그것과 비교한다(맞을 때만 초록), 없으면 열을 정하지 않는다.
+      if (NO_ANSWER_AFTER.test(articleText.slice(number.index + number.raw.length, number.index + number.raw.length + 16))) {
+        const unknown = table.columnForms.find(f => /모름|무응답|응답거절|모르겠/.test(f.key));
+        nearest = null;
+        if (unknown) { column = { start: nEnd, end: nEnd, key: unknown.key, form: unknown.form }; columnVia = "after"; }
+      }
       if (nearest && nPos - nearest.end <= 160) {
         // 공백을 뺀 위치라 "긍정평가35.0%"처럼 이름 끝과 숫자 시작이 같은 위치일 수 있다(>= 로 비교, 2026-11-21 에브리뉴스 48877).
         const between = numberPositions.filter(p => p >= nearest.end && p < nPos);
@@ -1756,7 +1770,9 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         const after = columns.find(c => c.start >= nPos && c.start < sEnd && c.start - nPos <= 14);
         // "'매우 잘함' 23.3%, '잘하는 편' 13.3%"처럼 뒤 이름 바로 뒤에 자기 숫자가 있으면 그 이름은
         // 다음 숫자의 것이다(2026-11-21, 천지일보 3449949).
-        const ownsNext = after && numberPositions.some(p => p >= after.end && p - after.end <= 6);
+        // 단 "73%가 청년 고용, 18%가 정년 연장"(2026-12-13 한국경제)처럼 숫자에 조사로 바로 붙은 이름은 이 숫자의 것이다.
+        const glued = after && /^(?:가|는|은|이|만)['"‘’“”]?$/.test(compact.slice(nEnd, after.start));
+        const ownsNext = after && !glued && numberPositions.some(p => p >= after.end && p - after.end <= 6);
         // 숫자 뒤에서 가져온 이름은 확실한 연결이 아니다(맞을 때만 초록). "…"·쉼표 같은 구절 구분을 넘은 이름은 쓰지 않는다
         // (2026-12-03 리서치뷰 제목 "수도권 '여당 심판론' 60%…민주당, 차기 총선"의 60%를 민주당 지지율과 비교해 거짓 빨강).
         const crossesClause = after && /[…,;·|]|\.{2,}/.test(compact.slice(nEnd, after.start));
