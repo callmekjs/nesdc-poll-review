@@ -989,8 +989,12 @@ function isChangeValue(text, n) {
   if (n.unit === "%p") return true;
   const after = text.slice(n.index + n.raw.length, n.index + n.raw.length + 16), before = text.slice(Math.max(0, n.index - 2), n.index);
   // "▲조국혁신당 8.5% ▲개혁신당 2.5%"(2026-12-03 민주신문)의 ▲는 다음 항목의 나열 기호다(뒤에 이름이 오면 증감 아님).
-  return /^\s*(?:→|->|⇒|➝|➡|[↑↓]|[▲▼](?!\s*[가-힣A-Za-z]))/.test(after) || /[+＋−]\s*$/.test(before) || PRIOR_FROM.test(after);
+  return /^\s*(?:→|->|⇒|➝|➡|[↑↓]|[▲▼](?!\s*[가-힣A-Za-z]))/.test(after) || /[+＋−]\s*$/.test(before) || PRIOR_FROM.test(after)
+    || (n.unit === "%" && PERCENT_AS_CHANGE.test(text.slice(n.index + n.raw.length, n.index + n.raw.length + 40)));
 }
+// "민주당 지지율이 13.0% 급락해 37.4%에 그쳤다"(2026-12-13 QA, 아시아경제 17393): %p를 %로 적은 증감 폭이다. 숫자 바로 뒤에
+// 오르내림 말이 오고 곧이어 이번 값(% 숫자)이 나올 때만 그렇게 본다("50%로 하락"처럼 '로'가 붙은 값은 이번 값이라 해당 없음).
+const PERCENT_AS_CHANGE = /^\s*(?:(?:급락|하락|상승|급등|증가|감소|폭락|폭등|반등)(?:해|하여|하며|하면서|한|했고|해서)|(?:올라|내려|떨어져|빠져|뛰어|줄어|늘어)(?:서)?)\s*[^%.!?\n]{0,14}?\d+(?:\.\d+)?\s*%(?!\s*p|\s*포인트)/;
 // "긍정 평가는 36.5%에서 37.5%로"의 앞 값(36.5%)은 지난 조사 결과다(2026-11-22 뉴스토마토 17322).
 // 사이에 날짜 같은 말이 끼어도 같다: "지난 8월 10~11일 79.8%에서 지난 23~24일 60.2%로"(2026-12-03 17378). 사이 말은 % 숫자·문장 끝 없이 30자까지.
 // "3개월 전 조사와 비교하면 한동훈은 9%에서 10%, 오세훈은 5%에서 8%"(2026-12-05 톱스타뉴스 17392)처럼 '로' 없이 쉼표로 이어도 앞 값은 지난 값.
@@ -1413,6 +1417,13 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         return push({ item: "기사 수치(집단 사람 수)", comparisonReason: "unresolved_cell",
           detail: `한 집단의 응답자 수로 보입니다. 전체 표본(${registeredSample ?? "?"}명)과 비교하지 않았습니다. 직접 확인하세요.` });
       }
+      // "대통령 국정수행 평가는 11월 30일부터 12월 4일까지 … 2510명, 정당 지지도는 12월 3일부터 4일까지 … 1007명을 대상으로"
+      // (2026-12-13 QA, 아시아경제 17393): 같은 문장에 이번 조사 표본 수(1007명)가 따로 나오면, 다른 사람 수는 함께 소개된 다른 조사 것이다.
+      if (field === "sample" && registeredSample && number.value !== registeredSample
+        && numbers.some(n => n !== number && n.unit === "명" && n.value === registeredSample && n.index >= sentence.start && n.index < sentence.end)) {
+        return push({ item: "기사 수치(표본의 크기(전체))", registrationField: field, comparisonReason: "other_survey",
+          detail: `같은 문장에 이번 조사 표본(${registeredSample}명)이 따로 나와, ${number.raw.replace(/\s+/g, "")}은 함께 소개된 다른 조사의 표본 수로 보입니다. 이번 조사 PDF에는 원래 없는 값이라 대조하지 않았습니다.` });
+      }
       const count = field === "margin" && SUBGROUP_COUNT.test(lead) && /([\d,]+)\s*명/.exec(lead);
       if (count && Number(count[1].replace(/,/g, "")) !== registeredSample) {
         return push({ item: "기사 수치(집단 표본오차)", comparisonReason: "subgroup_margin",
@@ -1505,6 +1516,10 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     if (number.unit === "%" && PRIOR_FROM.test(articleText.slice(anchor.end, anchor.end + 50))) return push({ status: NOT_COMPARABLE, detail: "'○%에서 ○%로'의 앞 값은 지난 조사 결과로 보입니다. 이번 결과표에 없는 값이라 대조 대상이 아닙니다.", changeKind: "prior" });
     if (/^\s*(?:[↑↓]|[▲▼](?!\s*[가-힣A-Za-z]))/.test(afterRaw) || /[+＋−]\s*$/.test(beforeRaw) || (number.unit === "%p" && /-\s*$/.test(beforeRaw) && /\(\s*-\s*$/.test(articleText.slice(Math.max(0, anchor.start - 3), anchor.start)))) {
       return push({ status: NOT_COMPARABLE, detail: "지난 조사 대비 증감 표시(↑↓·+/−)입니다. 이번 결과표에 없는 값이라 대조 대상이 아닙니다.", changeKind: "change" });
+    }
+    if (number.unit === "%" && PERCENT_AS_CHANGE.test(articleText.slice(anchor.end, anchor.end + 40))) {
+      return push({ status: NOT_COMPARABLE, changeKind: "change",
+        detail: "바로 뒤에 오르내림 말과 이번 값이 이어 나와 지난 조사 대비 증감 폭(%p를 %로 적은 것)으로 보입니다. 이번 결과표 값과 비교하지 않았습니다. 단위 표기(%p)는 직접 확인하세요." });
     }
 
     // "낮다(40.6%)도 40% 상회"처럼 바로 앞에서 확인한 값의 경계를 다시 설명한 경우.
@@ -2604,7 +2619,8 @@ function withoutStatistics(finding) {
 
 // ---------------------------------------------------------------- 조사일자
 
-function datesFrom(text) {
+// ref: {year, month} — '이달'이 가리키는 달(등록 조사일의 마지막 달). 주면 "지난달 30일부터 이달 4일까지"를 실제 날짜로 펼친다.
+function datesFrom(text, ref = null) {
   const entries = new Map();
   const add = (year, month, day) => {
     if (day >= 1 && day <= 31 && (month === null || (month >= 1 && month <= 12))) {
@@ -2612,7 +2628,19 @@ function datesFrom(text) {
     }
   };
   for (const m of text.matchAll(/(20\d{2})-(\d{1,2})-(\d{1,2})/g)) add(Number(m[1]), Number(m[2]), Number(m[3]));
-  if (!entries.size) {
+  const iso = entries.size > 0;
+  if (!iso && ref?.month) {
+    // "지난달 30일부터 이달 4일까지"(2026-12-13 QA, 아시아경제 17393): 달 숫자 없이 '지난달·이달'로 달을 넘는 기간.
+    text = text.replace(/(?:지난\s*달|전월)\s*(\d{1,2})\s*일\s*(?:부터|에서|[~～∼〜\-–])\s*(?:이달|이번\s*달|금월)\s*(\d{1,2})\s*일/g, (full, startDay, endDay) => {
+      const year = ref.year || 2000;
+      const start = Date.UTC(year, ref.month - 2, Number(startDay)), end = Date.UTC(year, ref.month - 1, Number(endDay));
+      if (end >= start && end - start <= 62 * 86400000) {
+        for (let time = start; time <= end; time += 86400000) { const date = new Date(time); add(null, date.getUTCMonth() + 1, date.getUTCDate()); }
+      }
+      return " ".repeat(full.length);
+    });
+  }
+  if (!iso) {
     const range = /(?:(20\d{2})\s*년\s*)?(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*(?:일?\s*[~～∼〜\-–]|일\s*(?:부터|에서))\s*(?:(20\d{2})\s*년\s*)?(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*일/g;
     const rest = text.replace(range, (full, startYear, startMonth, startDay, endYear, endMonth, endDay) => {
       const first = Number(startDay), last = Number(endDay);
@@ -2880,7 +2908,8 @@ export function otherPeriodBefore(text, registered, { list = false } = {}) {
 
 export function compareSurveyDate(articleQuote, pdfs) {
   const registered = registeredDates(pdfs);
-  const article = datesFrom(articleQuote);
+  const last = registered.dates.filter(d => d.month).sort((a, b) => (a.year || 0) - (b.year || 0) || a.month - b.month).at(-1);
+  const article = datesFrom(articleQuote, last ? { year: last.year, month: last.month } : null);
   if (!registered.days.size || !article.days.size) return null;
   const sameDays = [...article.days].every(d => registered.days.has(d)) && [...registered.days].every(d => article.days.has(d));
   const same = (a, b, fields) => fields.every(key => a[key] === null || b[key] === null || a[key] === b[key]);
