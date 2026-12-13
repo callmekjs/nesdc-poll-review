@@ -139,6 +139,10 @@ export function columnForms(column) {
   // "무당층"·"지지 정당이 없다"는 정당 지지 문항의 '없음'만 가리킨다("적합 후보 없음"에 붙이면 엉뚱한 표와 비교, 2026-11-22 17361)
   if (/없/.test(base) && (/정당|지지/.test(base) || base === "없음" || PARTYLESS_COMBINED.test(base))) PARTYLESS_FORMS.forEach(f => forms.add(f));
   if (/평가$/.test(base) && base.length > 3) forms.add(base.replace(/평가$/, ""));
+  // 결과표 "적합하지않다" ↔ 기사 "'부적합' 54%"(2026-12-13 갤럽 17400). 이 표현이 없으면 '부적합' 속 '적합'이 '적합하다' 칸으로
+  // 잡혀 거짓 빨강이었다. 한자말 두 글자 줄기에만 '부·불'을 붙인다(부적합·부적절·불필요·불공정 등).
+  const notStem2 = base.match(/^([가-힣]{2})하지않(?:다|음|는다)$/)?.[1];
+  if (notStem2) [`부${notStem2}`, `불${notStem2}`].forEach(f => forms.add(f));
   // 결과표 "매우찬성하다" ↔ 기사 "매우 찬성한다"(2026-11-22 17361 — 표 표기 차이 때문에 '찬성한다' 합계 칸과 비교)
   if (/(?:한다|하다)$/.test(base) && base.length >= 4) { const stem = base.slice(0, -2); forms.add(stem + "한다"); forms.add(stem + "하다"); if (stem.length >= 2) forms.add(stem); }
   // 평가 문항 보기: "매우잘함"·"매우잘하고있음" ↔ 기사 "'매우 잘하고 있다'"·"'매우 잘함'" (2026-11-21)
@@ -919,6 +923,7 @@ const PRIOR_PERIOD_CUE = /(?:지난|직전|이전)\s*(?:조사|주|달|번)|전�
 const SUBGROUP_CUE = /지지층|지지자|응답자\s*중|층에서|층은|층의|세대|연령|지역|성별|남성|여성|\d{2}\s*대|권에서|권은/;
 // "'기대한다'가 30%에도 미치지 못했다"·"40%를 넘지 못했다"·"과반에 미달"처럼 기준선과 견준 숫자도 칸 값이 아니다(2026-12-03 굿모닝충청).
 const APPROX_AFTER = /^\s*(?:를|을|이|가|에|에도|도|은|는|에는|을\s*채)?\s*(?:웃돌|넘|상회|밑돌|하회|육박|이상|이하|미만|초과|안팎|가량|정도|내외|가까이|근접|달하|달했|미치|못\s*미|미달|돌파|안\s*되|되지|못\s*넘|선\s*(?:위|아래))/;
+const TOTAL_AVERAGE_BEFORE = /(?:전국|전체)\s*평균\s*(?:은|는|이|인|치)?\s*\(?\s*$/;
 const APPROX_BEFORE = /(?:약|대략|거의)\s*$/;
 // 갤럽 '1월(2~5주) 통합', 여론조사꽃 '11월(11/06~11/28) 통합'·'ARS 11월 통합 정당지지도' 같은 월별 통합 쪽(2026-12-01)
 const MONTHLY_PAGE = /\d{1,2}\s*월\s*(?:\([^()]*\)\s*)?통합/;
@@ -1128,6 +1133,19 @@ function respectiveRows(text, compact, map, sentence, numbers, tableMentions, nu
     if (between.length && firstMarker > last.end && between.every(n => toCompact(map, n.index) > firstMarker)
       && new Set(named.map(c => c.key)).size === 1 && group.length === listedNumbers.length && new Set(group.map(r => r.key)).size === group.length)
       return { row: group[position], column: named.at(-1), ambiguous: false };
+  }
+  // "조국혁신당은 4%를 기록했고, 개혁신당과 진보당은 각각 2%, 1%를 기록했다"(2026-12-13 뉴시스 17400): '각각' 바로 앞에
+  // 응답(칸) 이름을 '과/와/,'로 나란히 적었으면 숫자를 그 순서대로 짝짓는다(가장 가까운 '진보당'에 2%를 붙여 거짓 빨강이었음).
+  // 이름 수와 숫자 수가 같고 이름이 모두 다를 때만 쓴다. 줄(집단)은 그대로 둔다.
+  if (listedNumbers.length >= 2) {
+    const cols = dropContained(tableMentions.columns.filter(c => c.start >= sentenceStart && c.end <= markerPos)).sort((a, b) => a.start - b.start);
+    const tail = cols.at(-1);
+    if (tail && /^(?:은|는|이|가|도|의)?$/.test(compact.slice(tail.end, markerPos))) {
+      const group = [tail];
+      for (let i = cols.length - 2; i >= 0 && /^(?:와|과|,|및|,와|,과|·)$/.test(compact.slice(cols[i].end, group[0].start)); i--) group.unshift(cols[i]);
+      if (group.length === listedNumbers.length && new Set(group.map(c => c.key)).size === group.length)
+        return { row: null, keepRow: true, column: group[position], ambiguous: false };
+    }
   }
   if (!last || !/^(?:에서|에서는|에선|은|는|이|가|의)?$/.test(compact.slice(last.end, markerPos))) {
     if (rows.length || listedNumbers.length < 2) return null;
@@ -1412,12 +1430,20 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     if (field === "margin") {
       const open = articleText.lastIndexOf("(", number.index);
       const inside = open >= sentence.start ? articleText.slice(open + 1, number.index) : "";
-      const count = !inside.includes(")") && /([\d,]+)\s*명/.exec(inside);
+      // "전남광주/전북 100명(조사완료 사례수) 기준 표본오차는 최대 ±10%포인트"(2026-12-13 갤럽 17400)처럼 '○명 … 기준'으로 적은 집단도 같다.
+      const based = [...articleText.slice(sentence.start, number.index).matchAll(/([\d,]+)\s*명[^.。]{0,25}?기준/g)].at(-1);
+      const count = (!inside.includes(")") && /([\d,]+)\s*명/.exec(inside)) || based;
       const total = registrationValue(registration, "sample")?.value;
       if (count && Number(count[1].replace(/,/g, "")) !== total) {
         return push({ item: "기사 수치(집단 표본오차)", comparisonReason: "subgroup_margin",
           detail: `괄호 안 ${count[0].replace(/\s+/g, "")}의 집단만 따로 적은 표본오차로 보입니다. 등록현황에는 전체(${total ?? "?"}명) 표본오차만 있어 대조하지 않았습니다.` });
       }
+    }
+    // "유효표본 약 1,000명"(2026-12-13 갤럽 17400): '약'을 붙인 표본 수는 어림값이라 등록값과 같은지 단정하지 않는다.
+    if (field === "sample" && APPROX_BEFORE.test(articleText.slice(Math.max(sentence.start, number.index - 6), number.index))) {
+      const found = registrationValue(registration, field);
+      if (!found || Math.abs(number.value - found.value) > tol) return push({ item: `기사 수치(${REGISTRATION_FIELDS[field].label})`, registrationField: field, comparisonReason: "approximate_expression",
+        detail: `기사 ${number.raw}는 '약'을 붙인 어림값입니다(등록현황 ${found ? found.value + "명" : "값 없음"}). 단일 값과 같은지 단정하지 않습니다.` });
     }
     if (field) {
       const label = REGISTRATION_FIELDS[field].label;
@@ -1649,7 +1675,10 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         || respectiveRows(articleText, compact, map, sentence, numbers, mentions.get(table), number)
         || pairedColumns(articleText, compact, map, sentence, numbers, mentions.get(table), number, table);
       if (ordered?.ambiguous) { ambiguousList = true; continue; }
-      if (ordered) row = ordered.row;
+      if (ordered && !ordered.keepRow) row = ordered.row;
+      // "서울에서 민주당 지지율이 전국 평균(34%)보다 8%포인트 낮았다"(2026-12-13 시사위크 17400): '전국 평균' 바로 뒤 숫자는 앞에
+      // 나온 집단(서울)이 아니라 전체 줄 값이다.
+      if (TOTAL_AVERAGE_BEFORE.test(articleText.slice(Math.max(sentence.start, number.index - 12), number.index))) row = null;
       // 다른 시점의 숫자: 월별 줄이 있는 표에서 그 시점 줄과만 비교한다. 집단(행)을 함께 말하면 월별 줄(전체)과 비교할 수 없다.
       const periodKey = pastPeriod && !row ? periodRowFor(table, pastPeriod, ownDates) : null;
       if (pastPeriod && !periodKey && !pastPeriod.sameAsNow) continue;
@@ -2025,6 +2054,17 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     if (chosen.length > 1 && !colonPair && chosen.some(c => PARTYLESS_FORMS.includes(c.saidAs) && /정당/.test(c.table.title || "") && !partylessAsGroup(c))) {
       chosen = chosen.filter(c => !PARTYLESS_FORMS.includes(c.saidAs) || /정당/.test(c.table.title || ""));
     }
+    // 사람마다 표가 따로 있는 문항(갤럽 "강금실, 국정원장으로"·"한준호, 행정안전부 장관으로")에서 한 문장에 두 사람이 나오면
+    // 숫자 앞에 마지막으로 나온 사람의 표를 쓴다(2026-12-13 갤럽 17400 — 강금실 25%를 제목 낱말 장관으로가 겹친 한준호 표와 비교해 거짓 빨강).
+    if (chosen.length > 1) {
+      const personOf = c => String(c.table.title || "").match(/^([가-힣]{2,4})\s*[,(]/)?.[1];
+      const persons = [...new Set(chosen.map(personOf).filter(Boolean))];
+      if (persons.length >= 2) {
+        const before = compact.slice(sStart, nPos);
+        const last = persons.map(p => ({ p, at: before.lastIndexOf(p) })).filter(x => x.at >= 0).sort((x, y) => y.at - x.at)[0];
+        if (last) chosen = chosen.filter(c => personOf(c) === last.p);
+      }
+    }
     // 열 이름이 숫자에 바로 붙은 표가 있고 다른 표는 열 이름이 멀리 떨어져 있으면 붙은 쪽을 고른다(2026-11-22 올리서치).
     if (chosen.length > 1 && !chosen.some(c => c.inSentence)) {
       const close = chosen.filter(c => c.columnGap <= 2);
@@ -2130,7 +2170,10 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // 문장만으로 어느 목록인지 확정하기 어렵다. AI 칸처럼 값이 정확히 같고 표가 확실할 때만 초록, 그 밖은 회색(빨강 금지).
     const reasonTable = /이유/.test(pick.table.title || cell.table_title || "");
     // 월별 줄 없이 "직전 조사와 같은 X%"를 이번 값으로 비교한 경우는 맞을 때만 초록(빨강 금지).
-    const guarded = aiPage || reasonTable || Boolean(pastPeriod?.sameAsNow && pick.rowSource !== "period");
+    // "(이하 '가중적용 사례수' 기준 352명, 자유응답)"(2026-12-13 갤럽 17400)처럼 '기준' 바로 뒤 사람 수는 앞에 말한 집단(긍정 평가자)의
+    // 사례수다. 집단 이름이 표의 줄 이름과 달라 전체 줄과 비교하게 되므로 빨강으로 단정하지 않는다.
+    const baseCount = number.unit === "명" && pick.rowSource === "default" && /기준\s*$/.test(articleText.slice(Math.max(sentence.start, number.index - 8), number.index));
+    const guarded = aiPage || reasonTable || baseCount || Boolean(pastPeriod?.sameAsNow && pick.rowSource !== "period");
     // AI 칸은 표를 글(표 제목이 문장에 나옴)로 확정했거나 후보 표가 하나뿐일 때만 초록으로 본다. 두 표에 같은 이름의
     // 칸이 있으면(긍정 이유·부정 이유의 '경제/민생') 값이 우연히 같은 다른 표 칸에 붙을 수 있기 때문이다.
     const aiTableSure = !guarded || new Set(candidates.map(c => c.table)).size === 1

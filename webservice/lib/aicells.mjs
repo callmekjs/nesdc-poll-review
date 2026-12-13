@@ -120,6 +120,9 @@ function redAnchor(finding, cell, table, findings, sentences, articleText) {
       last = { name, end: i + form.length, length: form.length };
   }
   if (!last || last.name !== cell.row) return null;
+  // "진보층에서는 17.5%, 10.8%, 7.6%로 집계됐다"(2026-12-13 여론조사꽃 17395 — 앞 문장의 '10월·지난달·이번 조사' 순서):
+  // 한 줄 이름 뒤에 숫자가 쉼표로 여럿 이어지면 같은 칸의 시점별 값이거나 다른 칸 값이다. 이 숫자 하나를 그 칸에 단정하지 않는다.
+  if (/\d%(?!p|P|포인트)/.test(before.slice(last.end)) || /^\s*,\s*\d+(?:\.\d+)?\s*%(?!\s*(?:p|P|포인트))/.test(articleText.slice(finding.article.end, finding.article.end + 12))) return null;
   // ② 같은 표·같은 열·다른 줄의 규칙 초록 이웃
   const paragraph = sentences[at].paragraph;
   // 이웃은 규칙 초록이거나, AI가 칸을 고르고 프로그램이 값이 같음을 확인한 초록(소수점 있는 값만 — 우연히 같을 일이 적다).
