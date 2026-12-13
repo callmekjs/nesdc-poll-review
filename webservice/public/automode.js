@@ -15,7 +15,7 @@
       ?'자동 모드(시험판): 등록현황·질문지(결과통계표는 선택)만 올리면, 네이버 뉴스 목록과 AI 검색으로 최초 공표 기사와 인용 기사를 찾아 한 건씩 검토합니다. 찾은 기사가 이 조사 기사가 맞는지는 꼭 확인하세요.'
       :'반자동 모드(지금 방식): 직접 찾은 기사 주소를 붙여 넣고 검토합니다.';
   }
-  function row(a,k){return `<tr data-k="${k}"><td>${k+1}</td><td>${esc(a.outlet||'—')}<br><a href="${esc(a.url)}" target="_blank" rel="noreferrer noopener" class="muted" style="font-size:11px">${esc(a.title||a.url)}</a></td><td>${a.kind==='initial'?'최초 공표':'인용'}<br><span class="muted" style="font-size:11px">${{naver:'네이버',ai:'AI 검색',both:'네이버+AI'}[a.source]||''}${a.published?' · '+esc(new Date(a.published).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})):''}</span></td><td class="autostate">대기</td><td class="autoopen"></td></tr>`;}
+  function row(a,k){return `<tr data-k="${k}"><td>${k+1}</td><td>${esc(a.outlet||'—')}<br><a href="${esc(a.url)}" target="_blank" rel="noreferrer noopener" class="muted" style="font-size:11px">${esc(a.title||a.url)}</a></td><td>${a.kind==='initial'?'<b>최초 공표</b>':'인용'}<br><span class="muted" style="font-size:11px">${{naver:'네이버',ai:'AI 검색',both:'네이버+AI',initial:'_1 매체(AI가 찾음)'}[a.source]||''}${a.published?' · '+esc(new Date(a.published).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})):''}</span></td><td class="autostate">대기</td><td class="autoopen"></td></tr>`;}
   async function runAuto(){
     if(autoRunning){autoStop=true;$('autoRun').textContent='멈추는 중…';return;}
     const status=$('autoStatus');status.className='';
@@ -33,7 +33,7 @@
       try{const r=await fetch('/api/auto/find',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({registration:item.registration,model})});found=await r.json();if(!r.ok)throw Error(found.error);}
       finally{clearInterval(tick);}
       const f=found.facts;
-      $('autoFacts').innerHTML=`<b>등록번호 ${esc(f.number||'?')}</b> · ${esc(f.agency||'')} · 조사일 ${esc(f.surveyDays.join(', '))} · ${esc(f.sample||'?')}명<br>최초 공표 매체: ${esc(f.media||'?')} · 지정일시 ${esc(f.designated||'?')}<br><span class="muted">${found.seconds}초 · 기사 후보 ${found.articles.length}건 · 네이버 ${found.naver?.state==='used'?`${found.naver.count}건(검색 ${found.naver.calls}번, 받은 기사 ${found.naver.raw}건 중)`:found.naver?.state==='no_key'?'열쇠 없음':'실패: '+esc(found.naver?.error||'')} · AI 검색 ${found.aiError?'실패: '+esc(found.aiError):`${found.aiCount}건(검색 ${found.searches}번)`} · 검토는 앞에서부터 ${found.reviewLimit}건까지</span>`;
+      $('autoFacts').innerHTML=`<b>등록번호 ${esc(f.number||'?')}</b> · ${esc(f.agency||'')} · 조사일 ${esc(f.surveyDays.join(', '))} · ${esc(f.sample||'?')}명<br>최초 공표 매체(_1): ${esc(f.media||'?')} · 지정일시 ${esc(f.designated||'?')} · ${(found.initial||[]).map(i=>i.url?`최초 공표 글 찾음(${esc(i.domain||'')})`:i.error?'최초 공표 찾기 실패':`최초 공표 글 못 찾음${i.domain?' (매체 주소 '+esc(i.domain)+')':''} — 직접 확인`).join(' · ')}<br><span class="muted">${found.seconds}초 · 기사 후보 ${found.articles.length}건 · 네이버 ${found.naver?.state==='used'?`${found.naver.count}건(검색 ${found.naver.calls}번, 받은 기사 ${found.naver.raw}건 중)`:found.naver?.state==='no_key'?'열쇠 없음':'실패: '+esc(found.naver?.error||'')} · AI 검색 ${found.aiError?'실패: '+esc(found.aiError):`${found.aiCount}건(검색 ${found.searches}번)`} · 검토는 앞에서부터 ${found.reviewLimit}건까지</span>`;
       $('autoRows').innerHTML=found.articles.map(row).join('')||'<tr><td colspan="5">AI가 기사를 찾지 못했습니다. 반자동 모드로 직접 주소를 넣어 주세요.</td></tr>';
       $('autoPanel').hidden=false;
       let done=0;
@@ -44,8 +44,14 @@
         const tr=$('autoRows').querySelector(`tr[data-k="${k}"]`),cell=tr.querySelector('.autostate');
         cell.textContent='검토 중…';status.textContent=`② 기사 ${k+1}/${found.articles.length} 검토 중입니다(한 건에 30초~2분): ${a.outlet||a.url}`;
         try{
-          const r=await fetch('/api/reviews',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url:a.url,kind:a.kind,surveys:[item],files:{},model})});
+          // PDF 보고서(최초 공표가 조사기관 홈페이지 보고서인 경우 등)는 서버가 내려받아 '기사 PDF'로 검토한다.
+          const isPdf=/\.pdf(?:$|[?#])/i.test(a.url);
+          let body={url:a.url,kind:a.kind,surveys:[item],files:{},model};
+          if(isPdf){const p=await fetch('/api/auto/pdf',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url:a.url})});const pj=await p.json();if(!p.ok)throw Error(pj.error);body={kind:a.kind,surveys:[item],files:{articlePdf:pj},model};}
+          const r=await fetch('/api/reviews',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
           const data=await r.json();if(!r.ok)throw Error(data.error);
+          // 본문이 거의 없으면(예: '본문 하단 첨부 파일 참조' 게시글) 빨강은 믿을 수 없다 — 판정 대신 직접 확인으로.
+          if((data.article?.text||'').replace(/\s+/g,'').length<300){cell.innerHTML=`<span class="badge review">본문 거의 없음(${(data.article?.text||'').replace(/\s+/g,'').length}자)</span><br><span class="muted" style="font-size:11px">내용이 첨부 파일에 있는 글일 수 있습니다 — 직접 확인</span>`;tr.querySelector('.autoopen').innerHTML=`<button type="button">결과 열기</button>`;tr.querySelector('.autoopen button').onclick=async()=>{const x=await fetch('/api/reviews/'+data.id);await showReview(await x.json());};done++;continue;}
           const c=statusOf(data);
           const h=await fetch('/api/auto/hints',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({facts:f,text:data.article?.text||''})}).then(x=>x.json()).catch(()=>({}));
           const doubt=!h.agency?'<br><span class="badge review">조사기관 이름이 기사에 없음 — 이 조사 기사인지 확인</span>':!h.sample?'<br><span class="muted">표본 수는 기사에 없음</span>':'';

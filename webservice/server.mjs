@@ -15,7 +15,7 @@ import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
 import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
   MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel, fetchResponses } from "./lib/ai.mjs";
-import { registrationFacts, findArticlesWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, AUTO_LIMIT } from "./lib/automode.mjs";
+import { registrationFacts, findArticlesWithAi, findInitialWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, AUTO_LIMIT } from "./lib/automode.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
 import { applyImageReadings, markSiblingImageValues, imagesToRescue, mergeImageRescue } from "./lib/aiimages.mjs";
@@ -479,7 +479,8 @@ app.post("/api/auto/find", async (req, res) => {
     const model = pickModel(req.body?.model);
     const t = performance.now();
     // 네이버 뉴스 목록(열쇠가 있으면)과 AI 웹 검색을 동시에 돌려 합친다. 한쪽이 실패해도 다른 쪽 결과는 쓴다.
-    const [naver, ai] = await Promise.all([
+    const [initial, naver, ai] = await Promise.all([
+      findInitialWithAi(facts, { request: fetchResponses, model }).catch(error => [{ error: error.message }]),
       findArticlesWithNaver(facts).catch(error => ({ articles: [], state: "error", error: error.message, calls: 0 })),
       findArticlesWithAi(facts, { request: fetchResponses, model }).catch(error => ({ articles: [], error: error.message, searches: 0, usage: {} })),
     ]);
@@ -496,12 +497,34 @@ app.post("/api/auto/find", async (req, res) => {
       if (names.some(n => flat.includes(n))) return true;
       return [...flat.matchAll(/[\[<]([^\]>]{2,12})[\]>]/g)].some(m => names.some(n => n.includes(m[1].replace(/조사$/, ""))));
     }
-    const articles = mergeArticles(naver.articles, ai.articles).sort((a, b) => rank(a) - rank(b) || time(a) - time(b))
-      .map(a => ({ ...a, kind: guessKind(facts, a), early: Boolean(designated && time(a) < designated) }));
+    // _1 매체명에 적힌 매체가 최초 공표, 나머지는 인용(담당자 기준). 매체 주소는 _1에 적힌 주소 + AI가 찾은 공식 주소.
+    const mediaHosts = initial.map(i => i.domain).filter(Boolean);
+    const initialArticles = initial.map(i => i.article).filter(Boolean);
+    const articles = mergeArticles(initialArticles, naver.articles, ai.articles)
+      .map(a => ({ ...a, kind: guessKind(facts, a, mediaHosts) }))
+      .map(a => ({ ...a, early: Boolean(designated && a.source !== "ai" && a.source !== "initial" && time(a) < designated) }))
+      .sort((a, b) => (a.kind === "initial" ? 0 : 1) - (b.kind === "initial" ? 0 : 1) || rank(a) - rank(b) || time(a) - time(b));
     if (!articles.length && (naver.error || ai.error)) throw new Error([naver.error, ai.error].filter(Boolean).join(" / "));
     res.json({ facts, articles, reviewLimit: AUTO_REVIEW_LIMIT, model, seconds: Math.round((performance.now() - t) / 1000),
       naver: { state: naver.state, calls: naver.calls, raw: naver.raw, names: naver.names, error: naver.error, count: naver.articles.length },
-      searches: ai.searches, usage: ai.usage, aiCount: ai.articles.length, aiError: ai.error });
+      searches: ai.searches, usage: ai.usage, aiCount: ai.articles.length, aiError: ai.error,
+      initial: initial.map(i => ({ media: i.media, domain: i.domain, url: i.article?.url || null, error: i.error })) });
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+// 최초 공표가 PDF 보고서(예: 한국갤럽 데일리 오피니언)면 기사 화면으로 못 연다. 서버가 내려받아 '기사 PDF'로 넘긴다(공개 주소만, 20MB까지).
+app.post("/api/auto/pdf", async (req, res) => {
+  if (!autoModeOn()) return res.status(404).json({ error: "자동 모드가 꺼져 있습니다." });
+  try {
+    let current = await assertPublicUrl(String(req.body?.url || ""));
+    for (let hop = 0; hop <= 5; hop++) {
+      const response = await fetch(current, { redirect: "manual", signal: AbortSignal.timeout(30000), headers: { "user-agent": "Mozilla/5.0 (compatible; poll-review)" } });
+      if (response.status >= 300 && response.status < 400 && response.headers.get("location")) { current = await assertPublicUrl(new URL(response.headers.get("location"), current).href); continue; }
+      if (!response.ok) throw new Error(`PDF를 받지 못했습니다(HTTP ${response.status}).`);
+      const raw = await readBodyLimited(response, 20_000_000, true);
+      if (!raw || raw.subarray(0, 5).toString() !== "%PDF-") throw new Error("PDF 파일이 아니거나 20MB를 넘습니다.");
+      return res.json({ name: decodeURIComponent(new URL(current).pathname.split("/").pop() || "initial.pdf").slice(0, 120), base64: raw.toString("base64") });
+    }
+    throw new Error("주소 이동이 너무 많습니다.");
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.post("/api/auto/hints", (req, res) => {
