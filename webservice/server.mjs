@@ -484,8 +484,20 @@ app.post("/api/auto/find", async (req, res) => {
       findArticlesWithAi(facts, { request: fetchResponses, model }).catch(error => ({ articles: [], error: error.message, searches: 0, usage: {} })),
     ]);
     // 게재 시각 순(이른 기사 먼저, 시각 모르는 AI 후보는 뒤)
+    // 순서: 제목에 조사기관 이름이 있는 기사(이 조사를 주로 다룬 기사) 먼저, 그다음 게재 시각 순. 지정일시보다 먼저 실린 기사는
+    // 다른 조사이거나 사전 공표일 수 있어 자동 검토하지 않고 맨 뒤에 '사람 확인'으로 둔다.
     const time = a => Date.parse(a.published) || Infinity;
-    const articles = mergeArticles(naver.articles, ai.articles).sort((a, b) => time(a) - time(b)).map(a => ({ ...a, kind: guessKind(facts, a) }));
+    const designated = facts.designated ? Date.parse(`${facts.designated.replace(" ", "T")}:00+09:00`) : null;
+    const names = (naver.names || []).map(n => n.replace(/\s+/g, ""));
+    const rank = a => (designated && time(a) < designated ? 2 : 0) + (titleNamesPoll(a.title) ? 0 : 1);
+    // 제목에 기관 이름이 있거나, 제목 끝 꼬리표('[갤럽]', '[KSOI]')가 기관 이름의 일부면 이 조사를 주로 다룬 기사다.
+    function titleNamesPoll(title) {
+      const flat = String(title || "").replace(/\s+/g, "");
+      if (names.some(n => flat.includes(n))) return true;
+      return [...flat.matchAll(/[\[<]([^\]>]{2,12})[\]>]/g)].some(m => names.some(n => n.includes(m[1].replace(/조사$/, ""))));
+    }
+    const articles = mergeArticles(naver.articles, ai.articles).sort((a, b) => rank(a) - rank(b) || time(a) - time(b))
+      .map(a => ({ ...a, kind: guessKind(facts, a), early: Boolean(designated && time(a) < designated) }));
     if (!articles.length && (naver.error || ai.error)) throw new Error([naver.error, ai.error].filter(Boolean).join(" / "));
     res.json({ facts, articles, reviewLimit: AUTO_REVIEW_LIMIT, model, seconds: Math.round((performance.now() - t) / 1000),
       naver: { state: naver.state, calls: naver.calls, raw: naver.raw, names: naver.names, error: naver.error, count: naver.articles.length },

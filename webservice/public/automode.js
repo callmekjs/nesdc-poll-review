@@ -39,6 +39,7 @@
       let done=0;
       for(const [k,a] of found.articles.entries()){
         if(autoStop)break;
+        if(a.early){$('autoRows').querySelector(`tr[data-k="${k}"] .autostate`).innerHTML='<span class="badge issue">지정일시 전 게재</span><br><span class="muted" style="font-size:11px">다른 조사이거나 사전 공표일 수 있어 자동 검토하지 않았습니다 — 직접 확인</span>';continue;}
         if(k>=found.reviewLimit){$('autoRows').querySelector(`tr[data-k="${k}"] .autostate`).textContent='검토 안 함(상한)';continue;}
         const tr=$('autoRows').querySelector(`tr[data-k="${k}"]`),cell=tr.querySelector('.autostate');
         cell.textContent='검토 중…';status.textContent=`② 기사 ${k+1}/${found.articles.length} 검토 중입니다(한 건에 30초~2분): ${a.outlet||a.url}`;
