@@ -373,7 +373,7 @@ function aiPageCache(file) {
   return { get: async page => JSON.parse(await readFile(path(page), "utf8")), set: (page, tables) => writeFile(path(page), JSON.stringify(tables)) };
 }
 
-async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, profile, siblings, kind, wirelessPercentage, priorCases, timed, onPreview = null }) {
+async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, profile, siblings, kind, wirelessPercentage, priorCases, timed, onPreview = null, useAi = true }) {
   const article = { ...baseArticle, ...(baseArticle.images ? { images: structuredClone(baseArticle.images) } : {}) };
   const spans = surveySpans(article.text, profile, siblings);
   const aiArticle = { ...article, text: spans.ownText };
@@ -385,6 +385,9 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   // 먼저 보여 주기(2026-12-05 속도): AI를 기다리지 않고 프로그램 판정을 바로 화면에 보낸다. 아래 AI 단계가 findings를
   // 고치므로 지금 모습을 복사해 넘긴다(최종 결과에는 영향 없음).
   if (onPreview) { try { onPreview(structuredClone({ article, findings })); } catch (error) { console.error("[먼저 보여 주기 실패]", error.message); } }
+  // 자동 모드 비용 줄이기(2026-12-13 담당자 결정): 많은 기사를 한꺼번에 볼 때는 규칙 판정만 하고 AI(근거 찾기·칸 고르기·그림·쪽 읽기)는
+  // 담당자가 [AI 확인]을 누른 기사에만 돌린다(POST /api/reviews/:id/ai). 빨강은 원래 규칙이 정하므로 그대로이고, AI 초록만 나중에 붙는다.
+  if (!useAi) return { article, findings, ai: { state: "skipped", reason: "rules_only", model: null, suggestions: [] } };
   // 근거 찾기 AI(질문지·등록현황 구절)는 숫자 판정이나 AI 쪽 읽기 결과를 쓰지 않으므로 쪽 읽기와 동시에 시작한다(2026-11-27 속도).
   // 칸 고르기·그림 숫자 AI는 쪽 읽기로 늘어난 칸을 함께 보므로 쪽 읽기가 끝난 뒤에 시작한다(판정이 바뀌지 않게).
   const evidence = timed("ai_evidence", () => suggestEvidence(aiArticle, pdfs, findings, priorCases));
@@ -551,6 +554,7 @@ app.post("/api/reviews", async (req, res) => {
   if (progressId) { if (progress.size > 200) progress.clear(); progress.set(progressId, tracker); }
   try {
     const { kind = "initial", url, files = {}, surveys: requested, wirelessPercentage: rawWireless, model: requestedModel } = req.body || {};
+    const useAi = req.body?.ai !== false;
     const aiModel = pickModel(requestedModel);
     if (!["initial", "citation"].includes(kind)) throw new Error("검토 모드를 확인하세요.");
     const articleUrl = url ? safeUrl(url) : null;
@@ -633,7 +637,7 @@ app.post("/api/reviews", async (req, res) => {
     };
     const reviewed = await withModel(aiModel, () => mapLimit(surveyPdfs, 2, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, statisticsFile: surveyFiles[k].statistics, profile: profiles[k],
       siblings: profiles.filter((_, other) => other !== k), kind, wirelessPercentage, priorCases, timed,
-      onPreview: k === 0 && progressId ? onPreview : null })));
+      onPreview: k === 0 && progressId ? onPreview : null, useAi })));
     // 같은 그림에서 다른 조사 탭이 일치를 확인한 숫자는 이 탭에서 연보라(함께 실린 다른 조사 값)로 둔다.
     if (reviewed.length > 1) markSiblingImageValues(reviewed.map((review, k) => ({ findings: review.findings, number: profiles[k].number })));
     // 조사마다 검토 기록을 따로 만들어 수정 의견·완료 표시·정확도를 그대로 쓴다. 묶음 정보로 탭을 만든다.
@@ -675,6 +679,39 @@ app.post("/api/reviews", async (req, res) => {
     delete tracker.preview;
     if (progressId) setTimeout(() => progress.delete(progressId), 60_000).unref();
   }
+});
+
+// 규칙만으로 저장한 검토(자동 모드)에 AI 단계를 나중에 돌린다. 저장된 PDF·본문·그림을 쓰므로 기사 사이트에 다시 접속하지 않는다.
+// 같은 검토 번호의 기록을 새 결과로 바꾼다(조사 1개 검토만).
+app.post("/api/reviews/:id/ai", async (req, res) => {
+  try {
+    const id = req.params.id;
+    if (!/^[0-9a-f-]{36}$/.test(id)) return res.status(404).json({ error: "검토 이력이 없습니다." });
+    const row = db.prepare("SELECT result_json FROM reviews WHERE id=?").get(id);
+    if (!row) return res.status(404).json({ error: "검토 이력이 없습니다." });
+    const result = store.readResult(row.result_json);
+    if (result.ai?.reason !== "rules_only") return res.json(result); // 이미 AI까지 한 검토
+    if (result.group) throw new Error("여러 조사를 묶은 검토는 AI 확인을 나중에 돌릴 수 없습니다.");
+    const readSaved = async name => readFile(join(dataDir, id, name)).catch(() => null);
+    const statsRaw = result.pdfs.statistics ? await readSaved("statistics") : null;
+    const statisticsFile = statsRaw ? { name: result.pdfs.statistics.name || "statistics.pdf", raw: statsRaw, sha256: createHash("sha256").update(statsRaw).digest("hex") } : null;
+    const imageFiles = [];
+    for (const meta of result.article.images || []) { const raw = await readSaved(`image-${meta.index}`); if (raw) imageFiles.push({ ...meta, raw }); }
+    // 처음 검토 때처럼 작은 그림은 AI용으로 키워 보낸다(키우지 않으면 그림 속 숫자를 덜 읽음: 시험 24개 → 13개).
+    if (imageFiles.length) {
+      const context = await (await getBrowser()).newContext({ javaScriptEnabled: false });
+      try { await Promise.all(imageFiles.map(async file => { file.aiRaw = await enlargeForAi(context, file); })); }
+      finally { await context.close().catch(() => {}); }
+    }
+    const timings = {};
+    const timed = async (name, work) => { const t = performance.now(); try { return await work(); } finally { timings[name] = Math.round(performance.now() - t); } };
+    const aiModel = pickModel(req.body?.model);
+    const reviewed = await withModel(aiModel, () => reviewOneSurvey({ baseArticle: result.article, imageFiles, pdfs: result.pdfs, statisticsFile,
+      profile: surveyProfile(result.pdfs), siblings: [], kind: result.kind, wirelessPercentage: undefined, priorCases: verifiedPriorCases(result.article.text), timed }));
+    const updated = { ...result, article: reviewed.article, findings: reviewed.findings, ai: reviewed.ai, timings: { ...result.timings, ...timings } };
+    db.prepare("UPDATE reviews SET result_json=?, model=? WHERE id=?").run(store.packResult(updated), reviewed.ai.model || aiModel, id);
+    res.json(updated);
+  } catch (error) { res.status(400).json({ error: error.message }); }
 });
 
 app.get("/api/failed-urls", (_req, res) => {
