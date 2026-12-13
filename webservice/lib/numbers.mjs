@@ -1587,7 +1587,13 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       // (2026-12-09 리얼미터 17393 데일리안·파이낸셜·중앙이뉴스·톱스타): '격차·차이·앞섰다'라고 밝힌 숫자는 같은 문단(또는 바로 앞 문단)
       // 앞 3문장 안의 같은 표·같은 집단 두 응답 중 차이가 정확히 같은 짝이 있으면 초록이다. 못 찾으면 예전처럼 회색(빨강 없음).
       if (pair.length < 2 && /격차|차이|앞섰|앞서|앞선|뒤졌|뒤진|벌어/.test(articleText.slice(sentence.start, number.index))) {
-        const near = before.filter(r => r.sentence >= sentenceIndex - 3 && r.paragraph >= sentence.paragraph - 1);
+        // "긍정·부정 평가 간 격차는 24.8%p"(2026-12-13 QA 이데일리 17385: 긍정 37.4%는 앞 문단, 3문장보다 앞)처럼 두 응답 이름을
+        // 직접 밝혔으면, 앞 두 문단까지의 그 두 칸 값도 짝 후보다(정확히 같을 때만 초록인 것은 그대로).
+        const gapLead = articleText.slice(sentence.start, number.index);
+        const sides = /긍정/.test(gapLead) && /부정/.test(gapLead) ? [/^(?:잘하고있|잘함|잘한다|긍정)/, /^(?:잘못하고있|잘못함|잘못한다|부정)/] : [];
+        const near = before.filter(r => (r.sentence >= sentenceIndex - 3 && r.paragraph >= sentence.paragraph - 1)
+          || (r.paragraph >= sentence.paragraph - 2 && ((named.length === 2 && named.includes(r.cell.column))
+            || sides.some(re => re.test(squeeze(r.cell.column_label || r.cell.column))))));
         let hit = null;
         for (const [k, a] of near.entries()) for (const b of near.slice(k + 1)) {
           if (a.cell.tableId !== b.cell.tableId || a.cell.row !== b.cell.row || a.cell.column === b.cell.column) continue;
@@ -1817,6 +1823,26 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       if (!column && row && /자당/.test(compact.slice(sStart, sEnd))) {
         const own = table.columnForms.find(f => f.key === row.key);
         if (own && !numberPositions.some(p => p >= row.end && p < nPos)) column = { start: row.start, end: row.end, key: own.key, form: own.form };
+      }
+      // "18~29세(민주 24%·국힘 30%)와 30대(21%·30%)"(2026-12-13 QA 노컷뉴스 17392): 집단 바로 뒤 괄호 '(a%·b%)'는 같은 문장 앞
+      // 괄호 '(A a%·B b%)'의 칸 이름(정당 이름 등)을 같은 자리 순서로 이어받는다. 칸 이름이 없거나 숫자 뒤 이름으로만 약하게
+      // 이어진 경우(숫자 뒤 이름 'after', 앞 괄호 마지막 이름을 이어받은 'list')에만 쓴다(같은 뜻 단어는 아래 carriedVs가 맡는다).
+      if ((!column || columnVia === "after" || columnVia === "list") && row) {
+        // 비교용 글자열(compact)에서는 가운뎃점이 지워져 "(민주24%국힘30%)"처럼 붙어 있다: 구분 기호가 없어도 된다.
+        const SEP = "(?:vs\\.?|대|·|ㆍ|,)?";
+        const near = p => p - row.end >= 0 && p - row.end <= 2 && /^\(?(?:은|는|이|가|도|에서|에선|에서는|의)?\($/.test(compact.slice(row.end, p));
+        const prev = compact.slice(Math.max(sStart, nPos - 14), nPos).match(new RegExp(`\\((\\d+(?:\\.\\d+)?)%${SEP}$`));
+        const slot = near(nPos) && new RegExp(`^${SEP}\\d`).test(compact.slice(nEnd)) ? 0 : prev && near(nPos - prev[0].length + 1) ? 1 : -1;
+        if (slot >= 0) {
+          const opened = nPos - (slot ? prev[0].length : 1);
+          const refs = [...compact.slice(sStart, opened).matchAll(new RegExp(`\\(([^()\\d%]{1,8}?)(\\d+(?:\\.\\d+)?)%(${SEP})([^()\\d%]{1,8}?)(\\d+(?:\\.\\d+)?)%\\)`, "g"))];
+          const ref = refs.at(-1);
+          if (ref) {
+            const at = sStart + ref.index + 1 + (slot ? ref[1].length + ref[2].length + 1 + ref[3].length : 0);
+            const named = columns.find(c => c.start === at && c.end === at + (slot ? ref[4] : ref[1]).length);
+            if (named) { column = named; columnVia = "carried"; }
+          }
+        }
       }
       if (ordered || response) {
         column = ordered?.column || response;
@@ -2382,7 +2408,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     }
     // 숫자 앞(같은 문장)에 이번 결과표의 칸 이름(정당 이름 등)이 있으면 이번 조사 숫자일 수 있다("진보층의 민주당 지지도는 … 53.8%",
     // "국민의힘은 55.9%"). 이런 숫자는 그대로 두어 AI 확인으로 넘긴다.
-    const ownForms = [...new Set(tables.flatMap(t => (t.columnForms || []).map(c => c.form)).filter(f => f.length >= 2 && !/^(?:전체|계|합계|모름|없음|기타|무응답)/.test(f)))];
+    // '잘 모르겠다'·'없음' 같은 칸 이름은 어느 문항에나 있어 이번 조사 단서가 아니다(2026-12-13 QA 민주신문 17383: 국정수행 단락의 "'잘 모르겠다'고 평가한 응답은 3.1%").
+    const ownForms = [...new Set(tables.flatMap(t => (t.columnForms || []).map(c => c.form)).filter(f => f.length >= 2 && !/^(?:전체|계|합계|모름|없음|기타|무응답)/.test(f) && !/모름|모르|무응답|응답거절/.test(f)))];
     results.forEach((f, k) => {
       if (!f.article || !f.id?.startsWith("number-") || f.comparisonReason === "other_survey" || f.status === "충족·일치" || f.status === NOT_COMPARABLE) return;
       const at = sentenceAt(f.article.start);
@@ -2409,8 +2436,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
   // 국민의힘 지지층의 41%가", "조국은 2026년 3월 9%, 김민석과 장동혁은 각각 7%를 기록한 바")는 그때의 값이라 이번 PDF에 없다
   // (2026-12-05 담당자: PDF에 없는 정보는 연보라). 판정은 그대로 두고 '지난 시점'으로만 표시한다.
   const ownMonths = (ownDates?.dates || []).filter(d => d.year && d.month);
+  // "종전 최저치(24.7%)를 밑돌았다", "10주 전 기록한 기존 최저치(37.3%)에 근접"(2026-12-13 QA 이데일리 17385): 지난 기록 값이다.
+  const PAST_RECORD = /(?:종전|기존|역대|이전|직전|지난)\s*(?:최저|최고)(?:치|기록)?(?:인|였던|이던)?\s*[(（]?\s*$/;
   const pastSentence = f => {
-    if (f.status !== "추가 확인 필요" || !f.article || f.changeKind || f.comparisonReason === "trend_figure" || !ownMonths.length) return f;
+    if (f.status !== "추가 확인 필요" || !f.article || f.changeKind || f.comparisonReason === "trend_figure") return f;
+    if (PAST_RECORD.test(articleText.slice(Math.max(0, f.article.start - 20), f.article.start))) return { ...f, changeKind: "prior" };
+    if (!ownMonths.length) return f;
     const s = sentences.find(x => f.article.start >= x.start && f.article.start < x.end);
     if (!s) return f;
     const before = articleText.slice(s.start, f.article.start);
