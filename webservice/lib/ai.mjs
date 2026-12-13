@@ -10,11 +10,16 @@ import { ownPollNames } from "./pollscope.mjs";
 // 가격은 검토 1건당 약 10원 대 7원이라 gpt-5-mini를 기본으로 쓴다(OPENAI_MODEL로 바꿀 수 있음).
 // 2026-11-24 담당자 결정: 한때 gpt-5로 바꿨으나, 화면에서 모델을 고를 수 있게 되면서 기본은 다시 gpt-5-mini로 둔다
 // (더 정확한 검토가 필요하면 화면의 'AI 모델' 칸에서 gpt-5 등을 고른다).
-const DEFAULT_MODEL = process.env.OPENAI_MODEL || "gpt-5-mini";
+// 2026-12-13: OpenAI가 gpt-5-mini·gpt-5를 종료(404 "deprecated"). 담당자 결정으로 기본을 gpt-5.4-mini로 바꾼다
+// (저장 기사 8건 비교: mini AI 초록 41·그림 초록 90 / nano 28·0, 기사당 약 40원 / 11원).
+// 종료된 이름이 OPENAI_MODEL(예: Railway 변수)이나 목록에 남아 있어도 쓰지 않는다.
+export const RETIRED_MODELS = new Set(["gpt-5-mini", "gpt-5", "gpt-5-nano", "gpt-4.1-nano"]);
+const usable = name => Boolean(name) && !RETIRED_MODELS.has(name);
+const DEFAULT_MODEL = usable(process.env.OPENAI_MODEL?.trim()) ? process.env.OPENAI_MODEL.trim() : "gpt-5.4-mini";
 // 2026-11-24 담당자 요청: 코드를 고치지 않고 검토 화면에서 모델을 골라 검토할 수 있게 한다.
 // 고를 수 있는 목록은 AI_MODEL_CHOICES(쉼표로 구분)로 바꿀 수 있다. 목록에 없는 이름은 기본 모델로 검토한다.
-export const MODEL_CHOICES = [...new Set([DEFAULT_MODEL, ...(process.env.AI_MODEL_CHOICES || "gpt-5-mini,gpt-5,gpt-5.5,gpt-5.4,gpt-5.4-mini,gpt-4.1-mini")
-  .split(",").map(name => name.trim()).filter(Boolean)])];
+export const MODEL_CHOICES = [...new Set([DEFAULT_MODEL, ...(process.env.AI_MODEL_CHOICES || "gpt-5.4-mini,gpt-5.4-nano,gpt-5.4,gpt-5.5")
+  .split(",").map(name => name.trim()).filter(usable)])];
 // 검토 요청마다 고른 모델을 따로 기억한다(동시에 다른 모델로 검토하는 요청이 섞이지 않게).
 const modelScope = new AsyncLocalStorage();
 export const defaultModel = () => DEFAULT_MODEL;
@@ -353,10 +358,10 @@ export function splitIntoLanes(tasks, size = Number(process.env.NESDC_AI_CONFIRM
 
 // 다시 묻기(2026-12-06 담당자 결정 "1번 해줘"): 칸 고르기 시험(84문제)에서 gpt-5-mini 80개·gpt-5 84개를 맞혔다.
 // mini로 먼저 묻고, 그래도 회색으로 남은 숫자만 gpt-5에게 한 번 더 묻는다(전체를 gpt-5로 돌리면 비용 약 5배).
-// NESDC_AI_RESCUE_MODEL=0이면 끈다. 화면에서 이미 다시 묻기 모델(또는 그보다 큰 모델)을 골랐으면 하지 않는다.
+// 2026-12-13: gpt-5 종료로 기본은 끔(비용 절약, 담당자 결정). 켜려면 NESDC_AI_RESCUE_MODEL=gpt-5.5 등. NESDC_AI_RESCUE_MODEL=0이면 끈다. 화면에서 이미 다시 묻기 모델(또는 그보다 큰 모델)을 골랐으면 하지 않는다.
 export function rescueModel(model = currentModel()) {
-  const rescue = (process.env.NESDC_AI_RESCUE_MODEL ?? "gpt-5").trim();
-  if (!rescue || rescue === "0" || rescue === model) return null;
+  const rescue = (process.env.NESDC_AI_RESCUE_MODEL ?? "").trim();
+  if (!rescue || rescue === "0" || rescue === model || RETIRED_MODELS.has(rescue)) return null;
   if (/^gpt-5(?:\.\d+)?$/.test(model)) return null;
   return rescue;
 }

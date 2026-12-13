@@ -4,13 +4,17 @@ import { readFileSync } from "node:fs";
 import { rescueModel } from "../webservice/lib/ai.mjs";
 import { applyAiCellPicks } from "../webservice/lib/aicells.mjs";
 
+// 2026-12-13: gpt-5 종료로 기본은 끔. 변수로 켤 수 있고, 종료된 모델 이름이면 켜지지 않는다.
 delete process.env.NESDC_AI_RESCUE_MODEL;
-assert.equal(rescueModel("gpt-5-mini"), "gpt-5");
-assert.equal(rescueModel("gpt-4.1-mini"), "gpt-5");
-assert.equal(rescueModel("gpt-5"), null, "이미 gpt-5면 다시 묻지 않음");
+assert.equal(rescueModel("gpt-5.4-mini"), null, "기본은 끔");
+process.env.NESDC_AI_RESCUE_MODEL = "gpt-5.5";
+assert.equal(rescueModel("gpt-5.4-mini"), "gpt-5.5");
+assert.equal(rescueModel("gpt-5.4"), null, "이미 큰 모델이면 다시 묻지 않음");
 assert.equal(rescueModel("gpt-5.5"), null);
+process.env.NESDC_AI_RESCUE_MODEL = "gpt-5";
+assert.equal(rescueModel("gpt-5.4-mini"), null, "종료된 모델은 쓰지 않음");
 process.env.NESDC_AI_RESCUE_MODEL = "0";
-assert.equal(rescueModel("gpt-5-mini"), null, "끄기");
+assert.equal(rescueModel("gpt-5.4-mini"), null, "끄기");
 delete process.env.NESDC_AI_RESCUE_MODEL;
 
 // allowRed:false면 빨강 근거가 있어도 빨강을 만들지 않는다(applyAiCellPicks 안에서 redAnchor를 부르지 않음).
