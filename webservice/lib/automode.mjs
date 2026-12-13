@@ -76,6 +76,7 @@ export function guessKind(facts, article) {
 export function sameSurveyHints(facts, text) {
   const body = String(text || "").replace(/\s+/g, "");
   const names = [facts.agency, facts.requester].filter(Boolean).flatMap(n => [n, ...(n.match(/\(([^)]+)\)/)?.slice(1) || []), n.replace(/\(.*?\)/g, "")])
+    .flatMap(n => [n, n.replace(/(?:조사)?연구소$|자체\s*조사$/, "")]) // '한국갤럽조사연구소' → 기사의 '한국갤럽'
     .map(n => n.replace(/\s+/g, "")).filter(n => n.length >= 2);
   const agency = names.some(n => body.includes(n));
   const sample = facts.sample ? new RegExp(`(?<![\\d,])(?:${facts.sample.toLocaleString("en-US").replace(",", ",?")}|${facts.sample})명`).test(body) : false;
