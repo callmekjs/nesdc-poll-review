@@ -106,4 +106,16 @@ for (const [key, a] of Object.entries(run2)) {
   const bad = t.replace("부적합하다고 한 응답은 54%", "부적합하다고 한 응답은 57%");
   assert.notEqual(at(run(bad), bad, "부적합하다고 한 응답은 57%", "57%").status, "충족·일치");
 }
+// 3차: '적합 응답률', '부정평가자 540명', '적합 여부', '진보층마저', '9%는 답하지 않았다', '○명에게 … 물은 결과'(조사기관 소개)
+{
+  for (const key of ["newscape.co.kr", "hani.co.kr#정년"]) {
+    const f = run(run2[key].text);
+    for (const id of ["agency", "requester"]) assert.equal(f.find(x => x.id === "check-" + id)?.status, "충족·일치", key + " " + id);
+  }
+  const t = run2["hankyung.com#정년"].text, f = run(t);
+  assert.equal(at(f, t, "73%가 청년 고용", "73%").status, "충족·일치");
+  assert.ok(!RED.has(at(f, t, "9%는 답하지", "9%").status));
+  const e = run2["etnews.com"].text;
+  for (const q of ["22%", "13%"]) assert.ok(!RED.has(at(run(e), e, "적합 응답률은 각각 22%, 13%", q).status), q);
+}
 console.log("false_red_1213 ok");

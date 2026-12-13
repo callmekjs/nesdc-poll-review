@@ -141,6 +141,7 @@ function nameForms(core) {
 }
 // "여론조사꽃이 지난 20일부터 … 실시한"처럼 이름이 같은 문장의 주어로 조사를 실시한 경우도 소개로 본다.
 // "여론조사 꽃의 ARS 자동응답조사는 전국 … 1008명을 대상으로 … 실시했다"처럼 '○○의 (방법) 조사는 … 실시'도 조사 소개다(2026-12-03 굿모닝충청).
+const NAME_ASKED = /^(?:이|가|은|는)[^.!?]{0,40}?명에게[^.!?]{0,110}?물(?:은|었|어)/;
 const NAME_CONDUCTED = /^(?:이|가|은|는|의[^.!?]{0,20}?조사(?:는|은|가))[^.!?]{0,60}?(?:실시|진행)(?:한|했|하였|됐|되었)/;
 // "한국갤럽이 4일 공개한 … 조사에서", "4일 한국갤럽에 따르면", "<한국갤럽>의 … 조사결과", "한국갤럽 여론조사(1~3일 …)"처럼
 // 이름 바로 뒤 조사(이·가·은·는·의)가 붙고 같은 문장(40자 안)에 조사·발표·공개·따르면·대상으로·결과가 오면 조사기관으로 소개한 것이다(2026-12-04).
@@ -165,6 +166,8 @@ function findNameForm(text, core, cue, conducted, source) {
   // 나온 이름은 introduced=false로 돌려 확정하지 않는다.
   const cued = hits.find(at => cue.test(compact.slice(Math.max(0, at - 14), at) + " " + compact.slice(at + core.length, at + core.length + 14))
     || conducted?.test(compact.slice(at + core.length, at + core.length + 70))
+    // "한국갤럽은 지난 8~10일 전국 만 18살 이상 1003명에게 ‘…’를 물은 결과"(2026-12-13 한겨레·뉴스케이프 17400)도 조사기관 소개다.
+    || (conducted && NAME_ASKED.test(compact.slice(at + core.length, at + core.length + 160)))
     || source?.test(compact.slice(at + core.length, at + core.length + 50)));
   const at = cued ?? hits[0];
   const start = map[at], end = map[at + core.length - 1] + 1;
