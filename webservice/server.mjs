@@ -465,7 +465,7 @@ app.get("/api/models", (_req, res) => res.json({ default: defaultModel(), choice
 
 // 검토 진행 상황(2026-11-27): 화면이 보낸 진행 번호로 지금 하고 있는 단계와 걸린 시간을 알려 준다(1초마다 물어봄).
 const progress = new Map();
-// 자동 모드 시험판(2026-12-13, 샌드박스 전용): NESDC_AUTO_MODE=1일 때만 켜진다. 운영 서버(Railway)에서는 꺼 둔다.
+// 자동·반자동 모드(2026-12-13 시험판, 12-14 담당자 승인으로 웹에 올림): NESDC_AUTO_MODE=1일 때만 화면에 켜진다.
 const autoModeOn = () => process.env.NESDC_AUTO_MODE === "1";
 const AUTO_REVIEW_LIMIT = Number(process.env.NESDC_AUTO_REVIEW_LIMIT) || 20; // 한 번에 검토할 기사 수 상한
 app.get("/api/auto/available", (_req, res) => res.json({ on: autoModeOn(), ai: Boolean(process.env.OPENAI_API_KEY), naver: naverReady(), limit: AUTO_LIMIT, reviewLimit: AUTO_REVIEW_LIMIT }));
