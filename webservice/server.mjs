@@ -15,7 +15,7 @@ import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
 import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
   MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel, fetchResponses } from "./lib/ai.mjs";
-import { registrationFacts, findArticlesWithAi, findInitialWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, AUTO_LIMIT } from "./lib/automode.mjs";
+import { articleKey, registrationFacts, findArticlesWithAi, findInitialWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, AUTO_LIMIT } from "./lib/automode.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
 import { applyImageReadings, markSiblingImageValues, imagesToRescue, mergeImageRescue } from "./lib/aiimages.mjs";
@@ -510,7 +510,7 @@ app.post("/api/auto/find", async (req, res) => {
     const time = a => Date.parse(a.published) || Infinity;
     const designated = facts.designated ? Date.parse(`${facts.designated.replace(" ", "T")}:00+09:00`) : null;
     const names = (naver.names || []).map(n => n.replace(/\s+/g, ""));
-    const rank = a => (designated && time(a) < designated ? 2 : 0) + (titleNamesPoll(a.title) ? 0 : 1);
+    const rank = a => (designated && time(a) < designated ? 4 : 0) + (a.weak ? 2 : 0) + (titleNamesPoll(a.title) ? 0 : 1);
     // 제목에 기관 이름이 있거나, 제목 끝 꼬리표('[갤럽]', '[KSOI]')가 기관 이름의 일부면 이 조사를 주로 다룬 기사다.
     function titleNamesPoll(title) {
       const flat = String(title || "").replace(/\s+/g, "");
@@ -527,7 +527,7 @@ app.post("/api/auto/find", async (req, res) => {
       .sort((a, b) => (a.kind === "initial" ? 0 : 1) - (b.kind === "initial" ? 0 : 1) || rank(a) - rank(b) || time(a) - time(b));
     if (!merged.length && (naver.error || ai.error)) throw new Error([naver.error, ai.error].filter(Boolean).join(" / "));
     res.json({ facts, articles, alreadyReviewed: merged.length - articles.length, reviewLimit: AUTO_REVIEW_LIMIT, model, seconds: Math.round((performance.now() - t) / 1000),
-      naver: { state: naver.state, calls: naver.calls, raw: naver.raw, names: naver.names, error: naver.error, count: naver.articles.length },
+      naver: { state: naver.state, calls: naver.calls, raw: naver.raw, names: naver.names, error: naver.error, count: naver.articles.length, dropped: naver.dropped || 0 },
       searches: ai.searches, usage: ai.usage, aiCount: ai.articles.length, aiError: ai.error, aiSkipped: Boolean(ai.skipped),
       initial: initial.map(i => ({ media: i.media, domain: i.domain, url: i.article?.url || null, error: i.error })) });
   } catch (error) { res.status(400).json({ error: error.message }); }
@@ -555,7 +555,7 @@ app.post("/api/auto/hints", (req, res) => {
 // 이어서 하기(2026-12-14 담당자 요청): 자동 검토를 멈췄다가 다시 돌릴 때, 같은 등록번호로 이미 검토한 기사 주소는 다시 검토하지 않는다.
 // 주소마다 가장 최근 검토 id를 돌려준다(주소 끝 '/'·'#…' 차이는 같은 기사로 본다).
 // 같은 기사 주소: 앞의 www.·m.·mobile., 끝의 /·#…, 유입 표시(utm_…·input 등)는 빼고 비교한다.
-const sameUrl = url=>{const raw=String(url||'').trim().replace(/\/+$/,'');try{const x=new URL(raw);x.hash='';x.hostname=x.hostname.toLowerCase().replace(/^(?:www|m|mobile)\./,'');for(const k of [...x.searchParams.keys()])if(/^(?:utm_|input$|from$|ref$|fbclid$|gclid$)/i.test(k))x.searchParams.delete(k);return (x.hostname+x.pathname.replace(/\/+$/,'')+(x.searchParams.toString()?'?'+x.searchParams.toString():''));}catch{return raw.replace(/#.*$/,'').replace(/\/+$/,'');}};
+const sameUrl = articleKey;
 app.post("/api/auto/reviewed", (req, res) => {
   if (!autoModeOn()) return res.status(404).json({ error: "자동 모드가 꺼져 있습니다." });
   const number = String(req.body?.number || "").trim();

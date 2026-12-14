@@ -170,19 +170,77 @@ export function searchNames(facts) {
 const plain = html => String(html || "").replace(/<[^>]+>/g, "").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;|&apos;/g, "'");
 const hostOf = url => { try { return new URL(url).hostname.replace(/^(?:www|m|mobile)\./, ""); } catch { return ""; } };
 
+// 근거가 약한 기사에서 '다른 조사' 표지로 쓰는 조사기관 이름(띄어쓰기 없이).
+const OTHER_POLLSTERS = ["리얼미터", "한국갤럽", "갤럽", "KSOI", "한국사회여론연구소", "전국지표조사", "NBS", "엠브레인퍼블릭", "케이스탯리서치",
+  "코리아리서치", "한국리서치", "미디어토마토", "여론조사꽃", "조원씨앤아이", "에이스리서치", "리서치뷰", "알앤써치", "한길리서치", "피앰아이",
+  "넥스트리서치", "입소스", "메타보이스", "코리아정보리서치", "리서치웰", "올리서치", "목회데이터연구소", "시그널앤펄스", "데일리리서치"];
+
 /** 지정일시 하루 전부터 days일 뒤까지의 기사만, 이름이 제목·요약에 있는 것만 남긴다. */
 export function naverCandidates(items, facts, names, days = 7) {
   const start = facts.designated ? new Date(`${facts.designated.replace(" ", "T")}:00+09:00`).getTime() - 86400000 : -Infinity;
   const end = Number.isFinite(start) ? start + (days + 1) * 86400000 : Infinity;
   const out = [];
+  let dropped = 0;
+  // 이번 조사 기사인지(2026-12-14 담당자: "이상한 기사"): 같은 기관의 다른 조사·책 소식 등을 뺀다. 제목·요약에
+  //  ① 조사 날짜(첫날~끝날), ② 표본 수(1001명·1,001명·1천1명), ③ 조사 이름 꼬리표(NBS·전국지표조사 등) 중 하나가 있어야 하고,
+  //  다른 날짜 범위('4~6일', '23~25일')나 다른 표본 수('1000명', '500명')만 있으면 다른 조사로 본다.
+  const dayNums = (facts.surveyDays || []).map(d => Number(d.slice(8, 10))).filter(Boolean);
+  const [d1, d2] = [dayNums[0], dayNums.at(-1)];
+  const sample = Number(facts.sample) || null;
+  const tags = names.filter(n => /^[A-Z]{2,8}$/.test(n)).concat(names.includes("NBS") ? ["전국지표조사"] : []);
+  const RANGE = /(?<!\d)(\d{1,2})\s*일?\s*(?:[~∼～\-–]|부터)\s*(?:\d{1,2}\s*월\s*)?(\d{1,2})\s*일/g;
+  const designatedDay = facts.designated ? Number(facts.designated.slice(8, 10)) : null;
+  const surveyYear = facts.surveyDays?.[0] ? Number(facts.surveyDays[0].slice(0, 4)) : null;
+  const flatNames = names.map(n => n.replace(/\s+/g, ""));
+  // 'strong'(이번 조사 근거가 분명) · 'weak'(이름과 % 숫자만 있고 어긋나는 근거는 없음) · false(다른 조사·관계없는 글)
+  const relevant = (title, summary, at) => {
+    const text = `${title} ${summary}`;
+    const flat = text.replace(/\s+/g, "");
+    const flatTitle = title.replace(/\s+/g, "");
+    const ranges = [...text.matchAll(RANGE)].map(m => [Number(m[1]), Number(m[2])]);
+    const dateHit = d1 != null && (ranges.some(([a, b]) => a === d1 && b === d2)
+      || new RegExp(`(?<!\\d)${d1}\\s*일\\s*(?:부터|~|∼)`).test(text) || (d1 === d2 && new RegExp(`(?<!\\d)${d1}\\s*일`).test(text)));
+    // 발표일: "11일 발표한", "지난 11일 공개된"(지정일시의 날)
+    const published = [...text.matchAll(/(?<!\d)(\d{1,2})\s*일(?:\s*(?:에|오전|오후))?[^.%\d]{0,14}?(?:발표|공개|공표|나온|나왔)/g)].map(m => Number(m[1]));
+    const pubHit = designatedDay != null && published.includes(designatedDay);
+    const pubOther = published.some(d => d !== designatedDay && d !== d1 && d !== d2);
+    const rangeOther = ranges.some(([a, b]) => !(a === d1 && b === d2));
+    const dateOther = rangeOther || /지난달\s*\d{1,2}\s*일/.test(text)
+      || (surveyYear != null && [...text.matchAll(/(20\d{2})\s*년/g)].some(m => Number(m[1]) !== surveyYear));
+    const sampleHit = sample != null && (flat.includes(`${sample}명`) || flat.includes(`${sample.toLocaleString("en-US")}명`)
+      || (sample >= 1000 && flat.includes(`${Math.floor(sample / 1000)}천${sample % 1000 || ""}명`)));
+    const sampleOther = [...flat.matchAll(/(?<![\d,.])(\d{1,2},\d{3}|\d{3,5})명/g)].map(m => Number(m[1].replace(/,/g, ""))).some(n => n >= 300 && n !== sample);
+    const tagHit = tags.some(t => flat.includes(t));
+    const titleNamed = flatNames.some(n => flatTitle.includes(n)) || tags.some(t => flatTitle.includes(t))
+      || [...flatTitle.matchAll(/[\[<]([^\]>]{2,12})[\]>]/g)].some(m => flatNames.some(n => n.includes(m[1].replace(/조사$/, ""))));
+    // 지정일(발표일)에 실린 기사의 "이날 발표·공개된"은 이번 조사 발표다.
+    const sameDay = facts.designated && Number.isFinite(at) && new Date(at + 9 * 3600000).toISOString().slice(0, 10) === facts.designated.slice(0, 10);
+    const todayHit = sameDay && /(?:이날|오늘(?:\(\d{1,2}일\))?)\s*(?:발표|공개|공표|나온|나왔)/.test(text);
+    const percent = /\d(?:\.\d)?\s*[%％]/.test(text);
+    if (dateHit || sampleHit || pubHit) return "strong";
+    if (rangeOther || pubOther || sampleOther) return false; // 다른 조사 날짜 범위·발표일·표본 수
+    if (percent && (todayHit || (sameDay && titleNamed))) return "strong";
+    // 제목에 기관 이름·꼬리표가 있고 % 숫자가 있는 기사는, 다른 조사 날짜 범위·발표일·표본 수가 없으면 이번 조사 기사로 본다
+    // (요약에 '과거 조사'·지난 해 언급이 섞여도: "한준호 적합 17%·부적합 54% [갤럽]").
+    if (titleNamed && /\d\s*[%％]/.test(title)) return "strong";
+    if (dateOther || pubOther || sampleOther) return false;   // 다른 날짜·다른 해·다른 표본 수의 조사
+    // 근거가 약한데 다른 조사기관 이름이 함께 나오면(여러 조사를 엮은 글) 이번 조사 기사로 보지 않는다.
+    const others = OTHER_POLLSTERS.filter(o => !flatNames.some(n => n.includes(o) || o.includes(n)) && !tags.some(t => o.includes(t) || t.includes(o)));
+    if (others.some(o => flat.includes(o))) return false;
+    return (tagHit || flatNames.some(n => flat.includes(n))) && percent ? "weak" : false;
+  };
   for (const it of items) {
     const at = Date.parse(it.pubDate);
     if (Number.isFinite(at) && (at < start || at > end)) continue;
     const title = plain(it.title), summary = plain(it.description);
     if (!names.some(n => (title + summary).replace(/\s+/g, "").includes(n.replace(/\s+/g, "")))) continue;
+    const fit = relevant(title, summary, at);
+    // 근거가 약한 기사(요약에 이름과 % 숫자만: 며칠 뒤 해설·칼럼·사설 등)는 빼지 않고 목록 뒤로 보낸다(인용 기사일 수 있음).
+    if (!fit) { dropped++; continue; }
     const url = it.originallink || it.link;
-    out.push({ url, title, outlet: hostOf(url), published: Number.isFinite(at) ? new Date(at).toISOString() : "", evidence: summary.slice(0, 200), source: "naver" });
+    out.push({ url, title, outlet: hostOf(url), published: Number.isFinite(at) ? new Date(at).toISOString() : "", evidence: summary.slice(0, 200), source: "naver", ...(fit === "weak" ? { weak: true } : {}) });
   }
+  out.dropped = dropped;
   return out;
 }
 
@@ -206,14 +264,28 @@ export async function findArticlesWithNaver(facts, { request = fetch } = {}) {
       if (!data.items?.length || data.items.length < 100 || (oldest && Number.isFinite(last) && last < oldest)) break;
     }
   }
-  return { articles: cleanArticles(naverCandidates(items, facts, names), 1000), calls, names, state: "used", raw: items.length };
+  const found = naverCandidates(items, facts, names);
+  return { articles: cleanArticles(found, 1000), calls, names, state: "used", raw: items.length, dropped: found.dropped || 0 };
+}
+
+/** 같은 기사 주소 열쇠: 앞의 www.·m.·mobile., 끝의 /·#…, 유입 표시(utm_…·input 등)만 빼고, 기사 번호 같은 나머지 ?값은 남긴다.
+ *  (2026-12-14: 전에는 ? 뒤를 통째로 지워 'articleView.html?idxno=1'과 '?idxno=2'가 한 기사로 합쳐졌다.) */
+export function articleKey(url) {
+  const raw = String(url || "").trim().replace(/\/+$/, "");
+  try {
+    const x = new URL(raw);
+    x.hash = "";
+    x.hostname = x.hostname.toLowerCase().replace(/^(?:www|m|mobile)\./, "");
+    for (const k of [...x.searchParams.keys()]) if (/^(?:utm_|input$|from$|ref$|fbclid$|gclid$)/i.test(k)) x.searchParams.delete(k);
+    return x.hostname + x.pathname.replace(/\/+$/, "") + (x.searchParams.toString() ? "?" + x.searchParams.toString() : "");
+  } catch { return raw.replace(/#.*$/, ""); }
 }
 
 /** 두 목록 합치기: 같은 기사 주소는 하나로(네이버 쪽 게재 시각을 남김). */
 export function mergeArticles(...lists) {
   const map = new Map();
   for (const a of lists.flat()) {
-    const key = a.url.replace(/[#?].*$/, "").replace(/\/$/, "").replace(/^https?:\/\/(?:www|m|mobile)\./, "https://");
+    const key = articleKey(a.url);
     const old = map.get(key);
     map.set(key, old ? { ...a, ...old, published: old.published || a.published, source: old.source === a.source ? old.source : "both" } : a);
   }
