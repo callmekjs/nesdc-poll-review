@@ -124,7 +124,26 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
         const hits = table.rows.filter(name => norm(name).includes(norm(picked)));
         if (hits.length === 1) row = hits[0];
       }
-      const cells = table ? table.cells.filter(cell => cell.row === row && cell.column === column) : [];
+      let cells = table ? table.cells.filter(cell => cell.row === row && cell.column === column) : [];
+      // 시점 이름이 붙은 그림 숫자("정부·여당 지원론 8월 39.1")인데 AI가 표를 못 고르거나 그 칸이 없는 표를 고른 경우
+      // (2026-12-13 QA 뉴스1 리서치뷰 17388: 결과표 11쪽 '2028총선 프레임 공감도'에 '2026년 8월(8/29~31)' 줄이 있는데 연보라).
+      // 그 칸 이름이 있는 표 중 그 시점 줄이 있는 표가 딱 하나일 때만 그 표·줄로 대조한다(값이 같아야 초록인 것은 그대로).
+      const when = /\d{1,2}\s*월/.test(picked) ? picked : clean(item.label).match(/(?:20\d{2}\s*년\s*)?\d{1,2}\s*월(?:\s*\d\s*주)?/)?.[0];
+      if (!cells.length && when && (!table || !table.columns.includes(column))) {
+        const norm = name => squeeze(name).replace(/(^|\D)0+(\d)/g, "$1$2");
+        const rowOf = t => {
+          if (t.rows.includes(when)) return when;
+          const named = periodRowName(t, when, pdfs);
+          if (named) return named;
+          const hits = t.rows.filter(name => norm(name).includes(norm(when)) && /\d{1,2}\s*월/.test(name));
+          return hits.length === 1 ? hits[0] : null;
+        };
+        const found = tables.filter(t => t.columns.includes(column)).map(t => {
+          const r = rowOf(t), cs = r ? t.cells.filter(c => c.row === r && c.column === column) : [];
+          return cs.length && new Set(cs.map(c => c.value)).size === 1 ? { t, r, cs } : null;
+        }).filter(Boolean);
+        if (found.length === 1) ({ t: table, r: row, cs: cells } = found[0]);
+      }
       const unique = new Set(cells.map(cell => cell.value)).size === 1;
       let cell = unique ? cells[0] : null;
       // 한 표에 같은 이름 줄이 여러 번 나오는 교차표(2026-12-06 이데일리 11쪽: '연령' 18/20대 → '남성' 18/20대 → '여성' 18/20대).

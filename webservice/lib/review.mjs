@@ -18,7 +18,12 @@ const DAY_ONLY = /(?:지난\s*달|지난|이달|오는|이번\s*달)\s*\d{1,2}(?
 // 하루짜리("3일")는 발표일·기사일과 헷갈리므로 두 날을 잇는 기간만 잡는다.
 const RANGE_ONLY = /(?<![\d.월]\s*)(?<![\d.])\d{1,2}\s*(?:일?\s*[~～∼〜\-–]|일\s*부터)\s*\d{1,2}\s*일(?:\s*까지)?/g;
 // 날짜 비교 전에 '지난달'·'지난'·'이달' 같은 말을 뺀다("30일부터 1일까지"로 읽게).
-const dateQuote = quote => quote.replace(/일\s*에서/, "일부터").replace(/(?:지난\s*달|지난|이달|이번\s*달|오는)\s*(?=\d)/g, "");
+// "지난달 30일부터 이달 4일까지"처럼 달을 넘는 기간은 '지난달·이달'을 남겨 실제 날짜로 펼친다(2026-12-13 QA, numbers.mjs datesFrom).
+const CROSS_MONTH = /(?:지난\s*달|전월)\s*\d{1,2}\s*일\s*(?:부터|[~～∼〜\-–])\s*(?:이달|이번\s*달|금월)\s*\d{1,2}\s*일/;
+const dateQuote = quote => {
+  const text = quote.replace(/일\s*에서/, "일부터");
+  return CROSS_MONTH.test(text) ? text : text.replace(/(?:지난\s*달|지난|이달|이번\s*달|오는)\s*(?=\d)/g, "");
+};
 const SAMPLE = /(?<!\d)(?:\d{1,3}(?:,\d{3})+|\d{3,6})\s*명(?!\w)/g;
 const MARGIN = /(?:95\s*%\s*신뢰수준.{0,20})?±\s*\d+(?:\.\d+)?\s*%p/g;
 
@@ -129,8 +134,10 @@ function registeredName(pdfs, id) {
   let core = coreName(raw);
   // "한국갤럽 자체 조사"(2026-12-04 담당자 의견 "갤럽은 자체 조사야, 의뢰가 없을 거야"): 의뢰자가 곧 조사기관이다.
   // 기사에 그 기관 이름이 조사기관으로 소개되면 ① 조사의뢰자도 충족으로 본다(사용자 결정).
-  const self = id === "requester" && /자체\s*조사$/.test(core);
+  let self = id === "requester" && /자체\s*조사$/.test(core);
   if (self) core = core.replace(/자체\s*조사$/, "");
+  // 의뢰자 칸에 조사기관과 같은 이름만 적힌 자체 조사("(주)여론조사꽃"·"리서치뷰", 2026-12-13 QA)도 같다.
+  if (id === "requester" && !self && core.length >= 2 && registeredName(pdfs, "agency")?.core === core) self = true;
   return core.length >= 2 ? { raw, core, self } : null;
 }
 // 등록 이름의 줄임 표기: "한국갤럽조사연구소" → 기사 "한국갤럽"(2026-12-04, 갤럽 기사 10건 모두). 끝의 '(여론)조사연구소·연구소'만
@@ -323,6 +330,8 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
       // 기사 기간이 등록 조사일을 모두 포함하고 더 길면(2026-12-06 담당자 의견, 강원일보 17070: 18개 시·군 공동조사의 전체 기간
       // '5월 18일~23일', 태백시 등록분은 20~21일) 여러 지역·여러 등록번호로 나뉜 공동조사의 전체 기간일 수 있어 단정하지 않는다.
       // 단 더 긴 날이 하루뿐이면('26~28일' ↔ 등록 26~27일, 12-03 결정) 기자의 날짜 실수로 보고 빨강을 유지한다.
+      // 정당 결과 기사에 국정수행 조사 기간('지난달 30일부터 이달 4일까지' ↔ 등록 12월 3·4일, 리얼미터 17393)만 적은 것은
+      // 12-07 판단대로 기사 오류로 보고 빨강을 유지한다(달이 바뀌는 기간은 여기 해당하지 않음).
       if (dateCheck && !dateCheck.ok && dateCheck.reasons.every(r => r === "일") && dateCheck.article.length >= dateCheck.registered.length + 2
         && dateCheck.registered.every(day => dateCheck.article.includes(day))) { status = "추가 확인 필요"; dateCheck.wider = true; }
     }
@@ -332,7 +341,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
       const [label, topic, as] = item.id === "agency" ? ["조사기관명", "조사기관명은", "조사기관으로"] : ["조사의뢰자", "조사의뢰자는", "조사의뢰자로"];
       if (registered) {
         const findName = source => item.id === "agency" || registered.self
-          ? findNameInArticle(source, registered.core, /조사기관|여론조사|전문기관|의뢰로|실시|조사(?:했|한|를|결과|에서)/, NAME_CONDUCTED, NAME_SOURCE)
+          ? findNameInArticle(source, registered.core, /조사기관|여론조사|전문기관|의뢰로|실시|자체조사|조사(?:했|한|를|결과|에서)/, NAME_CONDUCTED, NAME_SOURCE)
           : findNameInArticle(source, registered.core, /의뢰/, REQUESTER_ASKED);
         let found = findName(view);
         if (!found && surveys.active) otherNameAnchor = findName(text);
@@ -394,7 +403,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
       : dateCheck.wider ? `기사 조사기간(${dateCheck.articleLabel})이 등록현황 조사일시(${dateCheck.registeredLabel})를 모두 포함하지만 더 깁니다. 여러 지역·여러 등록번호로 나뉜 공동조사의 전체 기간일 수 있습니다. 직접 확인하세요.`
       : dateCheck.partial ? `기사에서 찾은 조사일(${dateCheck.articleLabel})은 등록현황 조사일시(${dateCheck.registeredLabel})의 일부입니다. 조사 기간 전체가 적혔는지 직접 확인하세요.`
       // "지난 달 30일에서 이달 4일까지"(2026-12-07 TV조선)처럼 기사에 달이 숫자로 없으면 '4·30일'로 줄이지 않고 기사 표현을 그대로 보인다.
-      : `기사 조사일(${/월/.test(dateCheck.articleLabel) ? dateCheck.articleLabel : `'${dateCheck.quote}'`})이 등록현황 조사일시(${dateCheck.registeredLabel})와 다릅니다(다른 부분: ${dateCheck.reasons.join("·")}).`) : null;
+      : `기사 조사일(${/\d\s*월|\d{4}-\d/.test(dateCheck.quote) ? dateCheck.articleLabel : `'${dateCheck.quote}'`})이 등록현황 조사일시(${dateCheck.registeredLabel})와 다릅니다(다른 부분: ${dateCheck.reasons.join("·")}).`) : null;
     if (status !== "비해당" && !pdfs.registration?.pages?.some(page => page.method === "text")) status = "추출 실패";
     if (!text.trim()) status = "추출 실패";
     // 이번 조사 구간에는 없지만 다른 조사 문장에 있는 기재사항은 '누락'이라 단정하지 않는다.
