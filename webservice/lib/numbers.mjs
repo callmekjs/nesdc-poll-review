@@ -2700,7 +2700,50 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     return { ...f, status: "추가 확인 필요", comparisonReason: "unresolved_cell",
       detail: `${f.detail} — 다른 표(${other.title || other.label})의 같은 줄 모름·유보 칸 값과 같아, 표를 잘못 골랐을 수 있어 단정하지 않습니다.` };
   };
-  const finish = list => (statistics ? list : list.map(withoutStatistics)).map(decoratedRed).map(personCue).map(unsureElsewhere).map(bareSeries).map(approvalElsewhere).map(methodElsewhere).map(carriedPast).map(pastSentence).map(markOutsidePdf);
+  // ④ 표 제목 끝의 이름으로 표를 고르는 나열(2026-12-14 NBS 17399 뉴스1): "긍정 평가는 복지 정책 54%, 외교 정책 46%",
+  //    "'신뢰한다'는 인식은 헌법재판소 47%, 정부 43%". 결과표에 '주요 정책 과제 평가 - … 복지 정책', '국가기관별 신뢰 - 헌법재판소'처럼
+  //    앞말이 같은 표가 여럿이고, 숫자 바로 앞 이름이 그중 한 표의 제목 끝과 같으면 그 표의 전체 줄에서
+  //    문장의 응답 말(긍정·부정·칸 이름)에 맞는 칸이 하나뿐이고 값이 정확히 같을 때만 초록. 회색 → 초록만, 빨강은 만들지 않는다.
+  const seriesTables = (() => {
+    const parts = tables.map(t => ({ t, m: /^(.+?)\s+-\s+(.+)$/.exec(String(t.title || "").trim()) })).filter(x => x.m);
+    const count = new Map();
+    for (const { m } of parts) count.set(squeeze(m[1]), (count.get(squeeze(m[1])) || 0) + 1);
+    return parts.filter(({ m }) => count.get(squeeze(m[1])) >= 2).map(({ t, m }) => {
+      const words = m[2].replace(/[·ㆍ]/g, " ").split(/\s+/).filter(Boolean);
+      const key = squeeze(words.at(-1) === "정책" && words.length > 1 ? words.at(-2) : words.at(-1) || "");
+      return { t, key };
+    }).filter(x => x.key.length >= 2);
+  })();
+  const POSITIVE_COLUMN = /^(?:잘하고있다|잘한다|신뢰한다|좋아질것이다|찬성한다|찬성|동의한다|공감한다|만족한다)$/;
+  const NEGATIVE_COLUMN = /^(?:잘못하고있다|잘못한다|신뢰하지않는다|나빠질것이다|반대한다|반대|동의하지않는다|공감하지않는다|만족하지않는다)$/;
+  const seriesTitle = f => {
+    if (!seriesTables.length || f.status !== "추가 확인 필요" || !f.article || f.outsidePdf || !/%$/.test(f.article.quote || "")
+      || /other_survey|other_period|approximate_expression|poll_scope_uncertain|cross_group_unavailable/.test(f.comparisonReason || "")) return f;
+    const value = parseFloat(f.article.quote);
+    const i = sentences.findIndex(x => f.article.start >= x.start && f.article.start < x.end);
+    if (i < 0 || !Number.isFinite(value)) return f;
+    const sentence = articleText.slice(sentences[i].start, f.article.start);
+    const tail = squeeze(sentence.split(/[\d%]/).pop());
+    const named = seriesTables.filter(({ key }) => new RegExp(`${key}(?:정책)?(?:은|는|이|가|도|의|에서는?|에선)?\\(?$`).test(tail));
+    if (named.length !== 1) return f;
+    const table = named[0].t;
+    const said = squeeze(sentence);
+    // 다른 집단(줄) 이름이 문장에 있으면 전체 줄이 아닐 수 있다.
+    const rows = [...new Set(table.cells.map(c => squeeze(c.row_label || c.row)))].filter(r => r.length >= 2 && !TOTAL_ROW_LABELS.includes(r));
+    // 단 "긍정 평가는 복지 정책 54%"의 '긍정 평가는'은 집단이 아니라 응답 말이다(결과표에 '긍정 평가' 집단 줄이 있어도).
+    if (rows.some(r => { const at = said.indexOf(r); if (at < 0) return false;
+      return !(/^(?:긍정|부정)평가$/.test(r) && /^(?:는|은|가|이)/.test(said.slice(at + r.length))); })) return f;
+    const positive = /긍정|잘한다|잘하고있다/.test(said), negative = /부정|잘못한다|잘못하고있다/.test(said);
+    const fits = c => { const col = squeeze(c.column_label || c.column);
+      return said.includes(col) || (positive && !negative && POSITIVE_COLUMN.test(col)) || (negative && !positive && NEGATIVE_COLUMN.test(col)); };
+    const total = table.cells.filter(c => TOTAL_ROW_LABELS.includes(c.row) && c.unit === "%" && fits(c));
+    const columns = new Set(total.map(c => squeeze(c.column_label || c.column)));
+    if (columns.size !== 1 || total.length !== 1 || total[0].value !== value) return f;
+    const cell = total[0];
+    return { ...f, status: "충족·일치", expected: cell.raw, difference: 0, comparisonReason: "series_title", pdf: cellEvidence(cell),
+      detail: `기사 ${f.article.quote} ↔ 통계표 ${cell.raw} (${table.title} / ${cell.row_label || cell.row} / ${cell.column_label || cell.column}, ${cell.page}쪽) — 일치. 숫자 바로 앞 '${named[0].key}'가 이 표 제목의 끝 이름이라 이 표와 비교했습니다.` };
+  };
+  const finish = list => (statistics ? list : list.map(withoutStatistics)).map(decoratedRed).map(personCue).map(unsureElsewhere).map(seriesTitle).map(bareSeries).map(approvalElsewhere).map(methodElsewhere).map(carriedPast).map(pastSentence).map(markOutsidePdf);
   // 한 기사에 조사가 여럿이면 이번 조사 구간의 숫자만 판정한다(lib/surveys.mjs).
   const surveyed = surveys?.active ? results.map(f => inSurvey(f, surveys)) : results;
   if (!scope.multi) return finish(surveyed);

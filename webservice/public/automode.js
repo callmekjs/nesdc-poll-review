@@ -12,7 +12,7 @@
     $('pasteField').hidden=mode==='auto';
     if(mode!=='auto')$('autoPanel').hidden=true;else if($('autoRows').children.length)$('autoPanel').hidden=false;
     $('modeHelp').textContent=mode==='auto'
-      ?'자동 모드(시험판): 등록현황·질문지(결과통계표는 선택)만 올리면, 네이버 뉴스 목록과 AI 검색으로 최초 공표 기사와 인용 기사를 찾아 한 건씩 검토합니다. 비용을 줄이려고 자동 검토는 규칙만으로 하고, AI는 [AI 확인]을 누른 기사에만 씁니다. 찾은 기사가 이 조사 기사가 맞는지는 꼭 확인하세요.'
+      ?'자동 모드(시험판): 등록현황·질문지(결과통계표는 선택)만 올리면, 네이버 뉴스 목록과 AI 검색으로 최초 공표 기사와 인용 기사를 찾아 한 건씩 검토합니다. [AI로 회색 숫자도 확인]을 켜면 반자동과 똑같이 AI까지 검토하고(회색이 줄어듦), 끄면 규칙만으로 빨리 검토한 뒤 필요한 기사만 [AI 확인]을 누릅니다. 찾은 기사가 이 조사 기사가 맞는지는 꼭 확인하세요.'
       :'반자동 모드(지금 방식): 직접 찾은 기사 주소를 붙여 넣고 검토합니다.';
   }
   // 자동으로 못 읽은 기사(사이트 차단·연결 실패·본문 없음 등)는 이 단추로 바로 반자동 검토로 넘긴다(2026-12-13 담당자 요청):
@@ -49,7 +49,7 @@
       if(!survey.registration||!survey.questionnaire)throw Error('등록현황·질문지 PDF를 올려 주세요.');
       autoRunning=true;autoStop=false;$('autoRun').textContent='멈추기';
       const item={};for(const role of FILE_ROLES)if(survey[role])item[role]={name:survey[role].file.name,base64:await fileBase64(survey[role].file)};
-      const model=$('aiModel').value||undefined,t0=Date.now();
+      const model=$('aiModel').value||undefined,t0=Date.now(),useAi=$('autoAi')?.checked!==false;
       const tick=setInterval(()=>{status.textContent=`① 등록현황을 읽고 네이버 뉴스·AI 검색으로 기사를 찾는 중입니다(1~3분)… ${Math.round((Date.now()-t0)/1000)}초`;},1000);
       let found;
       try{const r=await fetch('/api/auto/find',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({registration:item.registration,model})});found=await r.json();if(!r.ok)throw Error(found.error);}
@@ -66,11 +66,13 @@
         if(autoStop)break;
         const old=before[sameUrl(a.url)];
         if(old){const tr=$('autoRows').querySelector(`tr[data-k="${k}"]`),cell=tr.querySelector('.autostate');
-          try{const x=await fetch('/api/reviews/'+old.id);const d=await x.json();if(!x.ok)throw Error(d.error);const c=statusOf(d);
-            cell.innerHTML=`<span class="badge issue">빨강 ${c.red}</span> <span class="badge review">회색 ${c.gray}</span> <span class="badge good">초록 ${c.green}</span><br><span class="muted" style="font-size:11px">이미 검토함(${esc(new Date(old.created_at).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}))}) — 다시 검토하지 않음</span>`;
+          try{const x=await fetch('/api/reviews/'+old.id);let d=await x.json();if(!x.ok)throw Error(d.error);
+            if(useAi&&d.ai?.reason==='rules_only'){cell.textContent='AI 확인 중…';status.textContent=`② 기사 ${k+1}/${found.articles.length}: 이미 검토한 기사에 AI 확인만 더하는 중입니다: ${a.outlet||a.url}`;const y=await fetch('/api/reviews/'+old.id+'/ai',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model})});const e=await y.json();if(y.ok)d=e;}
+            const c=statusOf(d);
+            cell.innerHTML=`<span class="badge issue">빨강 ${c.red}</span> <span class="badge review">회색 ${c.gray}</span> <span class="badge good">초록 ${c.green}</span><br><span class="muted" style="font-size:11px">이미 검토함(${esc(new Date(old.created_at).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}))}) — 다시 검토하지 않음</span>${d.ai?.reason==='rules_only'?'':' <span class="aichip">AI 확인함</span>'}`;
             tr.querySelector('.autoopen').innerHTML=`<button type="button">결과 열기</button>`;
             tr.querySelector('.autoopen button').onclick=async()=>{await showReview(d);$('comparePanel').scrollIntoView({block:'start'});};
-            if(!d.ai?.numberCheck)aiButton(tr,old.id,cell,'',model);
+            if(d.ai?.reason==='rules_only')aiButton(tr,old.id,cell,'',model);
             reused++;done++;continue;}
           catch(error){/* 저장 결과를 못 열면 새로 검토한다 */}
         }
@@ -81,8 +83,8 @@
         try{
           // PDF 보고서(최초 공표가 조사기관 홈페이지 보고서인 경우 등)는 서버가 내려받아 '기사 PDF'로 검토한다.
           const isPdf=/\.pdf(?:$|[?#])/i.test(a.url);
-          let body={url:a.url,kind:a.kind,surveys:[item],files:{},model,ai:false};
-          if(isPdf){const p=await fetch('/api/auto/pdf',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url:a.url})});const pj=await p.json();if(!p.ok)throw Error(pj.error);body={kind:a.kind,surveys:[item],files:{articlePdf:pj},model,ai:false,sourceUrl:a.url};}
+          let body={url:a.url,kind:a.kind,surveys:[item],files:{},model,ai:useAi};
+          if(isPdf){const p=await fetch('/api/auto/pdf',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url:a.url})});const pj=await p.json();if(!p.ok)throw Error(pj.error);body={kind:a.kind,surveys:[item],files:{articlePdf:pj},model,ai:useAi,sourceUrl:a.url};}
           const r=await fetch('/api/reviews',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
           const data=await r.json();if(!r.ok)throw Error(data.error);
           // 본문이 거의 없으면(예: '본문 하단 첨부 파일 참조' 게시글) 빨강은 믿을 수 없다 — 판정 대신 직접 확인으로.
@@ -90,10 +92,10 @@
           const c=statusOf(data);
           const h=await fetch('/api/auto/hints',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({facts:f,text:data.article?.text||''})}).then(x=>x.json()).catch(()=>({}));
           const doubt=!h.agency?'<br><span class="badge review">조사기관 이름이 기사에 없음 — 이 조사 기사인지 확인</span>':!h.sample?'<br><span class="muted">표본 수는 기사에 없음</span>':'';
-          cell.innerHTML=`<span class="badge issue">빨강 ${c.red}</span> <span class="badge review">회색 ${c.gray}</span> <span class="badge good">초록 ${c.green}</span> <span class="muted" style="font-size:11px">규칙만</span>${doubt}`;
+          cell.innerHTML=`<span class="badge issue">빨강 ${c.red}</span> <span class="badge review">회색 ${c.gray}</span> <span class="badge good">초록 ${c.green}</span> ${data.ai?.reason==='rules_only'?'<span class="muted" style="font-size:11px">규칙만</span>':'<span class="aichip">AI 확인함</span>'}${doubt}`;
           tr.querySelector('.autoopen').innerHTML=`<button type="button">결과 열기</button>`;
           tr.querySelector('.autoopen button').onclick=async()=>{const x=await fetch('/api/reviews/'+data.id);await showReview(await x.json());$('comparePanel').scrollIntoView({block:'start'});};
-          aiButton(tr,data.id,cell,doubt,model);
+          if(data.ai?.reason==='rules_only')aiButton(tr,data.id,cell,doubt,model);
           done++;
         }catch(error){const msg=/failed to fetch|networkerror|load failed/i.test(error.message)?'검토 서버와 연결이 끊겼습니다(failed to fetch)':error.message;cell.innerHTML=`<span class="badge review">기사 못 읽음</span> <span class="muted" style="font-size:11px">${esc(msg).slice(0,160)}</span>`;semiButton(tr,a);}
       }

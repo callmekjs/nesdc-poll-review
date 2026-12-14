@@ -525,6 +525,95 @@ def packed_crosstab(page, table, grid, words, above, page_number, table_index):
     return values or None
 
 
+def word_grid_crosstab(page, table, grid, words, above, page_number, table_index):
+    """머리글 칸은 표로 잡히지만 본문 숫자가 칸에 들어가지 않는 교차표(전국지표조사 한국리서치 정기 _3, 17399, 2026-12-14).
+    머리글: 집단 이름 · 조사완료 사례수 · 가중값 적용 사례수 · 응답 이름들 · 계. 본문 칸은 비어 있고 숫자는 낱말로만 있다.
+    숫자마다 가로 위치가 들어간 머리글 칸으로 응답을, 같은 높이의 왼쪽 이름으로 집단을 정한다. 숫자 없는 줄('성별')은 대분류.
+    이 양식이 아니면 None(다른 읽기 방법으로 넘김)."""
+    if table.row_count < 3 or table.col_count < 6:
+        return None
+    header = [re.sub(r"\s+", "", str(cell or "")) for cell in grid[0]]
+    if not all(header[1:]) or "사례수" not in header[1] or "사례수" not in header[2]:
+        return None
+    body = [cell for row in grid[1:] for cell in row[3:]]
+    if sum(1 for cell in body if cell) > len(body) * 0.1:  # 본문 칸이 채워져 있으면 일반 표 읽기로
+        return None
+    heads = table.rows[0].cells
+    if any(box is None for box in heads[1:]):
+        return None
+    circled = {}
+    for n in header[3:]:
+        if re.fullmatch(r"(?:[①-⑳]\+?)+", n):  # 합산 칸('①+②')은 보기 이름이 아니다
+            continue
+        for mark in re.findall(r"([①-⑳])", n):
+            if n.startswith(mark):
+                circled[mark] = re.sub(r"[①-⑳]", "", n)
+    columns = {1: "조사완료사례수", 2: "가중값적용사례수"}
+    for i, n in enumerate(header[3:], start=3):
+        if n in ("계", "합계", "소계"):
+            continue
+        sums = re.fullmatch(r"((?:[①-⑳]\+?)+)", n)
+        if sums:
+            # '①+②' 합산 칸은 기사가 쓰는 말로: 정도를 나타내는 앞말을 뗀 보기 이름(①매우잘하고있다 → 잘하고있다)
+            inner = [circled.get(m) for m in re.findall(r"[①-⑳]", n)]
+            stems = [re.sub(STRENGTH_WORDS, "", x) for x in inner if x and re.match(STRENGTH_WORDS, x)]
+            columns[i] = stems[0] if all(inner) and stems else n
+        else:
+            columns[i] = re.sub(r"[①-⑳]", "", n)
+    if len(columns) < 4 or len(set(columns.values())) != len(columns):
+        return None
+    titles = re.findall(r"[\[<【]\s*표\s*[\d\-]+\s*[\]>】]\s*([^\n]+)", above)
+    title = titles[-1].strip() if titles else ""
+    chars = _page_chars(page)
+    top = heads[1][3]
+    bottom = table.bbox[3]
+    label_right = heads[1][0]
+    inside = [w for w in words if top <= (w["rect"][1] + w["rect"][3]) / 2 <= bottom + 2]
+    rows, group = [], ""
+    for _, line in _word_lines(inside):
+        before = [w for w in line if (w["rect"][0] + w["rect"][2]) / 2 < label_right]
+        cells = []
+        for col, column in columns.items():
+            left, _, right, _ = heads[col]
+            hits = [w for w in line if left <= (w["rect"][0] + w["rect"][2]) / 2 < right]
+            if len(hits) != 1:
+                continue
+            raw = hits[0]["text"]
+            parsed = clean_number(raw.strip().strip("()"))
+            if not parsed:
+                continue
+            if col in (1, 2) or (raw.startswith("(") and raw.endswith(")")):
+                parsed["unit"] = "명"
+            elif parsed["unit"] is None and 0 <= parsed["value"] <= 100:
+                parsed["unit"] = "%"
+            if parsed["unit"] in ("%", "명"):
+                cells.append((column, parsed, hits[0]["rect"]))
+        label = _label_from_chars(chars, before) or " ".join(w["text"] for w in before)
+        label = re.sub(r"[▣■□◆◇●○]", "", label)
+        label = re.sub(r"(?<=[가-힣])\s*[/.·ㆍ]\s*(?=[가-힣])", "·", label).strip(" ·/")
+        if not cells:
+            if label:
+                group = label  # 숫자 없는 줄: 대분류(성별·연령·거주지역…)
+            continue
+        if not label or clean_number(label):
+            continue
+        rows.append((group, re.sub(r"\s+", "", label) if re.search(r"\d", label) else label, cells))
+    if len(rows) < 2:
+        return None
+    repeated = {label for _, label, _ in rows if sum(1 for _, other, _ in rows if other == label) > 1}
+    values = []
+    for group, label, cells in rows:
+        name = f"{group} {label}" if label in repeated and group and group.replace(" ", "") != label else label
+        for column, parsed, rect in cells:
+            values.append({
+                **parsed, "context": f"{title} / {name} / {column}",
+                "table_title": title, "row_label": name, "column_label": column,
+                "page": page_number, "rect": rect, "table_index": table_index,
+                "source": "detected_table", "verified": False,
+            })
+    return values or None
+
+
 # ---- 글자로 그린 표 (2026-12-02, 전국지표조사 NBS 193호 _3) ----
 DASH_WORD = re.compile(r"^[-─━=]{5,}$")
 STRENGTH_WORDS = r"^(?:매우|대체로|다소|약간|전혀|별로|조금|아주|정말|어느정도|그다지|비교적)"
@@ -1016,6 +1105,10 @@ def extract_range(raw, start, end):
                     section_title = printed_title
                     continue
                 if section_title and is_bar_chart(grid):
+                    continue
+                word_grid = word_grid_crosstab(page, table, grid, words, above, index + 1, table_index)
+                if word_grid is not None:
+                    values.extend(word_grid)
                     continue
                 packed = packed_crosstab(page, table, grid, words, above, index + 1, table_index)
                 if packed is not None:
