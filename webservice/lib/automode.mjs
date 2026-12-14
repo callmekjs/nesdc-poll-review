@@ -150,7 +150,8 @@ export function searchNames(facts) {
   const out = new Set();
   for (const raw of [facts.agency, facts.requester]) {
     if (!raw || /자체/.test(raw) && !/[:：]/.test(raw)) continue;
-    const name = String(raw).replace(/.*[:：]/, "");
+    // 여러 기관을 함께 적은 칸('코리아리서치인터내셔널/ 엠브레인퍼블릭')은 기관마다 나눈다(12-14).
+    for (const name of String(raw).replace(/.*[:：]/, "").split(/\s*[\/,，、]\s*/))
     for (const part of [name.replace(/\(.*?\)/g, ""), ...(name.match(/\(([^)]+)\)/g) || []).map(p => p.slice(1, -1))]) {
       const n = part.replace(/주식회사|\(주\)|㈜/g, " ").replace(/\s+/g, " ").trim();
       if (n.length < 2) continue;
@@ -159,7 +160,9 @@ export function searchNames(facts) {
       if (short.length >= 2) out.add(short);
     }
   }
-  return [...out].slice(0, 4);
+  const media = /^\s*([A-Za-z]{2,8})\s*(?:홈페이지|누리집)/.exec(String(facts.media || ""))?.[1];
+  if (media) out.add(media);
+  return [...out].slice(0, 5);
 }
 
 const plain = html => String(html || "").replace(/<[^>]+>/g, "").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;|&apos;/g, "'");
