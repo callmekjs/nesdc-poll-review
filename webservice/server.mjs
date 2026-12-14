@@ -534,6 +534,22 @@ app.post("/api/auto/hints", (req, res) => {
   if (!autoModeOn()) return res.status(404).json({ error: "자동 모드가 꺼져 있습니다." });
   res.json(sameSurveyHints(req.body?.facts || {}, req.body?.text || ""));
 });
+// 이어서 하기(2026-12-14 담당자 요청): 자동 검토를 멈췄다가 다시 돌릴 때, 같은 등록번호로 이미 검토한 기사 주소는 다시 검토하지 않는다.
+// 주소마다 가장 최근 검토 id를 돌려준다(주소 끝 '/'·'#…' 차이는 같은 기사로 본다).
+const sameUrl = url => String(url || "").trim().replace(/#.*$/, "").replace(/\/+$/, "");
+app.post("/api/auto/reviewed", (req, res) => {
+  if (!autoModeOn()) return res.status(404).json({ error: "자동 모드가 꺼져 있습니다." });
+  const number = String(req.body?.number || "").trim();
+  const wanted = new Set((Array.isArray(req.body?.urls) ? req.body.urls : []).slice(0, 2000).map(sameUrl).filter(Boolean));
+  const found = {};
+  if (number && wanted.size) {
+    for (const row of db.prepare("SELECT id, created_at, article_url FROM reviews WHERE registration_number=? AND article_url IS NOT NULL ORDER BY created_at DESC").all(number)) {
+      const key = sameUrl(row.article_url);
+      if (wanted.has(key) && !found[key]) found[key] = { id: row.id, created_at: row.created_at };
+    }
+  }
+  res.json({ reviewed: found });
+});
 app.get("/api/progress/:id", (req, res) => {
   const entry = progress.get(req.params.id);
   res.set("Cache-Control", "no-store").json(entry ? { elapsed: Math.round((performance.now() - entry.started) / 1000), active: [...entry.active.keys()], preview: Boolean(entry.preview) } : { unknown: true });
@@ -568,6 +584,8 @@ app.post("/api/reviews", async (req, res) => {
     if (fileProblems.length) throw new Error(fileProblems.join(" "));
     // 붙여 넣은 기사 본문이 있으면 주소로 접속하지 않고 그 글로 대조한다(2026-12-07, lib/pastedarticle.mjs).
     const pasted = pastedArticle(req.body?.articleText, articleUrl);
+    // 자동 모드가 내려받은 PDF 기사는 원래 주소를 기록에만 남긴다(다시 돌릴 때 이미 검토한 기사로 알아보려고, 12-14).
+    const pdfSource = /^https?:\/\//i.test(String(req.body?.sourceUrl || "")) ? String(req.body.sourceUrl).slice(0, 2000) : null;
     const articleUploads = articleUrl || pasted ? {} : { articlePdf: uploaded(files.articlePdf, "articlePdf"), articleHtml: uploaded(files.articleHtml, "articleHtml") };
     if (!articleUrl && !pasted && !articleUploads.articlePdf && !articleUploads.articleHtml) throw new Error("기사 URL을 입력하거나 기사 본문을 붙여 넣어 주세요.");
     for (const survey of surveyFiles) for (const role of PDF_ROLES) if (survey[role] && !isPdf(survey[role])) throw new Error(`${role}: PDF 파일이 아닙니다.`);
@@ -665,7 +683,7 @@ app.post("/api/reviews", async (req, res) => {
       const insert = db.prepare("INSERT INTO reviews (id, created_at, registration_number, article_url, article_sha256, kind, model, rule_version, result_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
       db.exec("BEGIN");
       try {
-        for (const result of results) insert.run(result.id, result.created_at, result.registration_number, article.url || null, articleHash, kind, result.ai.model, RULE_VERSION, store.packResult(result));
+        for (const result of results) insert.run(result.id, result.created_at, result.registration_number, article.url || (articleUploads.articlePdf ? pdfSource : null) || null, articleHash, kind, result.ai.model, RULE_VERSION, store.packResult(result));
         db.exec("COMMIT");
       } catch (error) { db.exec("ROLLBACK"); throw error; }
     } catch (error) {
