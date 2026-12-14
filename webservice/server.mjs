@@ -489,6 +489,9 @@ app.post("/api/auto/find", async (req, res) => {
     if (!facts.agency) throw new Error("등록현황에서 조사기관 이름을 읽지 못했습니다.");
     const model = pickModel(req.body?.model);
     const t = performance.now();
+    // 이미 검토한 기사(2026-12-14 담당자 요청): 같은 등록번호로 검토한 주소는 결과 목록에서 빼고, AI 검색에는 '이 주소는 빼고 다른 기사'로 알린다.
+    const reviewedUrls = facts.number ? db.prepare("SELECT DISTINCT article_url FROM reviews WHERE registration_number=? AND article_url IS NOT NULL").all(facts.number).map(r => r.article_url) : [];
+    const reviewedKeys = new Set(reviewedUrls.map(sameUrl));
     // 네이버 뉴스 목록(열쇠가 있으면)과 AI 웹 검색을 동시에 돌려 합친다. 한쪽이 실패해도 다른 쪽 결과는 쓴다.
     // 토큰 아끼기(2026-12-14 담당자 요청): 인용 기사는 네이버 뉴스 목록(AI 토큰 없음)으로 찾고, AI 웹 검색은 네이버 열쇠가 없거나
     // 실패했거나 0건일 때만 쓴다. 최초 공표 글(조사기관·매체 홈페이지 보고서 등)은 네이버 뉴스에 없어 AI 찾기를 그대로 쓴다.
@@ -500,7 +503,7 @@ app.post("/api/auto/find", async (req, res) => {
       : `error(${/HTTP\s*(\d+)/.exec(naver.error || "")?.[1] || "network"})`;
     const ai = naver.state === "used" && naver.articles.length
       ? { articles: [], searches: 0, usage: {}, skipped: true }
-      : await findArticlesWithAi(facts, { request: fetchResponses, model }).catch(error => ({ articles: [], error: error.message, searches: 0, usage: {} }));
+      : await findArticlesWithAi(facts, { request: fetchResponses, model, exclude: reviewedUrls }).catch(error => ({ articles: [], error: error.message, searches: 0, usage: {} }));
     // 게재 시각 순(이른 기사 먼저, 시각 모르는 AI 후보는 뒤)
     // 순서: 제목에 조사기관 이름이 있는 기사(이 조사를 주로 다룬 기사) 먼저, 그다음 게재 시각 순. 지정일시보다 먼저 실린 기사는
     // 다른 조사이거나 사전 공표일 수 있어 자동 검토하지 않고 맨 뒤에 '사람 확인'으로 둔다.
@@ -517,12 +520,13 @@ app.post("/api/auto/find", async (req, res) => {
     // _1 매체명에 적힌 매체가 최초 공표, 나머지는 인용(담당자 기준). 매체 주소는 _1에 적힌 주소 + AI가 찾은 공식 주소.
     const mediaHosts = initial.map(i => i.domain).filter(Boolean);
     const initialArticles = initial.map(i => i.article).filter(Boolean);
-    const articles = mergeArticles(initialArticles, naver.articles, ai.articles)
+    const merged = mergeArticles(initialArticles, naver.articles, ai.articles);
+    const articles = merged.filter(a => !reviewedKeys.has(sameUrl(a.url)))
       .map(a => ({ ...a, kind: guessKind(facts, a, mediaHosts) }))
       .map(a => ({ ...a, early: Boolean(designated && a.source !== "ai" && a.source !== "initial" && time(a) < designated) }))
       .sort((a, b) => (a.kind === "initial" ? 0 : 1) - (b.kind === "initial" ? 0 : 1) || rank(a) - rank(b) || time(a) - time(b));
-    if (!articles.length && (naver.error || ai.error)) throw new Error([naver.error, ai.error].filter(Boolean).join(" / "));
-    res.json({ facts, articles, reviewLimit: AUTO_REVIEW_LIMIT, model, seconds: Math.round((performance.now() - t) / 1000),
+    if (!merged.length && (naver.error || ai.error)) throw new Error([naver.error, ai.error].filter(Boolean).join(" / "));
+    res.json({ facts, articles, alreadyReviewed: merged.length - articles.length, reviewLimit: AUTO_REVIEW_LIMIT, model, seconds: Math.round((performance.now() - t) / 1000),
       naver: { state: naver.state, calls: naver.calls, raw: naver.raw, names: naver.names, error: naver.error, count: naver.articles.length },
       searches: ai.searches, usage: ai.usage, aiCount: ai.articles.length, aiError: ai.error, aiSkipped: Boolean(ai.skipped),
       initial: initial.map(i => ({ media: i.media, domain: i.domain, url: i.article?.url || null, error: i.error })) });

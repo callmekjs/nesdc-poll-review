@@ -124,14 +124,16 @@ export function sameSurveyHints(facts, text) {
  * @param {object} facts registrationFacts 결과
  * @param {{request:(body:object)=>Promise<object>, model:string}} deps
  */
-export async function findArticlesWithAi(facts, { request, model }) {
+export async function findArticlesWithAi(facts, { request, model, exclude = [] }) {
   const data = await request({
     model, instructions: FIND_SYSTEM, ...(/^(?:gpt-[5-9]|o\d)/.test(model) ? { reasoning: { effort: "low" } } : {}),
     tools: [{ type: "web_search", user_location: { type: "approximate", country: "KR" } }],
     input: JSON.stringify({ 조사기관: facts.agency, 조사의뢰자: facts.requester, 조사명: facts.title, 조사지역: facts.region,
       조사일: facts.surveyDays.join(", "), 표본수: facts.sample, 조사방법: facts.modes.join("·"),
       최초공표매체: facts.media, 최초공표지정일시: facts.designated,
-      찾을_기사: "최초 공표 기사(위 매체) 1건과, 이 조사 결과를 인용한 다른 언론사 기사들. 지정일시부터 일주일 안의 기사." }),
+      찾을_기사: "최초 공표 기사(위 매체) 1건과, 이 조사 결과를 인용한 다른 언론사 기사들. 지정일시부터 일주일 안의 기사."
+        + (exclude.length ? " 아래 '이미_검토한_기사' 주소는 답에 넣지 말고, 그 밖의 다른 기사를 찾으세요." : ""),
+      ...(exclude.length ? { 이미_검토한_기사: exclude.slice(0, 80) } : {}) }),
   });
   const answer = answerOf(data);
   return { articles: cleanArticles(answer?.articles), searches: (data?.output || []).filter(o => o.type === "web_search_call").length,
