@@ -165,6 +165,7 @@ function firstMatch(sentences, re) {
 // 연령 뒤 40자 안에 "명"·"대상"이 있어야 대상 구절로 본다("60세 이상에서는 …" 같은 결과 문장 배제).
 const TARGET_PHRASE = /((?:(?<![가-힣\d~])[가-힣]{2,10}\s+){0,3}?)(?:에\s*)?(?:거주(?:하는)?\s*)?(만\s*\d{2}\s*세\s*이상|\d{2}\s*세\s*이상|성인|유권자)(\s*(?:남녀|남·여|남여|성인|유권자|주민|국민))?[^.\n]{0,40}?(?:대상|상대|명)/;
 function articleTarget(sentences) {
+  let first = null;
   for (const s of sentences) {
     const m = s.text.match(TARGET_PHRASE);
     if (!m) continue;
@@ -172,10 +173,16 @@ function articleTarget(sentences) {
     const quote = m[0].replace(/\s*[\d,]+\s*명[\s\S]*$/, "").trim();
     const lead = m[1] || "";
     const age = m[2].match(/(\d{2})/);
-    return { start, end: start + quote.length, quote, lead, age: age ? Number(age[1]) : null, sentence: s };
+    const found = { start, end: start + quote.length, quote, lead, age: age ? Number(age[1]) : null, sentence: s };
+    // 앞 문장은 "서대문구 갑 유권자 500명"(연령 없음), 끝 조사 개요에 "서대문구 갑 선거구 거주 만 18세 이상 남녀"(2026-12-14 미디어트리뷴 17406)면
+    // 연령까지 적힌 구절을 쓴다.
+    if (found.age) return found;
+    first ||= found;
   }
-  return null;
+  return first;
 }
+// 지역 표기 비교: "서울특별시 서대문구 갑 지역" ↔ 기사 "서울 서대문구 갑 선거구"(2026-12-14). 특별시·광역시 같은 끝말과 '지역·선거구'를 빼고 본다.
+const areaKey = x => squeeze(x).replace(/특별자치시|특별자치도|특별시|광역시/g, "").replace(/(?:지역|선거구역|선거구)(?:에)?/g, "").replace(/에$/, "");
 
 function regionInText(segment, reg) {
   const compact = squeeze(segment);
@@ -240,7 +247,7 @@ export function checkTarget(text, reg, agencyCore, isolated = false) {
   }
   const notes = [];
   if (!t.age || !target.age) notes.push(t.age ? "기사에 연령 기준이 없습니다" : "등록현황 연령 기준을 읽지 못했습니다");
-  if (t.extra && !squeeze(target.sentence.text).includes(squeeze(t.extra))) notes.push(`등록 조사대상의 '${t.extra}'${iga(t.extra)} 기사 구절에 없습니다`);
+  if (t.extra && !squeeze(target.sentence.text).includes(squeeze(t.extra)) && !areaKey(target.sentence.text).includes(areaKey(t.extra))) notes.push(`등록 조사대상의 '${t.extra}'${iga(t.extra)} 기사 구절에 없습니다`);
   if (reg.region && regionInText(target.lead || text.slice(Math.max(target.sentence.start, target.start - 20), target.end), reg.region) === "conflict") notes.push("지역이 다릅니다(③ 조사지역 참고)");
   if (notes.length) return { status: null, article: anchor, pdfQuote, detail: `기사 '${target.quote}' ↔ 등록현황 '${t.raw}': ${notes.join(", ")}. 직접 확인하세요.` };
   return { status: "충족·일치", article: anchor, pdfQuote, detail: `기사 조사대상 '${target.quote}'${iga(target.quote)} 등록현황 '${t.raw}'${wa(t.raw)} 같습니다.` };

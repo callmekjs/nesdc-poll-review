@@ -143,7 +143,9 @@ function registeredName(pdfs, id) {
 // 등록 이름의 줄임 표기: "한국갤럽조사연구소" → 기사 "한국갤럽"(2026-12-04, 갤럽 기사 10건 모두). 끝의 '(여론)조사연구소·연구소'만
 // 떼고, 남은 이름이 3글자 이상일 때만 쓴다("한국" 같은 흔한 말로 줄지 않도록).
 function nameForms(core) {
-  const stem = core.match(/^(.{3,}?)(?:여론조사연구소|조사연구소|연구소)$/)?.[1];
+  const stem = core.match(/^(.{3,}?)(?:여론조사연구소|조사연구소|연구소)$/)?.[1]
+    // "코리아리서치인터내셔널" → 기사 "코리아리서치"(2026-12-14 담당자 의견, NBS 17399).
+    || core.match(/^(.{4,}?)(?:인터내셔널|인터네셔널)$/)?.[1];
   return stem ? [core, stem] : [core];
 }
 // "여론조사꽃이 지난 20일부터 … 실시한"처럼 이름이 같은 문장의 주어로 조사를 실시한 경우도 소개로 본다.
@@ -171,8 +173,19 @@ function findNameForm(text, core, cue, conducted, source) {
   // 바이라인("[천지일보=기자]") 같은 다른 쓰임보다, "의뢰"·"조사" 같은 단서 가까이 나온 것을 고른다.
   // 이름 자체("○○리서치")는 빼고 앞뒤 글자만 본다. 사진 설명("(○○리서치 제공)")처럼 단서 없이
   // 나온 이름은 introduced=false로 돌려 확정하지 않는다.
+  // "엠브레인퍼블릭·케이스탯리서치·코리아리서치·한국리서치가 … 실시한"(2026-12-14 NBS 17399): 이름이 '·'·','로 이어진 기관 목록 안에
+  // 있으면 목록 끝에서 뒤 단서를 본다.
+  const listEnd = at => at + core.length + (/^(?:[·,、/]\s*[가-힣A-Za-z]{2,15}(?:리서치|퍼블릭|갤럽|미터|연구소|코리아|인터내셔널|씨앤아이|여론조사|폴|스탯)(?=[^가-힣A-Za-z]|[가이은는의와과등]|$))*/.exec(compact.slice(at + core.length))?.[0].length || 0);
+  // "엠브레인퍼블릭·…·한국리서치. 통신 3사 휴대전화 가상번호 전화면접조사. 응답률 19.4%."(2026-12-14 더리포트): 기관 목록 바로 다음 문장이
+  // 조사방법·응답률이면 조사 개요 줄의 기관 소개다.
+  const summaryLine = at => /^[.,]?(?:[^.]{0,30}(?:전화면접|자동응답|ARS|가상번호|무선전화|유선전화|응답률|표본오차|웹조사|면접조사))/.test(compact.slice(listEnd(at), listEnd(at) + 45));
   const cued = hits.find(at => cue.test(compact.slice(Math.max(0, at - 14), at) + " " + compact.slice(at + core.length, at + core.length + 14))
+    || (conducted && summaryLine(at))
     || conducted?.test(compact.slice(at + core.length, at + core.length + 70))
+    || (conducted && listEnd(at) > at + core.length && (conducted.test(compact.slice(listEnd(at), listEnd(at) + 70)) || source?.test(compact.slice(listEnd(at), listEnd(at) + 50))
+      || /^(?:은|는|이|가)[^.]{0,30}(?:공개|발표)/.test(compact.slice(listEnd(at), listEnd(at) + 40))
+      // "NBS는 엠브레인퍼블릭·…·한국리서치 4개 여론조사 기관이 … 자체 정례 시행한다"(2026-12-14 프레시안)
+      || /^(?:등)?\d+개(?:여론)?조사(?:전문)?기관|^(?:등)?\d+개사/.test(compact.slice(listEnd(at), listEnd(at) + 20))))
     // "한국갤럽은 지난 8~10일 전국 만 18살 이상 1003명에게 ‘…’를 물은 결과"(2026-12-13 한겨레·뉴스케이프 17400)도 조사기관 소개다.
     || (conducted && NAME_ASKED.test(compact.slice(at + core.length, at + core.length + 160)))
     || source?.test(compact.slice(at + core.length, at + core.length + 50)));
@@ -217,7 +230,8 @@ function matchingArticleQuote(text, item, engineFinding, scope, pdfs) {
       // "정당 지지도는 12월 3일부터 4일까지 전국 만 18세 이상 1007명을 대상으로"(2026-12-09 톱스타 17393): '조사' 낱말이 멀어도
       // 바로 뒤에 조사 대상(전국·성인·유권자·N명)이 오면 조사일이다.
       const after = text.slice(match.index + match[0].length, match.index + match[0].length + 30);
-      if ((/조사|실시|진행|여론/.test(context) || /^\s*(?:동안\s*)?(?:전국|성인|유권자|만\s*18)/.test(after)) && !prior(match) && !labeled(match)) found.push(match[0]);
+      // "1001명을 대상으로 12월 7일부터 9일까지 사흘간 전화면접 방식으로 이뤄졌다"(2026-12-14 데일리중앙 17399): 대상·방법·기간 낱말도 조사일 단서다.
+      if ((/조사|실시|진행|여론|대상으로|전화면접|자동응답|ARS/.test(context) || /^\s*(?:까지\s*)?(?:이틀|사흘|나흘|양일)\s*간/.test(after) || /^\s*(?:동안\s*)?(?:전국|성인|유권자|만\s*18)/.test(after)) && !prior(match) && !labeled(match)) found.push(match[0]);
     }
     for (const match of ownFirst(text.matchAll(DAY_ONLY), scope)) {
       const context = text.slice(Math.max(0, match.index - 40), match.index + match[0].length + 60);
@@ -347,9 +361,18 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
       const registered = registeredName(pdfs, item.id);
       const [label, topic, as] = item.id === "agency" ? ["조사기관명", "조사기관명은", "조사기관으로"] : ["조사의뢰자", "조사의뢰자는", "조사의뢰자로"];
       if (registered) {
-        const findName = source => item.id === "agency" || registered.self
-          ? findNameInArticle(source, registered.core, /조사기관|여론조사|전문기관|의뢰로|실시|자체조사|조사(?:했|한|를|결과|에서|\()/, NAME_CONDUCTED, NAME_SOURCE)
-          : findNameInArticle(source, registered.core, /의뢰/, REQUESTER_ASKED);
+        const AGENCY_CUE = /조사기관|여론조사|전문기관|의뢰로|실시|자체조사|조사(?:했|한|를|결과|에서|\()/;
+        const parts = item.id === "requester" && !registered.self ? registered.core.split(/[\/,、]|및/).filter(part => part.length >= 3) : [];
+        const findName = source => {
+          if (item.id === "agency" || registered.self) return findNameInArticle(source, registered.core, AGENCY_CUE, NAME_CONDUCTED, NAME_SOURCE);
+          if (parts.length < 2) return findNameInArticle(source, registered.core, /의뢰/, REQUESTER_ASKED);
+          // "코리아리서치인터내셔널/(주)엠브레인퍼블릭"(2026-12-14 담당자 의견, NBS 17399): 공동 의뢰 회사를 하나씩 찾는다. 모두 소개돼 있어야 충족.
+          const each = parts.map(part => findNameInArticle(source, part, /의뢰/, REQUESTER_ASKED)?.introduced
+            ? findNameInArticle(source, part, /의뢰/, REQUESTER_ASKED) : findNameInArticle(source, part, AGENCY_CUE, NAME_CONDUCTED, NAME_SOURCE));
+          if (each.some(f => !f)) return null;
+          const first = each.reduce((a, b) => (a.start <= b.start ? a : b));
+          return { ...first, quote: each.map(f => f.quote).join("·"), introduced: each.every(f => f.introduced), parts: parts.length };
+        };
         // "이날 한국갤럽 조사(지난 8~10일 전화면접조사·…)"(2026-12-14 한겨레·대구일보 17400): 이름 바로 뒤 '조사(날짜 …)'도 조사기관 소개다.
         let found = findName(view);
         if (!found && surveys.active) otherNameAnchor = findName(text);
@@ -369,6 +392,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
           status = "충족·일치";
           nameDetail = registered.self
             ? `등록현황 조사의뢰자는 '${registered.raw}'(자체 조사)라 의뢰자가 곧 조사기관입니다. 기사에 '${found.quote}'가 조사기관으로 나옵니다.`
+            : found.parts ? `등록현황 ${label} '${registered.raw}'의 ${found.parts}곳(${found.quote})이 모두 기사에 조사 주체로 나옵니다((주) 같은 법인 표기와 '인터내셔널' 같은 끝말은 빼고 비교).`
             : `기사의 '${found.quote}'가 등록현황 ${label} '${registered.raw}'와 같습니다((주) 같은 법인 표기와 '조사연구소' 같은 끝말은 빼고 비교).`;
         } else {
           nameDetail = `등록현황 ${topic} '${registered.raw}'입니다. 기사에서 이 이름을 찾지 못했습니다. 다른 표기로 적혔는지 직접 확인하세요.`;
@@ -400,7 +424,8 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
     // '홈페이지'가 있으면 안내가 기재된 것이다. 이름만 있으면 지금처럼 직접 확인.
     let referenceDetail = null, referenceAnchor = null;
     if (item.id === "nesdc_reference" && status === "추가 확인 필요") {
-      const home = /중앙\s*선거\s*여론\s*조사\s*심의\s*위원회[^.\n]{0,20}?홈\s*페이지/.exec(view);
+      // "중앙선거여론조사심의위 홈페이지에서 상세 사항을 확인"(2026-12-14 프레시안)처럼 '심의위'로 줄여 써도 같다.
+      const home = /중앙\s*선거\s*여론\s*조사\s*심의\s*위(?:\s*원\s*회)?[^.\n]{0,20}?홈\s*페이지/.exec(view);
       if (home) {
         status = "충족·일치";
         referenceDetail = `기사에 '${home[0].replace(/\s+/g, " ")}' 안내가 있습니다.`;

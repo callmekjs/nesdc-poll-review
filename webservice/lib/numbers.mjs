@@ -10,6 +10,7 @@
 //   이어받고, 그것도 없으면 합계(전체) 행으로 본다.
 // - 응답률·표본오차·신뢰수준·무선 비율·표본 크기 같은 조사방법 수치는 결과표가 아니라
 //   등록현황(_1.pdf)과 비교한다.
+import { articleGridCells } from "./articlegrid.mjs";
 import { displayedDecimals, extractNumbersFromText, matchesDisplayedValue } from "../../engine/rules.mjs";
 import { ownPollNames, pollScope } from "./pollscope.mjs";
 
@@ -2743,7 +2744,17 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     return { ...f, status: "충족·일치", expected: cell.raw, difference: 0, comparisonReason: "series_title", pdf: cellEvidence(cell),
       detail: `기사 ${f.article.quote} ↔ 통계표 ${cell.raw} (${table.title} / ${cell.row_label || cell.row} / ${cell.column_label || cell.column}, ${cell.page}쪽) — 일치. 숫자 바로 앞 '${named[0].key}'가 이 표 제목의 끝 이름이라 이 표와 비교했습니다.` };
   };
-  const finish = list => (statistics ? list : list.map(withoutStatistics)).map(decoratedRed).map(personCue).map(unsureElsewhere).map(seriesTitle).map(bareSeries).map(approvalElsewhere).map(methodElsewhere).map(carriedPast).map(pastSentence).map(markOutsidePdf);
+  // ⑤ 기사 속 글자로 풀린 표·그림(lib/articlegrid.mjs, 2026-12-14 창업일보): 표 머리로 칸을 정하고 덩어리 전체가 맞을 때만 초록.
+  const grid = statistics ? articleGridCells(articleText, tables) : new Map();
+  const articleGrid = f => {
+    const hit = f.article && grid.get(f.article.start);
+    if (!hit || f.status !== "추가 확인 필요" || f.outsidePdf || /other_survey|other_period|poll_scope_uncertain/.test(f.comparisonReason || "")) return f;
+    if (parseFloat(f.article.quote) !== hit.value) return f;
+    const cell = hit.cell;
+    return { ...f, status: "충족·일치", expected: cell.raw, difference: 0, comparisonReason: "article_grid", pdf: cellEvidence(cell),
+      detail: `기사 ${f.article.quote} ↔ 통계표 ${cell.raw} (${hit.table.title} / ${cell.row_label || cell.row} / ${cell.column_label || cell.column}, ${cell.page}쪽) — 일치. 기사 속 표 '${hit.block}'의 줄·칸 이름(${hit.names.join(" · ")})으로 칸을 정했고, 이 표의 다른 숫자도 모두 결과표와 같습니다.` };
+  };
+  const finish = list => (statistics ? list : list.map(withoutStatistics)).map(decoratedRed).map(personCue).map(unsureElsewhere).map(seriesTitle).map(articleGrid).map(bareSeries).map(approvalElsewhere).map(methodElsewhere).map(carriedPast).map(pastSentence).map(markOutsidePdf);
   // 한 기사에 조사가 여럿이면 이번 조사 구간의 숫자만 판정한다(lib/surveys.mjs).
   const surveyed = surveys?.active ? results.map(f => inSurvey(f, surveys)) : results;
   if (!scope.multi) return finish(surveyed);

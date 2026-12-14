@@ -271,7 +271,10 @@ export async function findArticlesWithNaver(facts, { request = fetch } = {}) {
 /** 같은 기사 주소 열쇠: 앞의 www.·m.·mobile., 끝의 /·#…, 유입 표시(utm_…·input 등)만 빼고, 기사 번호 같은 나머지 ?값은 남긴다.
  *  (2026-12-14: 전에는 ? 뒤를 통째로 지워 'articleView.html?idxno=1'과 '?idxno=2'가 한 기사로 합쳐졌다.) */
 export function articleKey(url) {
-  const raw = String(url || "").trim().replace(/\/+$/, "");
+  let raw = String(url || "").trim().replace(/\/+$/, "");
+  // "…/2026121011235617802%26ref%3Dgoogle"(2026-12-14 프레시안 중복 검토): 유입 표시가 %26·%3D로 숨어 주소 경로에 붙은 경우 풀어서 뗀다.
+  raw = raw.replace(/%26/gi, "&").replace(/%3D/gi, "=").replace(/%3F/gi, "?");
+  if (/^[^?]*&/.test(raw)) raw = raw.replace("&", "?");
   try {
     const x = new URL(raw);
     x.hash = "";

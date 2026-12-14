@@ -794,7 +794,7 @@ export const DEFAULT_CHECKLISTS = {
       { id: "agency", label: "② 선거여론조사기관", keywords: ["여론조사기관", "여론조사전문기관", "조사기관"] },
       { id: "date", label: "③ 조사일자", keywords: ["조사일", "조사기간", "조사 기간", "양일간"] },
       { id: "method", label: "④ 조사방법", keywords: ["조사방법", "전화면접", "ARS", "면접조사", "웹조사", "모바일조사"] },
-      { id: "nesdc_reference", label: "⑤ 그 밖의 사항은 중앙선거여론조사심의위원회 홈페이지 참조 안내", keywords: ["선거여론조사심의위원회", "여심위", "참조"] },
+      { id: "nesdc_reference", label: "⑤ 그 밖의 사항은 중앙선거여론조사심의위원회 홈페이지 참조 안내", keywords: ["선거여론조사심의위원회", "선거여론조사심의위", "여심위", "참조"] },
     ],
   },
 };
