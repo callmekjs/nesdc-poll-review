@@ -12,7 +12,7 @@
     $('pasteField').hidden=mode==='auto';
     if(mode!=='auto')$('autoPanel').hidden=true;else if($('autoRows').children.length)$('autoPanel').hidden=false;
     $('modeHelp').textContent=mode==='auto'
-      ?'자동 모드(시험판): 등록현황·질문지(결과통계표는 선택)만 올리면, 네이버 뉴스 목록과 AI 검색으로 최초 공표 기사와 인용 기사를 찾아 한 건씩 검토합니다. [AI로 회색 숫자도 확인]을 켜면 반자동과 똑같이 AI까지 검토하고(회색이 줄어듦), 끄면 규칙만으로 빨리 검토한 뒤 필요한 기사만 [AI 확인]을 누릅니다. 찾은 기사가 이 조사 기사가 맞는지는 꼭 확인하세요.'
+      ?'자동 모드(시험판): 등록현황·질문지(결과통계표는 선택)만 올리면, 네이버 뉴스 목록으로 인용 기사를(네이버가 못 찾을 때만 AI 검색), AI로 최초 공표 글을 찾아 한 건씩 검토합니다. [AI로 회색 숫자도 확인]을 켜면 반자동과 똑같이 AI까지 검토하고(회색이 줄어듦), 끄면 규칙만으로 빨리 검토한 뒤 필요한 기사만 [AI 확인]을 누릅니다. 찾은 기사가 이 조사 기사가 맞는지는 꼭 확인하세요.'
       :'반자동 모드(지금 방식): 직접 찾은 기사 주소를 붙여 넣고 검토합니다.';
   }
   // 자동으로 못 읽은 기사(사이트 차단·연결 실패·본문 없음 등)는 이 단추로 바로 반자동 검토로 넘긴다(2026-12-13 담당자 요청):
@@ -55,7 +55,7 @@
       try{const r=await fetch('/api/auto/find',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({registration:item.registration,model})});found=await r.json();if(!r.ok)throw Error(found.error);}
       finally{clearInterval(tick);}
       const f=found.facts;
-      $('autoFacts').innerHTML=`<b>등록번호 ${esc(f.number||'?')}</b> · ${esc(f.agency||'')} · 조사일 ${esc(f.surveyDays.join(', '))} · ${esc(f.sample||'?')}명<br>최초 공표 매체(_1): ${esc(f.media||'?')} · 지정일시 ${esc(f.designated||'?')} · ${(found.initial||[]).map(i=>i.url?`최초 공표 글 찾음(${esc(i.domain||'')})`:i.error?'최초 공표 찾기 실패':`최초 공표 글 못 찾음${i.domain?' (매체 주소 '+esc(i.domain)+')':''} — 직접 확인`).join(' · ')}<br><span class="muted">${found.seconds}초 · 기사 후보 ${found.articles.length}건 · 네이버 ${found.naver?.state==='used'?`${found.naver.count}건(검색 ${found.naver.calls}번, 받은 기사 ${found.naver.raw}건 중)`:found.naver?.state==='no_key'?'열쇠 없음':'실패: '+esc(found.naver?.error||'')} · AI 검색 ${found.aiError?'실패: '+esc(found.aiError):`${found.aiCount}건(검색 ${found.searches}번)`} · 검토는 앞에서부터 ${found.reviewLimit}건까지</span>`;
+      $('autoFacts').innerHTML=`<b>등록번호 ${esc(f.number||'?')}</b> · ${esc(f.agency||'')} · 조사일 ${esc(f.surveyDays.join(', '))} · ${esc(f.sample||'?')}명<br>최초 공표 매체(_1): ${esc(f.media||'?')} · 지정일시 ${esc(f.designated||'?')} · ${(found.initial||[]).map(i=>i.url?`최초 공표 글 찾음(${esc(i.domain||'')})`:i.error?'최초 공표 찾기 실패':`최초 공표 글 못 찾음${i.domain?' (매체 주소 '+esc(i.domain)+')':''} — 직접 확인`).join(' · ')}<br><span class="muted">${found.seconds}초 · 기사 후보 ${found.articles.length}건 · 네이버 ${found.naver?.state==='used'?`${found.naver.count}건(검색 ${found.naver.calls}번, 받은 기사 ${found.naver.raw}건 중)`:found.naver?.state==='no_key'?'열쇠 없음':'실패: '+esc(found.naver?.error||'')} · AI 검색 ${found.aiSkipped?'안 함(네이버로 찾음 · 토큰 절약)':found.aiError?'실패: '+esc(found.aiError):`${found.aiCount}건(검색 ${found.searches}번)`} · 검토는 앞에서부터 ${found.reviewLimit}건까지</span>`;
       $('autoRows').innerHTML=found.articles.map(row).join('')||'<tr><td colspan="5">AI가 기사를 찾지 못했습니다. 반자동 모드로 직접 주소를 넣어 주세요.</td></tr>';
       $('autoPanel').hidden=false;
       // 이어서 하기(12-14): 같은 등록번호로 이미 검토한 기사는 다시 검토하지 않고 저장된 결과를 보여 준다. 상한(20건)은 새로 검토한 기사만 센다.

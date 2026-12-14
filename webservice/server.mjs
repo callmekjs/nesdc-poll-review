@@ -482,11 +482,15 @@ app.post("/api/auto/find", async (req, res) => {
     const model = pickModel(req.body?.model);
     const t = performance.now();
     // 네이버 뉴스 목록(열쇠가 있으면)과 AI 웹 검색을 동시에 돌려 합친다. 한쪽이 실패해도 다른 쪽 결과는 쓴다.
-    const [initial, naver, ai] = await Promise.all([
+    // 토큰 아끼기(2026-12-14 담당자 요청): 인용 기사는 네이버 뉴스 목록(AI 토큰 없음)으로 찾고, AI 웹 검색은 네이버 열쇠가 없거나
+    // 실패했거나 0건일 때만 쓴다. 최초 공표 글(조사기관·매체 홈페이지 보고서 등)은 네이버 뉴스에 없어 AI 찾기를 그대로 쓴다.
+    const [initial, naver] = await Promise.all([
       findInitialWithAi(facts, { request: fetchResponses, model }).catch(error => [{ error: error.message }]),
       findArticlesWithNaver(facts).catch(error => ({ articles: [], state: "error", error: error.message, calls: 0 })),
-      findArticlesWithAi(facts, { request: fetchResponses, model }).catch(error => ({ articles: [], error: error.message, searches: 0, usage: {} })),
     ]);
+    const ai = naver.state === "used" && naver.articles.length
+      ? { articles: [], searches: 0, usage: {}, skipped: true }
+      : await findArticlesWithAi(facts, { request: fetchResponses, model }).catch(error => ({ articles: [], error: error.message, searches: 0, usage: {} }));
     // 게재 시각 순(이른 기사 먼저, 시각 모르는 AI 후보는 뒤)
     // 순서: 제목에 조사기관 이름이 있는 기사(이 조사를 주로 다룬 기사) 먼저, 그다음 게재 시각 순. 지정일시보다 먼저 실린 기사는
     // 다른 조사이거나 사전 공표일 수 있어 자동 검토하지 않고 맨 뒤에 '사람 확인'으로 둔다.
@@ -510,7 +514,7 @@ app.post("/api/auto/find", async (req, res) => {
     if (!articles.length && (naver.error || ai.error)) throw new Error([naver.error, ai.error].filter(Boolean).join(" / "));
     res.json({ facts, articles, reviewLimit: AUTO_REVIEW_LIMIT, model, seconds: Math.round((performance.now() - t) / 1000),
       naver: { state: naver.state, calls: naver.calls, raw: naver.raw, names: naver.names, error: naver.error, count: naver.articles.length },
-      searches: ai.searches, usage: ai.usage, aiCount: ai.articles.length, aiError: ai.error,
+      searches: ai.searches, usage: ai.usage, aiCount: ai.articles.length, aiError: ai.error, aiSkipped: Boolean(ai.skipped),
       initial: initial.map(i => ({ media: i.media, domain: i.domain, url: i.article?.url || null, error: i.error })) });
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
