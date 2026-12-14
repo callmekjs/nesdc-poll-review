@@ -55,11 +55,12 @@
       try{const r=await fetch('/api/auto/find',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({registration:item.registration,model})});found=await r.json();if(!r.ok)throw Error(found.error);}
       finally{clearInterval(tick);}
       const f=found.facts;
+      const sameUrl=u=>{const raw=String(u||'').trim().replace(/\/+$/,'');try{const x=new URL(raw);x.hash='';x.hostname=x.hostname.toLowerCase().replace(/^(?:www|m|mobile)\./,'');for(const k of [...x.searchParams.keys()])if(/^(?:utm_|input$|from$|ref$|fbclid$|gclid$)/i.test(k))x.searchParams.delete(k);return (x.hostname+x.pathname.replace(/\/+$/,'')+(x.searchParams.toString()?'?'+x.searchParams.toString():''));}catch{return raw.replace(/#.*$/,'').replace(/\/+$/,'');}};
+      {const seen=new Set();found.articles=found.articles.filter(a=>{const k=sameUrl(a.url);if(seen.has(k))return false;seen.add(k);return true;});}
       $('autoFacts').innerHTML=`<b>등록번호 ${esc(f.number||'?')}</b> · ${esc(f.agency||'')} · 조사일 ${esc(f.surveyDays.join(', '))} · ${esc(f.sample||'?')}명<br>최초 공표 매체(_1): ${esc(f.media||'?')} · 지정일시 ${esc(f.designated||'?')} · ${(found.initial||[]).map(i=>i.url?`최초 공표 글 찾음(${esc(i.domain||'')})`:i.error?'최초 공표 찾기 실패':`최초 공표 글 못 찾음${i.domain?' (매체 주소 '+esc(i.domain)+')':''} — 직접 확인`).join(' · ')}<br><span class="muted">${found.seconds}초 · 기사 후보 ${found.articles.length}건 · 네이버 ${found.naver?.state==='used'?`${found.naver.count}건(검색 ${found.naver.calls}번, 받은 기사 ${found.naver.raw}건 중)`:found.naver?.state==='no_key'?'열쇠 없음':'실패: '+esc(found.naver?.error||'')} · AI 검색 ${found.aiSkipped?'안 함(네이버로 찾음 · 토큰 절약)':found.aiError?'실패: '+esc(found.aiError):`${found.aiCount}건(검색 ${found.searches}번)`} · 검토는 앞에서부터 ${found.reviewLimit}건까지</span>`;
       $('autoRows').innerHTML=found.articles.map(row).join('')||'<tr><td colspan="5">AI가 기사를 찾지 못했습니다. 반자동 모드로 직접 주소를 넣어 주세요.</td></tr>';
       $('autoPanel').hidden=false;
-      // 이어서 하기(12-14): 같은 등록번호로 이미 검토한 기사는 다시 검토하지 않고 저장된 결과를 보여 준다. 상한(20건)은 새로 검토한 기사만 센다.
-      const sameUrl=u=>String(u||'').trim().replace(/#.*$/,'').replace(/\/+$/,'');
+      // 이어서 하기(12-14): 같은 등록번호로 이미 검토한 기사는 다시 검토하지 않고(AI도 안 씀) 저장된 결과만 보여 준다. 상한(20건)은 새로 검토한 기사만 센다.
       const before=await fetch('/api/auto/reviewed',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({number:f.number,urls:found.articles.map(a=>a.url)})}).then(x=>x.ok?x.json():{}).then(x=>x.reviewed||{}).catch(()=>({}));
       let done=0,fresh=0,reused=0;
       for(const [k,a] of found.articles.entries()){
@@ -67,9 +68,9 @@
         const old=before[sameUrl(a.url)];
         if(old){const tr=$('autoRows').querySelector(`tr[data-k="${k}"]`),cell=tr.querySelector('.autostate');
           try{const x=await fetch('/api/reviews/'+old.id);let d=await x.json();if(!x.ok)throw Error(d.error);
-            if(useAi&&d.ai?.reason==='rules_only'){cell.textContent='AI 확인 중…';status.textContent=`② 기사 ${k+1}/${found.articles.length}: 이미 검토한 기사에 AI 확인만 더하는 중입니다: ${a.outlet||a.url}`;const y=await fetch('/api/reviews/'+old.id+'/ai',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model})});const e=await y.json();if(y.ok)d=e;}
+            // 이미 검토한 기사는 AI도 기사 접속도 다시 하지 않는다(2026-12-14 담당자: 비용). 필요하면 담당자가 [AI 확인]을 직접 누른다.
             const c=statusOf(d);
-            cell.innerHTML=`<span class="badge issue">빨강 ${c.red}</span> <span class="badge review">회색 ${c.gray}</span> <span class="badge good">초록 ${c.green}</span><br><span class="muted" style="font-size:11px">이미 검토함(${esc(new Date(old.created_at).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}))}) — 다시 검토하지 않음</span>${d.ai?.reason==='rules_only'?'':' <span class="aichip">AI 확인함</span>'}`;
+            cell.innerHTML=`<span class="badge issue">빨강 ${c.red}</span> <span class="badge review">회색 ${c.gray}</span> <span class="badge good">초록 ${c.green}</span><br><span class="muted" style="font-size:11px">이미 검토함(${esc(new Date(old.created_at).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}))}) — 건너뜀(AI·접속 안 함)</span>${d.ai?.reason==='rules_only'?'':' <span class="aichip">AI 확인함</span>'}`;
             tr.querySelector('.autoopen').innerHTML=`<button type="button">결과 열기</button>`;
             tr.querySelector('.autoopen button').onclick=async()=>{await showReview(d);$('comparePanel').scrollIntoView({block:'start'});};
             if(d.ai?.reason==='rules_only')aiButton(tr,old.id,cell,'',model);

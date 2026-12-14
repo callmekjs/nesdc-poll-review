@@ -89,7 +89,15 @@ const app = express();
 const authProblem = passwordProblem();
 if (authProblem) { console.error(authProblem); process.exit(1); }
 const RULE_VERSION = "review-2";
+// 네이버 상태(2026-12-14): 로그인 없이 웹 서버의 네이버 키가 쓰이는지 확인하려고 상태 확인 주소 머리말에 됨·안 됨만 적는다.
+// 키 값은 절대 내보내지 않는다. 이름에 NAVER가 든 설정 '이름'만(오타 확인용), 마지막 검색 결과(건수·HTTP 번호)만.
+let lastNaver = "not_run";
+const naverHealth = () => {
+  const names = Object.keys(process.env).filter(k => /naver/i.test(k)).map(k => k.replace(/[^\x21-\x7e]/g, "?")).sort().join(",") || "none";
+  return `key=${naverReady() ? "yes" : "no"}; names=${names}; last=${lastNaver}`;
+};
 app.get("/healthz", (_req, res) => res.set({
+  "X-NESDC-Naver": naverHealth(),
   "X-NESDC-Rule-Version": RULE_VERSION,
   "X-NESDC-Revision": process.env.RAILWAY_GIT_COMMIT_SHA || RULE_VERSION,
   "Cache-Control": "no-store",
@@ -488,6 +496,8 @@ app.post("/api/auto/find", async (req, res) => {
       findInitialWithAi(facts, { request: fetchResponses, model }).catch(error => [{ error: error.message }]),
       findArticlesWithNaver(facts).catch(error => ({ articles: [], state: "error", error: error.message, calls: 0 })),
     ]);
+    lastNaver = naver.state === "used" ? `used(raw ${naver.raw}, kept ${naver.articles.length})` : naver.state === "no_key" ? "no_key"
+      : `error(${/HTTP\s*(\d+)/.exec(naver.error || "")?.[1] || "network"})`;
     const ai = naver.state === "used" && naver.articles.length
       ? { articles: [], searches: 0, usage: {}, skipped: true }
       : await findArticlesWithAi(facts, { request: fetchResponses, model }).catch(error => ({ articles: [], error: error.message, searches: 0, usage: {} }));
@@ -540,7 +550,8 @@ app.post("/api/auto/hints", (req, res) => {
 });
 // 이어서 하기(2026-12-14 담당자 요청): 자동 검토를 멈췄다가 다시 돌릴 때, 같은 등록번호로 이미 검토한 기사 주소는 다시 검토하지 않는다.
 // 주소마다 가장 최근 검토 id를 돌려준다(주소 끝 '/'·'#…' 차이는 같은 기사로 본다).
-const sameUrl = url => String(url || "").trim().replace(/#.*$/, "").replace(/\/+$/, "");
+// 같은 기사 주소: 앞의 www.·m.·mobile., 끝의 /·#…, 유입 표시(utm_…·input 등)는 빼고 비교한다.
+const sameUrl = url=>{const raw=String(url||'').trim().replace(/\/+$/,'');try{const x=new URL(raw);x.hash='';x.hostname=x.hostname.toLowerCase().replace(/^(?:www|m|mobile)\./,'');for(const k of [...x.searchParams.keys()])if(/^(?:utm_|input$|from$|ref$|fbclid$|gclid$)/i.test(k))x.searchParams.delete(k);return (x.hostname+x.pathname.replace(/\/+$/,'')+(x.searchParams.toString()?'?'+x.searchParams.toString():''));}catch{return raw.replace(/#.*$/,'').replace(/\/+$/,'');}};
 app.post("/api/auto/reviewed", (req, res) => {
   if (!autoModeOn()) return res.status(404).json({ error: "자동 모드가 꺼져 있습니다." });
   const number = String(req.body?.number || "").trim();
