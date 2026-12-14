@@ -252,7 +252,10 @@ export function checkMethod(text, reg, agencyCore, isolated = false) {
   const m = reg.method;
   const registered = `${[...m.channels].join("·")} ${[...m.modes].join("·")}`.trim();
   const pdfQuote = m.raw.match(/(?:유선|무선)\s*(?:ARS|전화면접|[가-힣]+)/)?.[0] || "조사방법";
-  const sentences = ownSentences(text, agencyCore, isolated).filter(s => ARTICLE_METHOD.test(s.text));
+  // "한국갤럽의 지지율 변동 폭이 ARS 여론조사보다 크지 않다"(2026-12-14 허프포스트 17400)처럼 다른 방식과 견주는 말은 이 조사의 방법이 아니다.
+  const COMPARED = /^\s*(?:방식의?\s*)?(?:여론\s*)?(?:조사)?\s*(?:들)?\s*(?:보다|에\s*비해|와\s*달리|과\s*달리|와\s*비교|과\s*비교|처럼|만큼)/;
+  const describes = s => [...s.text.matchAll(new RegExp(ARTICLE_METHOD.source, "gi"))].some(h => !COMPARED.test(s.text.slice(h.index + h[0].length, h.index + h[0].length + 16)));
+  const sentences = ownSentences(text, agencyCore, isolated).filter(s => ARTICLE_METHOD.test(s.text) && describes(s));
   if (!sentences.length) {
     const anywhere = text.match(ARTICLE_METHOD);
     return { status: null, article: anywhere ? quoteOf(text, anywhere.index, anywhere.index + anywhere[0].length) : null, pdfQuote, missing: !anywhere,

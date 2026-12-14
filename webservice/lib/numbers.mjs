@@ -59,7 +59,8 @@ export function segments(text) {
     const pEnd = p.index + p[0].length;
     let start = p.index;
     // 소수점(44.7)은 뒤에 숫자가 오므로 문장 끝으로 오인하지 않는다.
-    for (const b of p[0].matchAll(/[.!?](?=\s|$)/g)) {
+    // "…높았다.조국혁신당은 4%"(2026-12-14 경북매일 17400)처럼 마침표 뒤에 띄어쓰기 없이 다음 문장이 붙어도 '다.'·'요.' 뒤 한글이면 끝이다.
+    for (const b of p[0].matchAll(/[.!?](?=\s|$)|(?<=[다요])\.(?=[가-힣])/g)) {
       const end = p.index + b.index + 1;
       sentences.push({ start, end, paragraph });
       start = end;
@@ -356,9 +357,13 @@ function prepareTable(table) {
   // 국정평가별 줄 '잘 못하고 있음'·'잘하고 있음'을 기사는 "국정 부정평가층(612명)"·"긍정 평가층"으로 쓴다(2026-12-08 디지털타임스 17394).
   rows.forEach(row => {
     const label = squeeze(rawLabels.get(row));
-    const side = /^(?:잘못하고있(?:음|다)|잘못함|잘못한다|부정평가|부정적)$/.test(label) ? "부정" : /^(?:잘하고있(?:음|다)|잘함|잘한다|긍정평가|긍정적)$/.test(label) ? "긍정" : null;
-    if (side && rows.some(r => r !== row && /^(?:잘못하고있|잘하고있|잘못함|잘함|잘못한다|잘한다|부정평가|긍정평가|부정적|긍정적)/.test(squeeze(rawLabels.get(r)))))
-      [`${side}평가층`, `국정${side}평가층`, `${side}평가자`, `국정${side}평가자`, `${side}평가응답층`, `${side}평가응답자`].forEach(f => add(f, row, "alias"));
+    // 갤럽 결과표는 같은 줄을 '긍정 평가자'·'부정 평가자'로 적고, 기사는 "국정지지층의 적합도가 38%"로 쓴다(2026-12-14 디지털타임스 17400).
+    const side = /^(?:잘못하고있(?:음|다)|잘못함|잘못한다|부정평가|부정평가자|부정적)$/.test(label) ? "부정" : /^(?:잘하고있(?:음|다)|잘함|잘한다|긍정평가|긍정평가자|긍정적)$/.test(label) ? "긍정" : null;
+    if (side && rows.some(r => r !== row && /^(?:잘못하고있|잘하고있|잘못함|잘함|잘못한다|잘한다|부정평가|긍정평가|부정적|긍정적)/.test(squeeze(rawLabels.get(r))))) {
+      // 줄 이름 그대로인 표현('긍정평가자')은 이미 있는 종류를 덮어쓰지 않는다(집단 사람 수 대조가 그 종류를 쓴다).
+      [`${side}평가층`, `국정${side}평가층`, `${side}평가자`, `국정${side}평가자`, `${side}평가응답층`, `${side}평가응답자`].filter(f => f !== label).forEach(f => add(f, row, "alias"));
+      (side === "긍정" ? ["국정지지층", "국정지지자", "국정지지응답자"] : ["국정반대층", "국정비판층"]).forEach(f => add(f, row, "alias"));
+    }
   });
   table.partyRowLabels = rows.filter(r => /^(?:더불어민주당|국민의힘|조국혁신당|개혁신당|진보당|기본소득당|사회민주당)$/.test(squeeze(rawLabels.get(r)))).map(r => [r, rawLabels.get(r)]);
   table.rowForms = [];
@@ -502,7 +507,8 @@ function addTitleForms(table, compact) {
 export const NOT_COMPARABLE = "비해당";
 // 표 제목의 짧은 단어 중 여러 주제에 두루 쓰여 표를 가리키는 말로 볼 수 없는 것.
 const GENERIC_TITLE_WORDS = new Set(["찬반", "평가", "전망", "지지", "지지도", "정당", "차기", "후보", "대선", "총선", "조사", "여부", "의견", "인식", "이유", "방향", "결과", "투표", "선거", "적합도", "전대표", "대표", "의원", "현안", "정책", "필요성", "가능성", "선호도", "호감도"]);
-const INTENSIFIER = /(?:매우|대체로|다소|약간|전혀|별로|조금|아주|정말|어느정도|그다지|비교적)['"‘’“”]?$/;
+// "연령별로 민주당과 …"(2026-12-14 파이낸셜투데이 17400)의 '별로'는 '연령별'+'로'라 정도를 낮추는 말이 아니다.
+const INTENSIFIER = /(?:매우|대체로|다소|약간|전혀|(?<!(?:연령|연령대|나이|세대|지역|권역|성|성향|이념|정당|지지정당|직업|계층|특성|집단|유형|문항|항목|분야|부문|시기|월|주))별로|조금|아주|정말|어느정도|그다지|비교적)['"‘’“”]?$/;
 const NEGATED_AFTER = /^(?:(?:하?지)(?:는|도|만)?(?:않|아니|못)|않|안함|안한|안해|안하|수없|수는없)/;
 const APPROVAL_TOPIC = /대통령[^.!?\n]{0,35}(?:직무|국정|지지[율도]|긍정|부정)|국정\s*(?:운영|수행|지지[율도])|직무\s*수행/g;
 const OTHER_SUPPORT_TOPIC = /정당\s*지지[율도]|후보(?:자)?\s*(?:의|는|가|를|도|지지[율도]|적합도|선호도)/g;
@@ -1161,9 +1167,12 @@ function respectiveRows(text, compact, map, sentence, numbers, tableMentions, nu
   if (listedNumbers.length >= 2) {
     const cols = dropContained(tableMentions.columns.filter(c => c.start >= sentenceStart && c.end <= markerPos)).sort((a, b) => a.start - b.start);
     const tail = cols.at(-1);
-    if (tail && /^(?:은|는|이|가|도|의)?$/.test(compact.slice(tail.end, markerPos))) {
+    // "적합과 부적합 응답이 각각 37%, 35%"·"적합하다는 견해와 부적합하다는 견해는 각각 37%와 35%"(2026-12-14 뉴스1·JTBC 17400):
+    // 이름 뒤의 '응답·견해·의견·비율'도 같은 나열이다.
+    const NOUN = "(?:(?:하다는|하다고|한다는|하는|다는|이라는|라는|는)?(?:응답|견해|의견|비율|답변))?";
+    if (tail && new RegExp(`^${NOUN}(?:은|는|이|가|도|의)?$`).test(compact.slice(tail.end, markerPos))) {
       const group = [tail];
-      for (let i = cols.length - 2; i >= 0 && /^(?:와|과|,|및|,와|,과|·)$/.test(compact.slice(cols[i].end, group[0].start)); i--) group.unshift(cols[i]);
+      for (let i = cols.length - 2; i >= 0 && new RegExp(`^${NOUN}(?:와|과|,|및|,와|,과|·)$`).test(compact.slice(cols[i].end, group[0].start)); i--) group.unshift(cols[i]);
       if (group.length === listedNumbers.length && new Set(group.map(c => c.key)).size === group.length)
         return { row: null, keepRow: true, column: group[position], ambiguous: false };
     }
@@ -1195,6 +1204,19 @@ function respectiveRows(text, compact, map, sentence, numbers, tableMentions, nu
     const previous = rows[i];
     if (!/^(?:와|과|,|및|,와|,과)$/.test(compact.slice(previous.end, listedRows[0].start))) break;
     listedRows.unshift(previous);
+  }
+  // "민주당과 국민의힘 지지도는 18∼29세에서 각각 18%, 29%"(2026-12-14 파이낸셜투데이 17400): 집단은 하나이고 그 앞에 응답(칸)
+  // 이름을 '과/와/,'로 나란히 적었으면 숫자를 그 이름 순서대로 짝짓는다(가장 가까운 '국민의힘'에 18%를 붙여 거짓 빨강이었음).
+  // 이름 수와 숫자 수가 같고 이름이 모두 다를 때만 쓴다.
+  if (listedRows.length === 1 && listedNumbers.length >= 2) {
+    const cols = dropContained(tableMentions.columns.filter(c => c.start >= sentenceStart && c.end <= last.start)).sort((a, b) => a.start - b.start);
+    const tail = cols.at(-1);
+    if (tail && /^(?:지지도|지지율|비율|응답률?|평가)?(?:은|는|이|가|의)?$/.test(compact.slice(tail.end, last.start))) {
+      const group = [tail];
+      for (let i = cols.length - 2; i >= 0 && /^(?:와|과|,|및|,와|,과|·)$/.test(compact.slice(cols[i].end, group[0].start)); i--) group.unshift(cols[i]);
+      if (group.length === listedNumbers.length && new Set(group.map(c => c.key)).size === group.length)
+        return { row: last, column: group[position], ambiguous: false };
+    }
   }
   if (listedRows.length < 2 || new Set(listedRows.map(row => row.key)).size !== listedRows.length) return null;
   const first = listedRows[0];
@@ -1315,13 +1337,15 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
   }
   numbers.sort((a, b) => a.index - b.index);
   // 조사일과 다른 날짜가 적힌 문장("8월 10-11일 조사에선 민주당 40.9%", "9월 30일에서 10월 1일까지 … 1,051명")은 다른 조사다.
-  const otherDateSentences = new Set();
+  const otherDateSentences = new Set(), disjointDateSentences = new Set();
   const ownNames = ownPollNames(pdfs);
   sentences.forEach((s, k) => {
     const text = articleText.slice(s.start, s.end);
     for (const m of text.matchAll(/(?:\d{1,2}\s*월\s*)?\d{1,2}\s*(?:일?\s*[~～∼〜\-–]|일\s*(?:부터|에서))\s*(?:\d{1,2}\s*월\s*)?\d{1,2}\s*일|\d{1,2}\s*월\s*\d{1,2}\s*일/g)) {
       const around = text.slice(m.index + m[0].length, m.index + m[0].length + 60);
-      if (!/조사|실시|진행|물었|물은|대상/.test(around) || /발표|공표|보도|공개/.test(around.slice(0, 12))) continue;
+      // "조사기간: 2026년 12월 1~3일"(2026-12-14 YTN 17400 — 기사 끝에 붙은 지난주 조사 설명 상자)처럼 날짜 앞에 '조사 기간'이 오는 줄도 본다.
+      const labelled = /조사\s*(?:기간|일시|일자)\s*[:：]?\s*(?:\d{4}\s*년\s*)?$/.test(text.slice(Math.max(0, m.index - 24), m.index));
+      if ((!labelled && !/조사|실시|진행|물었|물은|대상/.test(around)) || /발표|공표|보도|공개/.test(around.slice(0, 12))) continue;
       const check = compareSurveyDate(m[0].replace(/일\s*에서/, "일부터"), pdfs);
       if (!check || check.ok) continue;
       // 이 조사 이름(조사기관·의뢰자)이 함께 나오면 날짜를 잘못 쓴 것일 수 있다. 월이 다르거나 날짜가 많이
@@ -1331,13 +1355,30 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       // 등록 기간 밖의 날이 2일 이상이면(주간 집계 "23~27일" ↔ 이번 조사 26~27일) 다른 조사다(2026-12-03 17383 2504명).
       // 하루만 다른 "26~28일"은 날짜를 잘못 쓴 것으로 보고 그대로 조사일 불일치로 잡는다.
       const extra = check.article.filter(a => !check.registered.includes(a)).length;
-      if (!own || check.reasons.includes("월") || check.reasons.includes("연도") || gap > 3 || extra >= 2) { otherDateSentences.add(k); break; }
+      if (!own || check.reasons.includes("월") || check.reasons.includes("연도") || gap > 3 || extra >= 2) {
+        otherDateSentences.add(k);
+        // 등록 조사일과 하루도 겹치지 않는 기간(공동조사 전체 기간처럼 이번 조사일을 품은 기간은 아님)
+        if (check.reasons.includes("월") || check.reasons.includes("연도") || !check.article.some(day => check.registered.includes(day))) disjointDateSentences.add(k);
+        break;
+      }
     }
   });
   // 기사에 이번 조사와 기간이 다른 조사가 자기 표본 크기와 함께 나오면(2026-12-03 17383: 국정수행 "23~27일 … 2504명" + 정당 "1003명"),
   // 어느 조사 것인지 문장에 없는 표본오차·응답률은 다른 조사 값일 수 있어 빨강으로 단정하지 않는다.
   const registeredSample = registrationValue(registration, "sample")?.value;
   const sentenceAt = index => sentences.findIndex(s => index >= s.start && index < s.end);
+  // 조사 설명 상자(2026-12-14 YTN 17400): "조사기간: 2026년 12월 1~3일" 줄이 다른 조사면, 빈 줄 없이 이어지는 다음 줄들(표본추출·조사대상
+  // 1,000명·응답률 10.3% …)도 그 조사의 설명이다. 다른 날짜가 다시 나오는 줄 앞까지, 최대 10줄.
+  const otherBoxSentences = new Set();
+  for (const k of disjointDateSentences) {
+    if (!/조사\s*(?:기간|일시|일자)|조사\s*개요/.test(articleText.slice(sentences[k].start, sentences[k].end))) continue;
+    for (let j = k + 1; j < sentences.length && j <= k + 10; j++) {
+      if (/\n[ \t]*\n/.test(articleText.slice(sentences[j - 1].end, sentences[j].start))) break;
+      const t = articleText.slice(sentences[j].start, sentences[j].end);
+      if (/\d{1,2}\s*월\s*\d{1,2}\s*일|조사\s*(?:기간|일시|일자)/.test(t)) break;
+      otherBoxSentences.add(j);
+    }
+  }
   const otherSurveyCited = registeredSample != null && numbers.some(n => n.unit === "명" && n.value !== registeredSample && n.value >= 100
     && otherDateSentences.has(sentenceAt(n.index)));
   // 기사 끝 조사 설명에 두 조사가 표본 수와 함께 나란히 나오면(2026-12-07 조선비즈 17393: "대통령 국정 수행 평가는 … 2510명 대상 …
@@ -1399,6 +1440,19 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const surveyScope = surveys?.at(number.index) || "own";
     if (surveyScope === "other") return push({}); // 조사 범위에 따라 비해당으로 표시되며 대조 근거로도 쓰지 않는다.
     let field = methodologyField(articleText, sentence, number, numbers, Boolean(surveys?.active));
+    if (field && field !== "confidence" && (otherBoxSentences.has(sentenceIndex) || (disjointDateSentences.has(sentenceIndex) && /조사\s*(?:기간|일시|일자)/.test(articleText.slice(sentence.start, number.index))))) {
+      return push({ item: `기사 수치(${REGISTRATION_FIELDS[field].label})`, registrationField: field, comparisonReason: "other_survey",
+        detail: `조사 기간이 다른 조사의 설명 상자에 있는 ${REGISTRATION_FIELDS[field].label}입니다. 이번 조사 PDF에는 원래 없는 값이라 대조하지 않았습니다.` });
+    }
+    // "접촉률과 응답률은 각각 42.8%, 10.7%다"(2026-12-14 월간조선 17400): 두 이름을 나열하고 '각각'이면 숫자를 그 순서대로 짝짓는다.
+    if (number.unit === "%") {
+      const before = articleText.slice(sentence.start, number.index);
+      const pair = /(응답률|접촉률)\s*(?:과|와|,|및|·)\s*(응답률|접촉률)\s*(?:은|는|이|가)?\s*(?:각각|모두)?\s*((?:\d+(?:\.\d+)?\s*%\s*(?:,|·|와|과)?\s*)*)$/.exec(before);
+      if (pair && pair[1] !== pair[2]) {
+        const position = [...pair[3].matchAll(/\d+(?:\.\d+)?\s*%/g)].length;
+        if (position <= 1) field = (position ? pair[2] : pair[1]) === "응답률" ? "response_rate" : "contact_rate";
+      }
+    }
     // "응답률은 각각 2.6%, 2.9%"의 두 번째 숫자도 응답률이다.
     if (!field && number.unit === "%") {
       const before = articleText.slice(sentence.start, number.index), each = before.lastIndexOf("각각");
@@ -1423,6 +1477,23 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         && numbers.some(n => n !== number && n.unit === "명" && n.value === registeredSample && n.index >= sentence.start && n.index < sentence.end)) {
         return push({ item: "기사 수치(표본의 크기(전체))", registrationField: field, comparisonReason: "other_survey",
           detail: `같은 문장에 이번 조사 표본(${registeredSample}명)이 따로 나와, ${number.raw.replace(/\s+/g, "")}은 함께 소개된 다른 조사의 표본 수로 보입니다. 이번 조사 PDF에는 원래 없는 값이라 대조하지 않았습니다.` });
+      }
+      // "국민의힘(280→303명)"(2026-12-14 디지털타임스 17400): 화살표로 적은 집단 인원 변화는 전체 표본이 아니다.
+      if (field === "sample" && number.value !== registeredSample && /\d\s*명?\s*(?:→|->|⇒|➝)\s*$/.test(lead)) {
+        return push({ item: "기사 수치(집단 사람 수)", comparisonReason: "unresolved_cell",
+          detail: `지난 조사와 비교한 한 집단의 응답자 수로 보입니다. 전체 표본(${registeredSample ?? "?"}명)과 비교하지 않았습니다. 직접 확인하세요.` });
+      }
+      // "개혁연구원이 지난 10일 … 1037명을 대상으로 긴급 여론조사를"·"한국기독교목회자협의회가 2023년 개신교인 2000명을 대상으로 한
+      // 조사에서"(2026-12-14 자동 검토 17400): 같은 문장 숫자 앞에 이번 조사기관·의뢰자가 아닌 기관이 주어로 나오거나 다른 해가 적혀 있으면
+      // 다른 조사의 표본이다.
+      if (field === "sample" && registeredSample && number.value !== registeredSample) {
+        const org = /([가-힣A-Za-z]{2,15}(?:연구원|연구소|협의회|위원회|재단|리서치|센터|미터|코리아|협회|학회|대학교|대학|일보|신문|방송))(?:이|가|은|는|의)\s/.exec(lead);
+        const ownYear = String(ownDates[0]?.year || "");
+        const year = [...lead.matchAll(/((?:19|20)\d{2})\s*년/g)].map(m => m[1]).find(y => ownYear && y !== ownYear);
+        if ((org && !ownNames.some(name => squeeze(org[1]).includes(name) || name.includes(squeeze(org[1]))) && !ownNames.some(name => squeeze(lead).includes(name))) || year) {
+          return push({ item: "기사 수치(표본의 크기(전체))", registrationField: field, comparisonReason: "other_survey",
+            detail: `${org ? `'${org[1]}'` : `${year}년`}의 다른 조사 표본 수로 보입니다. 이번 조사 PDF에는 원래 없는 값이라 대조하지 않았습니다.` });
+        }
       }
       const count = field === "margin" && SUBGROUP_COUNT.test(lead) && /([\d,]+)\s*명/.exec(lead);
       if (count && Number(count[1].replace(/,/g, "")) !== registeredSample) {
@@ -1787,6 +1858,17 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       // 이름이 없을 때만 쓰고, 이렇게 연결한 값은 맞을 때만 초록으로 쓴다(2026-11-22 올리서치·디지털타임스).
       const tight = columns.find(c => c.start >= nEnd && c.start - nEnd <= 2 && /^[가이은는]?['"‘’“”]$/.test(compact.slice(nEnd, c.start)));
       if (tight && (!column || nPos - column.end > 2) && tight.key !== column?.key) { column = tight; columnVia = "tight"; }
+      // "'청년 고용'과 '정년 연장' 중 … 물은 결과에서는 73%가 청년 고용을, 18%는 정년 연장을 택했고 9%는 의견을 유보했다"
+      // (2026-12-14 부산일보 17400): 숫자에 조사로 바로 붙은 뒤 이름이 그 숫자의 응답이다. 앞 이름이 숫자에 바로 붙어 있지 않을 때만
+      // 바꾸고, 맞을 때만 초록(columnVia "after"). '의견을 유보'·'모르겠다'는 그 표의 모름·유보 칸이다.
+      if (column && columnVia === "before" && nPos - column.end > 2) {
+        const glued = columns.find(c => c.start >= nEnd && c.start - nEnd <= 2 && c.key !== column.key && /^(?:가|는|은|이|만)['"‘’“”]?$/.test(compact.slice(nEnd, c.start))
+          && !numberPositions.some(p => p >= c.end && p - c.end <= 3 && !/^(?:을|를|으로|로|에)/.test(compact.slice(c.end, p))));
+        const unsure = /^(?:가|는|은|이)?['"‘’“”]?(?:의견을?유보|판단을?유보|답을?유보|잘모르겠|모르겠다|무응답|응답하지않)/.test(compact.slice(nEnd, nEnd + 12))
+          && table.columnForms.find(f => /모름|유보|무응답/.test(f.key));
+        if (glued) { column = glued; columnVia = "after"; }
+        else if (unsure && unsure.key !== column.key) { column = { start: nEnd, end: nEnd, key: unsure.key, form: unsure.form }; columnVia = "after"; }
+      }
       if (!column && !columnsBefore.length) {
         const after = columns.find(c => c.start >= nPos && c.start < sEnd && c.start - nPos <= 14);
         // "'매우 잘함' 23.3%, '잘하는 편' 13.3%"처럼 뒤 이름 바로 뒤에 자기 숫자가 있으면 그 이름은
@@ -1990,8 +2072,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
           // "무당층 18.3%"처럼 숫자가 바로 붙은 별칭은 그 숫자의 응답(열)이었으므로 다음 문장이 집단(행)으로 이어받지 않는다(2026-12-02).
           // "민주당 정청래 의원과 … 1%로 집계됐다. 그 외 인물을 꼽은 응답은 10%"(2026-12-09 뉴스앤조이 갤럽 17392): 사람 이름 앞
           // 소속 정당(affiliation)은 지지층 집단이 아니므로 다음 문장이 이어받지 않는다.
-          const inherited = rows.filter(r => r.start >= pStart && r.end <= pEnd && !r.affiliation && !(r.type === "alias" && /^\D{0,2}\d/.test(compact.slice(r.end, r.end + 3)))).at(-1);
-          if (inherited) { rowKey = inherited.key; rowSource = back === 1 ? "inherited" : "far"; break; }
+          const candidates = rows.filter(r => r.start >= pStart && r.end <= pEnd && !r.affiliation && !(r.type === "alias" && /^\D{0,2}\d/.test(compact.slice(r.end, r.end + 3))));
+          const inherited = candidates.at(-1);
+          // "18~29세에서는 국민의힘이 29% … 30대에서도 국민의힘이 28%로 … 높았다. 조국혁신당은 4%"(2026-12-14 경북매일 17400): 앞 문장에
+          // 집단이 둘 이상 나오면 어느 집단을 이어받는지(또는 전체인지) 알 수 없다. 맞을 때만 초록(far), 틀려도 빨강으로 단정하지 않는다.
+          const several = new Set(candidates.map(r => r.key)).size >= 2;
+          if (inherited) { rowKey = inherited.key; rowSource = back === 1 && !several ? "inherited" : "far"; break; }
         }
         // 안전장치(2026-12-02 17388 "경기·인천 역시 … 29.3%"가 앞 문장 '서울'로 빨강): 이어받았는데 이 문장(숫자 앞)에
         // 다른 지역·연령 낱말이 있으면 그 집단일 수 있으므로 맞을 때만 초록으로 쓴다.
@@ -2315,7 +2401,10 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       const named = new Set([...m.rows, ...m.looseRows, ...m.columns].filter(x => x.start >= sStart && x.end <= sEnd).map(x => x.key));
       return named.size && t.cells.some(c => c.unit === number.unit && matches(c.value) && (named.has(c.row) || named.has(c.column)));
     })());
-    const confident = !guarded && !pick.partyless && !otherPoll && !duplicateRow && !sameTableElsewhere.length && !altTable && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle && !crossTable && (pick.rowSource === "explicit"
+    // "범여권 차기 대통령감으로는 조국 … 8.4%"(2026-12-14 YTN 17400 — 함께 소개한 ARS 조사): 결과표가 정수로만 적힌 조사(갤럽)에서 소수점
+    // 아래가 있는 기사 숫자는 이번 결과표 값일 수 없다(반올림 안의 차이는 withinPdfRounding이 따로 본다). 다른 조사 값일 수 있어 단정하지 않는다.
+    const fractionalVsInteger = integerStats && number.unit === "%" && !Number.isInteger(number.value);
+    const confident = !fractionalVsInteger && !guarded && !pick.partyless && !otherPoll && !duplicateRow && !sameTableElsewhere.length && !altTable && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle && !crossTable && (pick.rowSource === "explicit"
       || (pick.rowSource === "default" && !SUBGROUP_CUE.test(sentenceText) && !sameColumnElsewhere.length)
       || (pick.rowSource === "inherited" && !sameColumnElsewhere.length));
     // PDF가 기사보다 덜 자세히 적혀 있으면(기사 41.5% ↔ PDF 42%) PDF 반올림 안의 차이는 단정하지 않는다.
@@ -2327,21 +2416,22 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     if (confident && !withinPdfRounding) return push(mismatch);
     // AI가 그림에서 표 구조를 읽은 칸(값 자체는 PDF 글자)은 원래 빨강 금지. 다만 줄 이름이 숫자 바로 앞에 직접 적혀 있고 다른 의심이
     // 하나도 없으며, 같은 문단에서 같은 표·같은 열의 다른 줄 수치가 2개 이상 정확히 맞았다면(표 구조가 맞다는 증거) 빨강으로 한다.
-    const aiPageCandidate = aiPage && !reasonTable && pick.rowSource === "explicit" && !withinPdfRounding && !pick.partyless && !otherPoll && !duplicateRow
+    const aiPageCandidate = aiPage && !fractionalVsInteger && !reasonTable && pick.rowSource === "explicit" && !withinPdfRounding && !pick.partyless && !otherPoll && !duplicateRow
       && !sameTableElsewhere.length && !altTable && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle && !crossTable && !approximate;
     if (aiPageCandidate) aiPageLater.push({ at: results.length, index: number.index, paragraph: sentence.paragraph, cell, mismatch });
     // 2026-11-25 연합인포맥스(17369): "이어 개혁신당 3%, 조국혁신당 2%, 진보당 1% 순이었다. 무당층은 26%였다."
     // 갤럽처럼 정수로 적힌 표는 기사 값(26%)이 다른 줄·다른 표에도 우연히 있는 일이 흔하다. 그 '우연한 같은 값'만이
     // 의심 이유이고, 같은 문장이나 바로 앞 문장의 다른 수치가 같은 표·같은 행 칸과 정확히 일치했다면(진보당 1%)
     // 표와 행이 확인된 것으로 보고 빨강으로 한다. 다른 조사 인용·다른 응답 이름·다른 문항 제목 같은 의심은 그대로 회색.
-    const coincidenceOnly = !confident && !withinPdfRounding && !guarded && !pick.partyless && !otherPoll && !duplicateRow && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle
+    const coincidenceOnly = !confident && !fractionalVsInteger && !withinPdfRounding && !guarded && !pick.partyless && !otherPoll && !duplicateRow && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle
       && (pick.rowSource === "explicit" || pick.rowSource === "inherited"
         || (pick.rowSource === "default" && !SUBGROUP_CUE.test(withoutLabels(sentenceText, [cell.column, cell.column_label]))));
     // 단, 소수점까지 같은 값이 같은 열의 다른 줄에 있으면 우연이 아니라 다른 집단의 값일 가능성이 크다(2026-12-02 시민일보 제목
     // "심판론 56.4% vs 지원론 16.5%"의 16.5는 무당층 줄 값). 이때는 이웃 수치로 빨강을 확정하지 않는다.
     const decimalElsewhere = (decimals ?? 0) >= 1 && sameColumnElsewhere.length > 0;
     if (coincidenceOnly && !decimalElsewhere && !sumCue) confirmLater.push({ at: results.length, index: number.index, sentence: sentenceIndex, paragraph: sentence.paragraph, cell, mismatch });
-    const why = reasonTable && !aiPage ? "평가 이유 목록은 긍정·부정 두 목록에 같은 항목이 있어 어느 목록의 수치인지 확실하지 않아 오류로 단정하지 않았습니다."
+    const why = fractionalVsInteger && !withinPdfRounding ? `이번 결과표는 정수로만 적혀 있는데 기사 숫자(${number.raw})는 소수점 아래가 있어, 함께 소개된 다른 조사 값일 수 있습니다. 직접 확인하세요.`
+      : reasonTable && !aiPage ? "평가 이유 목록은 긍정·부정 두 목록에 같은 항목이 있어 어느 목록의 수치인지 확실하지 않아 오류로 단정하지 않았습니다."
       : pick.partyless ? "무당층은 결과표에 따라 '없음'만이거나 '없음'과 '모름'을 합친 값이라, 값이 같은 칸이 없으면 오류로 단정하지 않습니다."
       : viaMeaning ? `기사의 '${pick.saidAs}' 표현을 같은 뜻의 칸으로 보고 비교했지만 값이 정확히 같지 않아 판단하지 않았습니다.`
       : confident && withinPdfRounding ? `PDF 값(${cell.raw})이 기사보다 덜 자세히 적혀 있어 반올림 차이일 수 있습니다.`
@@ -2562,7 +2652,55 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     return { ...f, status: "추가 확인 필요", pdf: null, comparisonReason: "other_survey",
       detail: `함께 발표된 대통령 국정수행 조사의 ${REGISTRATION_FIELDS[f.registrationField].label}입니다. 이번 조사(정당 지지도) PDF에는 원래 없는 값이라 대조하지 않았습니다.` };
   };
-  const finish = list => (statistics ? list : list.map(withoutStatistics)).map(decoratedRed).map(bareSeries).map(approvalElsewhere).map(methodElsewhere).map(carriedPast).map(pastSentence).map(markOutsidePdf);
+  // (2026-12-14 자동 검토 17400) 사람(후보자) 단서로 거짓 빨강을 막는다. 빨강만 회색으로 바꾸고 초록은 그대로 둔다.
+  // ① "용혜인 기본소득당 의원을 부적합하다고 본 비율(61%)"·"김승원 전 법무부 장관 후보자의 적합 응답률(22%)"·"이혜훈 전 기획예산처 장관
+  //    후보자에 대해 물었을 때 응답률 16%": 숫자 앞 가장 가까운 사람이 이번 PDF 어디에도 없는 사람이면 예전 다른 조사의 값이다(연보라).
+  // ② "강금실 국가정보원장 후보는 '장관으로 적합하다' 25%"(전주MBC): 앞에서 마지막으로 말한 사람이 비교한 표의 사람과 다르면
+  //    (사람마다 표가 따로 있는 결과표) 표를 잘못 골랐을 수 있다(회색).
+  const pdfRaw = ["statistics", "questionnaire"].flatMap(role => (pdfs?.[role]?.pages || []).map(p => p.text || "")).join(" ").replace(/\s+/g, " ");
+  const pdfText = squeeze(pdfRaw);
+  const tablePeople = [...new Set(tables.map(t => /^([가-힣]{2,4})\s*[,(]/.exec(t.title || "")?.[1]).filter(Boolean))];
+  const PERSON = /([가-힣]{3})\s*(?:(?:전|현)\s*)?(?:[가-힣]{1,8}(?:당|부|처|원|청|위원회)\s*)?(?:(?:장관|국정원장|원장|위원장|대표|의원)\s*)?(?:후보자|후보|의원)/g;
+  const personCue = f => {
+    if (f.status !== "수치 불일치" || !f.article) return f;
+    const i = sentences.findIndex(x => f.article.start >= x.start && f.article.start < x.end);
+    if (i < 0) return f;
+    const before = articleText.slice(sentences[i].start, f.article.start);
+    const last = [...before.matchAll(PERSON)].at(-1);
+    if (last && !tablePeople.includes(last[1]) && !tablePeople.some(p => before.slice(last.index).includes(p))) {
+      if (!pdfText.includes(last[1])) {
+        return { ...f, status: "추가 확인 필요", pdf: null, expected: undefined, difference: undefined, comparisonReason: "other_survey",
+          detail: `'${last[1]}'에 대한 숫자로 보입니다. 이번 조사 PDF에는 이 사람이 없어(예전 다른 조사 결과) 대조하지 않았습니다.` };
+      }
+      // 갤럽 결과표 끝의 '역대 장관급 후보 적합도' 참고 줄처럼 PDF 글에는 있지만 표로 읽지 못한 사람이다.
+      const at = pdfRaw.indexOf(last[1]);
+      const line = pdfRaw.slice(at, at + 90);
+      const onLine = [...line.matchAll(/(\d+(?:\.\d+)?)\s*%/g)].slice(0, 4).some(m => Number(m[1]) === parseFloat(f.article.quote));
+      return { ...f, status: "추가 확인 필요", pdf: null, expected: undefined, difference: undefined, comparisonReason: "unresolved_cell",
+        detail: `'${last[1]}'에 대한 숫자로 보입니다. 결과통계표 PDF에 이 사람의 참고 줄("${line.slice(0, 60).trim()}…")이 있지만 표로 읽지 못해 직접 확인이 필요합니다.${onLine ? ` 그 줄에 기사와 같은 값(${f.article.quote})이 있습니다.` : ""}` };
+    }
+    const owner = /^([가-힣]{2,4})\s*[,(]/.exec(f.pdf?.table || "")?.[1];
+    if (owner && tablePeople.length >= 2) {
+      const window = articleText.slice(Math.max(0, f.article.start - 800), f.article.start);
+      const said = tablePeople.map(p => ({ p, at: window.lastIndexOf(p) })).filter(x => x.at >= 0).sort((a, b) => b.at - a.at)[0];
+      if (said && said.p !== owner) {
+        return { ...f, status: "추가 확인 필요", comparisonReason: "table_person_mismatch",
+          detail: `${f.detail} — 앞에서 마지막으로 말한 사람은 '${said.p}'인데 비교한 표는 '${owner}' 표라, 표를 잘못 골랐을 수 있어 단정하지 않습니다.` };
+      }
+    }
+    return f;
+  };
+  // ③ "대구/경북은 의견 유보가 12%였다"(2026-12-14 위키트리 17400 — 정년 문항 단락): '의견유보'라는 칸 이름이 한 표(대통령 직무)에만 있어
+  //    그 표와 비교했지만, 다른 표의 같은 줄 모름·유보 칸 값과 정확히 같으면 표를 잘못 골랐을 수 있다(회색).
+  const unsureElsewhere = f => {
+    if (f.status !== "수치 불일치" || f.pdf?.role !== "statistics" || !/유보|모름|무응답/.test(f.pdf.column || "")) return f;
+    const value = parseFloat(String(f.article?.quote || "").replace(/,/g, ""));
+    const other = tables.find(t => t.id !== f.pdf.tableId && t.cells.some(c => squeeze(c.row_label || c.row) === squeeze(f.pdf.row) && /유보|모름|무응답/.test(c.column) && c.value === value));
+    if (!other) return f;
+    return { ...f, status: "추가 확인 필요", comparisonReason: "unresolved_cell",
+      detail: `${f.detail} — 다른 표(${other.title || other.label})의 같은 줄 모름·유보 칸 값과 같아, 표를 잘못 골랐을 수 있어 단정하지 않습니다.` };
+  };
+  const finish = list => (statistics ? list : list.map(withoutStatistics)).map(decoratedRed).map(personCue).map(unsureElsewhere).map(bareSeries).map(approvalElsewhere).map(methodElsewhere).map(carriedPast).map(pastSentence).map(markOutsidePdf);
   // 한 기사에 조사가 여럿이면 이번 조사 구간의 숫자만 판정한다(lib/surveys.mjs).
   const surveyed = surveys?.active ? results.map(f => inSurvey(f, surveys)) : results;
   if (!scope.multi) return finish(surveyed);

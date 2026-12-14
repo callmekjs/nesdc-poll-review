@@ -334,6 +334,13 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
       // 12-07 판단대로 기사 오류로 보고 빨강을 유지한다(달이 바뀌는 기간은 여기 해당하지 않음).
       if (dateCheck && !dateCheck.ok && dateCheck.reasons.every(r => r === "일") && dateCheck.article.length >= dateCheck.registered.length + 2
         && dateCheck.registered.every(day => dateCheck.article.includes(day))) { status = "추가 확인 필요"; dateCheck.wider = true; }
+      // "한국갤럽이 지난달 24~26일 성인 1,000명을 대상으로 조사해"·"한국갤럽의 지난달 27일 조사에서"(2026-12-14 자동 검토 17400 — 같은 기관의
+      // 지난 조사를 인용한 기사): '지난달' 날짜가 등록 조사일과 하루도 겹치지 않으면 이번 조사 날짜가 아니라 다른(지난) 조사의 날짜다.
+      // '지난달 30일부터 이달 4일까지'처럼 이달로 이어지는 기간(12-07 판단, 빨강 유지)은 여기 해당하지 않는다.
+      if (dateCheck && !dateCheck.ok && !dateCheck.wider && !dateCheck.partial && /^\s*(?:지난\s*달|전월)/.test(dateCheck.quote)
+        && !/이달|이번\s*달|금월/.test(dateCheck.quote) && !dateCheck.article.some(day => dateCheck.registered.includes(day))) {
+        status = "추가 확인 필요"; dateCheck.prior = true;
+      }
     }
     let nameDetail = null, namePdf = null, nameAnchor = null, otherNameAnchor = null;
     if ((item.id === "agency" || item.id === "requester") && status !== "비해당") {
@@ -341,8 +348,9 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
       const [label, topic, as] = item.id === "agency" ? ["조사기관명", "조사기관명은", "조사기관으로"] : ["조사의뢰자", "조사의뢰자는", "조사의뢰자로"];
       if (registered) {
         const findName = source => item.id === "agency" || registered.self
-          ? findNameInArticle(source, registered.core, /조사기관|여론조사|전문기관|의뢰로|실시|자체조사|조사(?:했|한|를|결과|에서)/, NAME_CONDUCTED, NAME_SOURCE)
+          ? findNameInArticle(source, registered.core, /조사기관|여론조사|전문기관|의뢰로|실시|자체조사|조사(?:했|한|를|결과|에서|\()/, NAME_CONDUCTED, NAME_SOURCE)
           : findNameInArticle(source, registered.core, /의뢰/, REQUESTER_ASKED);
+        // "이날 한국갤럽 조사(지난 8~10일 전화면접조사·…)"(2026-12-14 한겨레·대구일보 17400): 이름 바로 뒤 '조사(날짜 …)'도 조사기관 소개다.
         let found = findName(view);
         if (!found && surveys.active) otherNameAnchor = findName(text);
         // 이름 자체가 등록된 기관·의뢰자 이름과 같고, 그 문장이 이번 조사일 수도 있는 곳(같은 기관의 두 조사를 함께 말한 문장)이면
@@ -401,6 +409,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
     }
     const dateDetail = dateCheck ? (dateCheck.ok ? `기사 조사일(${dateCheck.articleLabel})이 등록현황 조사일시(${dateCheck.registeredLabel})와 같습니다.`
       : dateCheck.wider ? `기사 조사기간(${dateCheck.articleLabel})이 등록현황 조사일시(${dateCheck.registeredLabel})를 모두 포함하지만 더 깁니다. 여러 지역·여러 등록번호로 나뉜 공동조사의 전체 기간일 수 있습니다. 직접 확인하세요.`
+      : dateCheck.prior ? `기사의 '${dateCheck.quote}'는 등록현황 조사일시(${dateCheck.registeredLabel})와 하루도 겹치지 않는 지난달 날짜라, 같은 기관의 다른(지난) 조사를 인용한 것으로 보입니다. 이번 조사를 인용한 기사인지 직접 확인하세요.`
       : dateCheck.partial ? `기사에서 찾은 조사일(${dateCheck.articleLabel})은 등록현황 조사일시(${dateCheck.registeredLabel})의 일부입니다. 조사 기간 전체가 적혔는지 직접 확인하세요.`
       // "지난 달 30일에서 이달 4일까지"(2026-12-07 TV조선)처럼 기사에 달이 숫자로 없으면 '4·30일'로 줄이지 않고 기사 표현을 그대로 보인다.
       : `기사 조사일(${/\d\s*월|\d{4}-\d/.test(dateCheck.quote) ? dateCheck.articleLabel : `'${dateCheck.quote}'`})이 등록현황 조사일시(${dateCheck.registeredLabel})와 다릅니다(다른 부분: ${dateCheck.reasons.join("·")}).`) : null;
