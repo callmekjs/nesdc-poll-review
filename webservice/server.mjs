@@ -14,7 +14,8 @@ import { NOISE_SELECTORS, readArticleInPage, trimArticleHead, trimArticleTail } 
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
 import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
-  MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel } from "./lib/ai.mjs";
+  MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel, fetchResponses } from "./lib/ai.mjs";
+import { registrationFacts, findArticlesWithAi, findInitialWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, AUTO_LIMIT } from "./lib/automode.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
 import { applyImageReadings, markSiblingImageValues, imagesToRescue, mergeImageRescue } from "./lib/aiimages.mjs";
@@ -372,7 +373,7 @@ function aiPageCache(file) {
   return { get: async page => JSON.parse(await readFile(path(page), "utf8")), set: (page, tables) => writeFile(path(page), JSON.stringify(tables)) };
 }
 
-async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, profile, siblings, kind, wirelessPercentage, priorCases, timed, onPreview = null }) {
+async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, profile, siblings, kind, wirelessPercentage, priorCases, timed, onPreview = null, useAi = true }) {
   const article = { ...baseArticle, ...(baseArticle.images ? { images: structuredClone(baseArticle.images) } : {}) };
   const spans = surveySpans(article.text, profile, siblings);
   const aiArticle = { ...article, text: spans.ownText };
@@ -384,6 +385,9 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   // 먼저 보여 주기(2026-12-05 속도): AI를 기다리지 않고 프로그램 판정을 바로 화면에 보낸다. 아래 AI 단계가 findings를
   // 고치므로 지금 모습을 복사해 넘긴다(최종 결과에는 영향 없음).
   if (onPreview) { try { onPreview(structuredClone({ article, findings })); } catch (error) { console.error("[먼저 보여 주기 실패]", error.message); } }
+  // 자동 모드 비용 줄이기(2026-12-13 담당자 결정): 많은 기사를 한꺼번에 볼 때는 규칙 판정만 하고 AI(근거 찾기·칸 고르기·그림·쪽 읽기)는
+  // 담당자가 [AI 확인]을 누른 기사에만 돌린다(POST /api/reviews/:id/ai). 빨강은 원래 규칙이 정하므로 그대로이고, AI 초록만 나중에 붙는다.
+  if (!useAi) return { article, findings, ai: { state: "skipped", reason: "rules_only", model: null, suggestions: [] } };
   // 근거 찾기 AI(질문지·등록현황 구절)는 숫자 판정이나 AI 쪽 읽기 결과를 쓰지 않으므로 쪽 읽기와 동시에 시작한다(2026-11-27 속도).
   // 칸 고르기·그림 숫자 AI는 쪽 읽기로 늘어난 칸을 함께 보므로 쪽 읽기가 끝난 뒤에 시작한다(판정이 바뀌지 않게).
   const evidence = timed("ai_evidence", () => suggestEvidence(aiArticle, pdfs, findings, priorCases));
@@ -461,6 +465,75 @@ app.get("/api/models", (_req, res) => res.json({ default: defaultModel(), choice
 
 // 검토 진행 상황(2026-11-27): 화면이 보낸 진행 번호로 지금 하고 있는 단계와 걸린 시간을 알려 준다(1초마다 물어봄).
 const progress = new Map();
+// 자동 모드 시험판(2026-12-13, 샌드박스 전용): NESDC_AUTO_MODE=1일 때만 켜진다. 운영 서버(Railway)에서는 꺼 둔다.
+const autoModeOn = () => process.env.NESDC_AUTO_MODE === "1";
+const AUTO_REVIEW_LIMIT = Number(process.env.NESDC_AUTO_REVIEW_LIMIT) || 20; // 한 번에 검토할 기사 수 상한
+app.get("/api/auto/available", (_req, res) => res.json({ on: autoModeOn(), ai: Boolean(process.env.OPENAI_API_KEY), naver: naverReady(), limit: AUTO_LIMIT, reviewLimit: AUTO_REVIEW_LIMIT }));
+// _1을 읽고(프로그램) AI 웹 검색으로 기사 후보를 찾는다. 기사 검토는 화면이 후보마다 /api/reviews를 하나씩 부른다.
+app.post("/api/auto/find", async (req, res) => {
+  if (!autoModeOn()) return res.status(404).json({ error: "자동 모드가 꺼져 있습니다." });
+  try {
+    if (!process.env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY가 없어 AI 웹 검색을 할 수 없습니다.");
+    const registration = uploaded(req.body?.registration, "registration");
+    if (!registration || !isPdf(registration)) throw new Error("등록현황 _1.pdf를 올려 주세요.");
+    const pdfs = { registration: await pdfExtract(registration) };
+    const facts = registrationFacts(pdfs);
+    if (!facts.agency) throw new Error("등록현황에서 조사기관 이름을 읽지 못했습니다.");
+    const model = pickModel(req.body?.model);
+    const t = performance.now();
+    // 네이버 뉴스 목록(열쇠가 있으면)과 AI 웹 검색을 동시에 돌려 합친다. 한쪽이 실패해도 다른 쪽 결과는 쓴다.
+    const [initial, naver, ai] = await Promise.all([
+      findInitialWithAi(facts, { request: fetchResponses, model }).catch(error => [{ error: error.message }]),
+      findArticlesWithNaver(facts).catch(error => ({ articles: [], state: "error", error: error.message, calls: 0 })),
+      findArticlesWithAi(facts, { request: fetchResponses, model }).catch(error => ({ articles: [], error: error.message, searches: 0, usage: {} })),
+    ]);
+    // 게재 시각 순(이른 기사 먼저, 시각 모르는 AI 후보는 뒤)
+    // 순서: 제목에 조사기관 이름이 있는 기사(이 조사를 주로 다룬 기사) 먼저, 그다음 게재 시각 순. 지정일시보다 먼저 실린 기사는
+    // 다른 조사이거나 사전 공표일 수 있어 자동 검토하지 않고 맨 뒤에 '사람 확인'으로 둔다.
+    const time = a => Date.parse(a.published) || Infinity;
+    const designated = facts.designated ? Date.parse(`${facts.designated.replace(" ", "T")}:00+09:00`) : null;
+    const names = (naver.names || []).map(n => n.replace(/\s+/g, ""));
+    const rank = a => (designated && time(a) < designated ? 2 : 0) + (titleNamesPoll(a.title) ? 0 : 1);
+    // 제목에 기관 이름이 있거나, 제목 끝 꼬리표('[갤럽]', '[KSOI]')가 기관 이름의 일부면 이 조사를 주로 다룬 기사다.
+    function titleNamesPoll(title) {
+      const flat = String(title || "").replace(/\s+/g, "");
+      if (names.some(n => flat.includes(n))) return true;
+      return [...flat.matchAll(/[\[<]([^\]>]{2,12})[\]>]/g)].some(m => names.some(n => n.includes(m[1].replace(/조사$/, ""))));
+    }
+    // _1 매체명에 적힌 매체가 최초 공표, 나머지는 인용(담당자 기준). 매체 주소는 _1에 적힌 주소 + AI가 찾은 공식 주소.
+    const mediaHosts = initial.map(i => i.domain).filter(Boolean);
+    const initialArticles = initial.map(i => i.article).filter(Boolean);
+    const articles = mergeArticles(initialArticles, naver.articles, ai.articles)
+      .map(a => ({ ...a, kind: guessKind(facts, a, mediaHosts) }))
+      .map(a => ({ ...a, early: Boolean(designated && a.source !== "ai" && a.source !== "initial" && time(a) < designated) }))
+      .sort((a, b) => (a.kind === "initial" ? 0 : 1) - (b.kind === "initial" ? 0 : 1) || rank(a) - rank(b) || time(a) - time(b));
+    if (!articles.length && (naver.error || ai.error)) throw new Error([naver.error, ai.error].filter(Boolean).join(" / "));
+    res.json({ facts, articles, reviewLimit: AUTO_REVIEW_LIMIT, model, seconds: Math.round((performance.now() - t) / 1000),
+      naver: { state: naver.state, calls: naver.calls, raw: naver.raw, names: naver.names, error: naver.error, count: naver.articles.length },
+      searches: ai.searches, usage: ai.usage, aiCount: ai.articles.length, aiError: ai.error,
+      initial: initial.map(i => ({ media: i.media, domain: i.domain, url: i.article?.url || null, error: i.error })) });
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+// 최초 공표가 PDF 보고서(예: 한국갤럽 데일리 오피니언)면 기사 화면으로 못 연다. 서버가 내려받아 '기사 PDF'로 넘긴다(공개 주소만, 20MB까지).
+app.post("/api/auto/pdf", async (req, res) => {
+  if (!autoModeOn()) return res.status(404).json({ error: "자동 모드가 꺼져 있습니다." });
+  try {
+    let current = await assertPublicUrl(String(req.body?.url || ""));
+    for (let hop = 0; hop <= 5; hop++) {
+      const response = await fetch(current, { redirect: "manual", signal: AbortSignal.timeout(30000), headers: { "user-agent": "Mozilla/5.0 (compatible; poll-review)" } });
+      if (response.status >= 300 && response.status < 400 && response.headers.get("location")) { current = await assertPublicUrl(new URL(response.headers.get("location"), current).href); continue; }
+      if (!response.ok) throw new Error(`PDF를 받지 못했습니다(HTTP ${response.status}).`);
+      const raw = await readBodyLimited(response, 20_000_000, true);
+      if (!raw || raw.subarray(0, 5).toString() !== "%PDF-") throw new Error("PDF 파일이 아니거나 20MB를 넘습니다.");
+      return res.json({ name: decodeURIComponent(new URL(current).pathname.split("/").pop() || "initial.pdf").slice(0, 120), base64: raw.toString("base64") });
+    }
+    throw new Error("주소 이동이 너무 많습니다.");
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+app.post("/api/auto/hints", (req, res) => {
+  if (!autoModeOn()) return res.status(404).json({ error: "자동 모드가 꺼져 있습니다." });
+  res.json(sameSurveyHints(req.body?.facts || {}, req.body?.text || ""));
+});
 app.get("/api/progress/:id", (req, res) => {
   const entry = progress.get(req.params.id);
   res.set("Cache-Control", "no-store").json(entry ? { elapsed: Math.round((performance.now() - entry.started) / 1000), active: [...entry.active.keys()], preview: Boolean(entry.preview) } : { unknown: true });
@@ -481,6 +554,7 @@ app.post("/api/reviews", async (req, res) => {
   if (progressId) { if (progress.size > 200) progress.clear(); progress.set(progressId, tracker); }
   try {
     const { kind = "initial", url, files = {}, surveys: requested, wirelessPercentage: rawWireless, model: requestedModel } = req.body || {};
+    const useAi = req.body?.ai !== false;
     const aiModel = pickModel(requestedModel);
     if (!["initial", "citation"].includes(kind)) throw new Error("검토 모드를 확인하세요.");
     const articleUrl = url ? safeUrl(url) : null;
@@ -563,7 +637,7 @@ app.post("/api/reviews", async (req, res) => {
     };
     const reviewed = await withModel(aiModel, () => mapLimit(surveyPdfs, 2, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, statisticsFile: surveyFiles[k].statistics, profile: profiles[k],
       siblings: profiles.filter((_, other) => other !== k), kind, wirelessPercentage, priorCases, timed,
-      onPreview: k === 0 && progressId ? onPreview : null })));
+      onPreview: k === 0 && progressId ? onPreview : null, useAi })));
     // 같은 그림에서 다른 조사 탭이 일치를 확인한 숫자는 이 탭에서 연보라(함께 실린 다른 조사 값)로 둔다.
     if (reviewed.length > 1) markSiblingImageValues(reviewed.map((review, k) => ({ findings: review.findings, number: profiles[k].number })));
     // 조사마다 검토 기록을 따로 만들어 수정 의견·완료 표시·정확도를 그대로 쓴다. 묶음 정보로 탭을 만든다.
@@ -605,6 +679,39 @@ app.post("/api/reviews", async (req, res) => {
     delete tracker.preview;
     if (progressId) setTimeout(() => progress.delete(progressId), 60_000).unref();
   }
+});
+
+// 규칙만으로 저장한 검토(자동 모드)에 AI 단계를 나중에 돌린다. 저장된 PDF·본문·그림을 쓰므로 기사 사이트에 다시 접속하지 않는다.
+// 같은 검토 번호의 기록을 새 결과로 바꾼다(조사 1개 검토만).
+app.post("/api/reviews/:id/ai", async (req, res) => {
+  try {
+    const id = req.params.id;
+    if (!/^[0-9a-f-]{36}$/.test(id)) return res.status(404).json({ error: "검토 이력이 없습니다." });
+    const row = db.prepare("SELECT result_json FROM reviews WHERE id=?").get(id);
+    if (!row) return res.status(404).json({ error: "검토 이력이 없습니다." });
+    const result = store.readResult(row.result_json);
+    if (result.ai?.reason !== "rules_only") return res.json(result); // 이미 AI까지 한 검토
+    if (result.group) throw new Error("여러 조사를 묶은 검토는 AI 확인을 나중에 돌릴 수 없습니다.");
+    const readSaved = async name => readFile(join(dataDir, id, name)).catch(() => null);
+    const statsRaw = result.pdfs.statistics ? await readSaved("statistics") : null;
+    const statisticsFile = statsRaw ? { name: result.pdfs.statistics.name || "statistics.pdf", raw: statsRaw, sha256: createHash("sha256").update(statsRaw).digest("hex") } : null;
+    const imageFiles = [];
+    for (const meta of result.article.images || []) { const raw = await readSaved(`image-${meta.index}`); if (raw) imageFiles.push({ ...meta, raw }); }
+    // 처음 검토 때처럼 작은 그림은 AI용으로 키워 보낸다(키우지 않으면 그림 속 숫자를 덜 읽음: 시험 24개 → 13개).
+    if (imageFiles.length) {
+      const context = await (await getBrowser()).newContext({ javaScriptEnabled: false });
+      try { await Promise.all(imageFiles.map(async file => { file.aiRaw = await enlargeForAi(context, file); })); }
+      finally { await context.close().catch(() => {}); }
+    }
+    const timings = {};
+    const timed = async (name, work) => { const t = performance.now(); try { return await work(); } finally { timings[name] = Math.round(performance.now() - t); } };
+    const aiModel = pickModel(req.body?.model);
+    const reviewed = await withModel(aiModel, () => reviewOneSurvey({ baseArticle: result.article, imageFiles, pdfs: result.pdfs, statisticsFile,
+      profile: surveyProfile(result.pdfs), siblings: [], kind: result.kind, wirelessPercentage: undefined, priorCases: verifiedPriorCases(result.article.text), timed }));
+    const updated = { ...result, article: reviewed.article, findings: reviewed.findings, ai: reviewed.ai, timings: { ...result.timings, ...timings } };
+    db.prepare("UPDATE reviews SET result_json=?, model=? WHERE id=?").run(store.packResult(updated), reviewed.ai.model || aiModel, id);
+    res.json(updated);
+  } catch (error) { res.status(400).json({ error: error.message }); }
 });
 
 app.get("/api/failed-urls", (_req, res) => {

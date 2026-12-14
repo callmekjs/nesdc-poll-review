@@ -1,0 +1,99 @@
+// 자동 모드 시험판(2026-12-13, 샌드박스 전용). 서버가 NESDC_AUTO_MODE=1일 때만 모드 고르기가 보인다.
+// 반자동 = 지금 방식(기사 주소를 직접 붙여 넣음). 자동 = AI가 기사를 찾고, 찾은 기사마다 지금의 검토를 그대로 돌린다.
+(function(){
+  let autoRunning=false,autoStop=false;
+  const statusOf=data=>{const f=(data.findings||[]).filter(x=>x.article);const n=s=>f.filter(x=>x.status===s).length;
+    return {red:n('수치 불일치')+n('내용 불일치')+n('누락 의심'),gray:n('추가 확인 필요'),green:n('충족·일치')};};
+  function setMode(mode){
+    document.body.dataset.mode=mode;
+    document.querySelectorAll('.modebtn').forEach(b=>{b.classList.toggle('primary',b.dataset.mode===mode);b.setAttribute('aria-pressed',b.dataset.mode===mode);});
+    document.querySelectorAll('.semi-only').forEach(el=>el.hidden=mode==='auto');
+    document.querySelectorAll('.auto-only').forEach(el=>el.hidden=mode!=='auto');
+    $('pasteField').hidden=mode==='auto';
+    if(mode!=='auto')$('autoPanel').hidden=true;else if($('autoRows').children.length)$('autoPanel').hidden=false;
+    $('modeHelp').textContent=mode==='auto'
+      ?'자동 모드(시험판): 등록현황·질문지(결과통계표는 선택)만 올리면, 네이버 뉴스 목록과 AI 검색으로 최초 공표 기사와 인용 기사를 찾아 한 건씩 검토합니다. 비용을 줄이려고 자동 검토는 규칙만으로 하고, AI는 [AI 확인]을 누른 기사에만 씁니다. 찾은 기사가 이 조사 기사가 맞는지는 꼭 확인하세요.'
+      :'반자동 모드(지금 방식): 직접 찾은 기사 주소를 붙여 넣고 검토합니다.';
+  }
+  // 자동으로 못 읽은 기사(사이트 차단·연결 실패·본문 없음 등)는 이 단추로 바로 반자동 검토로 넘긴다(2026-12-13 담당자 요청):
+  // 올린 PDF는 그대로 두고, 기사 주소·검토 종류를 채우고, 원래 기사를 새 탭에 열어 본문을 복사해 붙여 넣게 한다.
+  function semiFor(a){
+    setMode('semi');
+    $('url').value=a.url;$('kind').value=a.kind==='initial'?'initial':'citation';
+    $('pasteText').value='';
+    window.open(a.url,'_blank','noopener');
+    $('pasteField').scrollIntoView({block:'center'});$('pasteText').focus();
+    $('pasteHelp').innerHTML='<b>자동 모드에서 넘어온 기사입니다.</b> 새 탭에 열린 기사에서 제목부터 본문 끝까지 복사해 여기에 붙여 넣고 검토 단추를 누르세요. 올린 PDF는 그대로 씁니다. 자동 검토 목록은 위의 "자동 모드" 단추를 누르면 다시 보입니다.';
+  }
+  function semiButton(tr,a){if(!tr)return;const box=tr.querySelector('.autoopen');const b=document.createElement('button');b.type='button';b.textContent='반자동으로 검토';b.title='기사 본문을 직접 붙여 넣어 검토합니다';b.onclick=()=>semiFor(a);box.append(' ',b);}
+  // 비용 줄이기(2026-12-13): 자동 검토는 규칙만(AI 없음)으로 하고, AI는 담당자가 이 단추를 누른 기사에만 돌린다.
+  // 저장된 PDF·본문·그림으로 다시 판정하므로 기사 사이트에 다시 접속하지 않는다. AI는 회색을 초록으로만 바꾸고(칸 확인), 끝나면 결과를 연다.
+  function aiButton(tr,id,cell,doubt,model){
+    const box=tr.querySelector('.autoopen');const b=document.createElement('button');b.type='button';b.textContent='AI 확인';b.title='이 기사만 AI로 회색 숫자를 한 번 더 확인합니다(비용 발생)';
+    b.onclick=async()=>{b.disabled=true;b.textContent='AI 확인 중…';
+      try{const r=await fetch('/api/reviews/'+id+'/ai',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model})});const d=await r.json();if(!r.ok)throw Error(d.error);
+        const c=statusOf(d);cell.innerHTML=`<span class="badge issue">빨강 ${c.red}</span> <span class="badge review">회색 ${c.gray}</span> <span class="badge good">초록 ${c.green}</span> <span class="aichip">AI 확인함</span>${doubt}`;
+        b.remove();await showReview(d);$('comparePanel').scrollIntoView({block:'start'});}
+      catch(error){b.disabled=false;b.textContent='AI 확인';alert('AI 확인 실패: '+error.message);}};
+    box.append(' ',b);
+  }
+  function row(a,k){return `<tr data-k="${k}"><td>${k+1}</td><td>${esc(a.outlet||'—')}<br><a href="${esc(a.url)}" target="_blank" rel="noreferrer noopener" class="muted" style="font-size:11px">${esc(a.title||a.url)}</a></td><td>${a.kind==='initial'?'<b>최초 공표</b>':'인용'}<br><span class="muted" style="font-size:11px">${{naver:'네이버',ai:'AI 검색',both:'네이버+AI',initial:'_1 매체(AI가 찾음)'}[a.source]||''}${a.published?' · '+esc(new Date(a.published).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})):''}</span></td><td class="autostate">대기</td><td class="autoopen"></td></tr>`;}
+  async function runAuto(){
+    if(autoRunning){autoStop=true;$('autoRun').textContent='멈추는 중…';return;}
+    const status=$('autoStatus');status.className='';
+    try{
+      const grouped=currentSurveyGroups();
+      if(grouped.problems.length)throw Error(grouped.problems.join(' '));
+      if(grouped.surveys.length!==1)throw Error('자동 모드 시험판은 조사 1개(등록현황·질문지 한 쌍)만 받습니다.');
+      const survey=grouped.surveys[0];
+      if(!survey.registration||!survey.questionnaire)throw Error('등록현황·질문지 PDF를 올려 주세요.');
+      autoRunning=true;autoStop=false;$('autoRun').textContent='멈추기';
+      const item={};for(const role of FILE_ROLES)if(survey[role])item[role]={name:survey[role].file.name,base64:await fileBase64(survey[role].file)};
+      const model=$('aiModel').value||undefined,t0=Date.now();
+      const tick=setInterval(()=>{status.textContent=`① 등록현황을 읽고 네이버 뉴스·AI 검색으로 기사를 찾는 중입니다(1~3분)… ${Math.round((Date.now()-t0)/1000)}초`;},1000);
+      let found;
+      try{const r=await fetch('/api/auto/find',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({registration:item.registration,model})});found=await r.json();if(!r.ok)throw Error(found.error);}
+      finally{clearInterval(tick);}
+      const f=found.facts;
+      $('autoFacts').innerHTML=`<b>등록번호 ${esc(f.number||'?')}</b> · ${esc(f.agency||'')} · 조사일 ${esc(f.surveyDays.join(', '))} · ${esc(f.sample||'?')}명<br>최초 공표 매체(_1): ${esc(f.media||'?')} · 지정일시 ${esc(f.designated||'?')} · ${(found.initial||[]).map(i=>i.url?`최초 공표 글 찾음(${esc(i.domain||'')})`:i.error?'최초 공표 찾기 실패':`최초 공표 글 못 찾음${i.domain?' (매체 주소 '+esc(i.domain)+')':''} — 직접 확인`).join(' · ')}<br><span class="muted">${found.seconds}초 · 기사 후보 ${found.articles.length}건 · 네이버 ${found.naver?.state==='used'?`${found.naver.count}건(검색 ${found.naver.calls}번, 받은 기사 ${found.naver.raw}건 중)`:found.naver?.state==='no_key'?'열쇠 없음':'실패: '+esc(found.naver?.error||'')} · AI 검색 ${found.aiError?'실패: '+esc(found.aiError):`${found.aiCount}건(검색 ${found.searches}번)`} · 검토는 앞에서부터 ${found.reviewLimit}건까지</span>`;
+      $('autoRows').innerHTML=found.articles.map(row).join('')||'<tr><td colspan="5">AI가 기사를 찾지 못했습니다. 반자동 모드로 직접 주소를 넣어 주세요.</td></tr>';
+      $('autoPanel').hidden=false;
+      let done=0;
+      for(const [k,a] of found.articles.entries()){
+        if(autoStop)break;
+        if(a.early){$('autoRows').querySelector(`tr[data-k="${k}"] .autostate`).innerHTML='<span class="badge issue">지정일시 전 게재</span><br><span class="muted" style="font-size:11px">다른 조사이거나 사전 공표일 수 있어 자동 검토하지 않았습니다 — 직접 확인</span>';semiButton($('autoRows').querySelector(`tr[data-k="${k}"]`),a);continue;}
+        if(k>=found.reviewLimit){$('autoRows').querySelector(`tr[data-k="${k}"] .autostate`).textContent='검토 안 함(상한)';continue;}
+        const tr=$('autoRows').querySelector(`tr[data-k="${k}"]`),cell=tr.querySelector('.autostate');
+        cell.textContent='검토 중…';status.textContent=`② 기사 ${k+1}/${found.articles.length} 검토 중입니다(한 건에 30초~2분): ${a.outlet||a.url}`;
+        try{
+          // PDF 보고서(최초 공표가 조사기관 홈페이지 보고서인 경우 등)는 서버가 내려받아 '기사 PDF'로 검토한다.
+          const isPdf=/\.pdf(?:$|[?#])/i.test(a.url);
+          let body={url:a.url,kind:a.kind,surveys:[item],files:{},model,ai:false};
+          if(isPdf){const p=await fetch('/api/auto/pdf',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url:a.url})});const pj=await p.json();if(!p.ok)throw Error(pj.error);body={kind:a.kind,surveys:[item],files:{articlePdf:pj},model,ai:false};}
+          const r=await fetch('/api/reviews',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+          const data=await r.json();if(!r.ok)throw Error(data.error);
+          // 본문이 거의 없으면(예: '본문 하단 첨부 파일 참조' 게시글) 빨강은 믿을 수 없다 — 판정 대신 직접 확인으로.
+          if((data.article?.text||'').replace(/\s+/g,'').length<300){cell.innerHTML=`<span class="badge review">본문 거의 없음(${(data.article?.text||'').replace(/\s+/g,'').length}자)</span><br><span class="muted" style="font-size:11px">내용이 첨부 파일에 있는 글일 수 있습니다 — 직접 확인</span>`;tr.querySelector('.autoopen').innerHTML=`<button type="button">결과 열기</button>`;tr.querySelector('.autoopen button').onclick=async()=>{const x=await fetch('/api/reviews/'+data.id);await showReview(await x.json());};semiButton(tr,a);done++;continue;}
+          const c=statusOf(data);
+          const h=await fetch('/api/auto/hints',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({facts:f,text:data.article?.text||''})}).then(x=>x.json()).catch(()=>({}));
+          const doubt=!h.agency?'<br><span class="badge review">조사기관 이름이 기사에 없음 — 이 조사 기사인지 확인</span>':!h.sample?'<br><span class="muted">표본 수는 기사에 없음</span>':'';
+          cell.innerHTML=`<span class="badge issue">빨강 ${c.red}</span> <span class="badge review">회색 ${c.gray}</span> <span class="badge good">초록 ${c.green}</span> <span class="muted" style="font-size:11px">규칙만</span>${doubt}`;
+          tr.querySelector('.autoopen').innerHTML=`<button type="button">결과 열기</button>`;
+          tr.querySelector('.autoopen button').onclick=async()=>{const x=await fetch('/api/reviews/'+data.id);await showReview(await x.json());$('comparePanel').scrollIntoView({block:'start'});};
+          aiButton(tr,data.id,cell,doubt,model);
+          done++;
+        }catch(error){const msg=/failed to fetch|networkerror|load failed/i.test(error.message)?'검토 서버와 연결이 끊겼습니다(failed to fetch)':error.message;cell.innerHTML=`<span class="badge review">기사 못 읽음</span> <span class="muted" style="font-size:11px">${esc(msg).slice(0,160)}</span>`;semiButton(tr,a);}
+      }
+      status.textContent=`${autoStop?'멈춤':'자동 검토 끝'} · 기사 ${found.articles.length}건 중 ${done}건 검토 · 모두 "자동 검토 · 사람 확인 전" 결과입니다.`;
+      if(typeof loadHistory==='function')loadHistory();
+    }catch(error){status.className='error';status.textContent='실패: '+error.message;}
+    finally{autoRunning=false;$('autoRun').textContent='자동 검토 시작';}
+  }
+  fetch('/api/auto/available').then(r=>r.ok?r.json():null).then(info=>{
+    if(!info?.on)return;
+    $('modeBar').hidden=false;
+    document.querySelectorAll('.modebtn').forEach(b=>b.onclick=()=>{if(!autoRunning)setMode(b.dataset.mode);});
+    $('autoRun').onclick=runAuto;
+    setMode('semi');
+  }).catch(()=>{});
+})();
