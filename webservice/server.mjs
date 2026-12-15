@@ -27,6 +27,7 @@ import { createActivityStore } from "./lib/activity.mjs";
 import { surveyProfile, surveySpans } from "./lib/surveys.mjs";
 import { SURVEY_LIMITS, surveyProblems } from "./public/surveygroups.mjs";
 import { noteContext, cleanNoteText, bundleEntries } from "./lib/feedbackbundle.mjs";
+import { pdfHealth, recordHealthNote } from "./lib/pdfhealth.mjs";
 import { makeZip } from "./lib/zip.mjs";
 import { createStore } from "./lib/storage.mjs";
 import { pastedArticle, PASTE_HINT } from "./lib/pastedarticle.mjs";
@@ -678,6 +679,8 @@ app.post("/api/reviews", async (req, res) => {
       issues: review.findings.filter(f => f.status === "수치 불일치" || f.status === "내용 불일치").length })) } : null;
     const results = reviewed.map((review, k) => ({ id: ids[k], kind, article: review.article, pdfs: surveyPdfs[k], findings: review.findings, ai: review.ai,
       priorCases, created_at: article.captured_at, timings, registration_number: profiles[k].number, ...(group ? { group } : {}),
+      // 결과통계표 읽기 건강 검사(lib/pdfhealth.mjs): 이상하면 화면 안내 + 자동 의견.
+      ...(surveyPdfs[k].statistics ? { pdfHealth: pdfHealth(surveyPdfs[k].statistics) } : {}),
       files: fileMeta(k) }));
     const tSave = performance.now();
     const articleHash = createHash("sha256").update(article.text).digest("hex");
@@ -702,6 +705,11 @@ app.post("/api/reviews", async (req, res) => {
       await Promise.all(reviewDirs.map(dir => rm(dir, { recursive: true, force: true }).catch(() => {})));
       throw error;
     }
+    // 표를 제대로 못 읽은 결과통계표는 의견 꾸러미에 자동 의견을 남긴다(같은 PDF는 한 번만). 실패해도 검토 결과는 그대로 보여 준다.
+    results.forEach((result, k) => {
+      try { recordHealthNote(db, { ...result, agency: profiles[k].agency }, { id: randomUUID() }); }
+      catch (error) { console.error("[pdf-health]", error.message); }
+    });
     res.json(results[0]);
   } catch (error) { res.status(400).json({ error: error.message }); }
   finally {
