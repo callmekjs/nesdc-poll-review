@@ -2304,6 +2304,17 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     if (chosen.length > 1) {
       if (chosen.some(c => !areaOf(c)) && chosen.some(unnamedArea)) chosen = chosen.filter(c => !unnamedArea(c));
     }
+    // "▲부산울산경남 한동훈 14.8% 장동혁 14.2% 오세훈 12.8%"(2026-12-15 디지털타임스 17401): 장동혁은 '차기지도자_야당그룹'과
+    // '국민의힘_차기 당권 주자' 두 표에 다 있지만, 같은 문장(없으면 같은 문단의 바로 앞 문장)에서 앞 숫자가 그중 한 표로 정확히
+    // 확정됐으면 나열이 이어진 것이다. 그 표 칸 값이 기사 값과 정확히 같을 때만 그 표로 정한다(다르면 회색 그대로, 빨강 없음).
+    if (chosen.length > 1) {
+      const prior = resolved.filter(r => r.exact && r.index < number.index
+        && (r.sentence === sentenceIndex || (r.sentence === sentenceIndex - 1 && r.paragraph === sentence.paragraph)));
+      const lastSentence = prior.length ? prior.at(-1).sentence : null;
+      const listTables = new Set(prior.filter(r => r.sentence === lastSentence).map(r => r.cell.tableId));
+      const same = listTables.size === 1 ? chosen.filter(c => listTables.has(c.table.id)) : [];
+      if (same.length === 1 && same[0].values.size === 1 && matchesDisplayedValue(number.value, [...same[0].values][0], null)) chosen = same;
+    }
     if (chosen.length > 1) return push({ comparisonReason: "ambiguous_question", ...evidenceCandidates(chosen.flatMap(c => c.cells)),
       detail: `같은 항목이 여러 표(${chosen.map(c => c.table.label).join(", ")})에 있어 어느 표의 수치인지 확정하지 못했습니다.` });
     const pick = chosen[0];
