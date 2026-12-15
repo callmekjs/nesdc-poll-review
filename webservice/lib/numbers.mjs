@@ -1396,10 +1396,14 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const blocks = samples.map((s, i) => {
       const k = sentenceAt(s.index), paragraphEnd = sentences.filter(x => x.paragraph === sentences[k].paragraph).at(-1).end;
       const end = Math.min(paragraphEnd, samples[i + 1]?.index ?? Infinity);
-      return { sample: s, sentence: k, start: s.index, end, method: /응답률|표본\s*오차/.test(articleText.slice(s.index, end)) };
+      // '오차범위 ±3.1%p'도 표본오차다(2026-12-15 디지털타임스 17402).
+      return { sample: s, sentence: k, start: s.index, end, method: /응답률|표본\s*오차|오차\s*범위/.test(articleText.slice(s.index, end)) };
     }).filter(b => b.method);
     const own = blocks.filter(b => b.sample.value === registeredSample), other = blocks.filter(b => b.sample.value !== registeredSample);
-    if (!own.length || !other.length || other.some(b => own.some(o => o.sentence === b.sentence))) return [];
+    // 두 덩어리가 한 문장이면 나누지 않았는데, "국정수행 평가(7~11일·2515명·…·응답률 3.1%)와 정당지지도 주간집계(10~11일·1012명·
+    // 오차범위 ±3.1%p…)"(2026-12-15 17402)처럼 한 문장 안에 괄호로 나란히 적기도 한다. 다른 덩어리가 이번 덩어리보다 앞에 있고 둘 다
+    // 응답률·표본오차를 담으면 표본 수 위치로 나눈다(다른 덩어리는 다음 표본 수 앞에서 끝남).
+    if (!own.length || !other.length || other.some(b => own.some(o => o.sentence === b.sentence && b.start > o.start))) return [];
     return other;
   })();
   const resolved = []; // %p(격차) 확인용: 표 칸과 연결된 % 수치들
@@ -2632,7 +2636,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const before = articleText.slice(s.start, f.article.start);
     const lastAt = re => Math.max(-1, ...[...before.matchAll(re)].map(m => m.index));
     const a = lastAt(APPROVAL_WORD), b = lastAt(PARTY_WORD);
-    if (a < 0 || a < b) return f;
+    // "국민의힘 지도부가 순회한 대구경북(26.0→33.9%)에서도 이 대통령 지지율이 올랐다"(2026-12-15 디지털타임스 17402): 국정평가 낱말이
+    // 숫자 뒤에 오고, 숫자와 그 낱말 사이에 정당 이름이 없으면 그 숫자도 대통령 지지율이다.
+    const after = articleText.slice(f.article.end, s.end);
+    const firstAt = re => { const m = [...after.matchAll(re)][0]; return m ? m.index : Infinity; };
+    const approvalAfter = firstAt(APPROVAL_WORD) < Math.min(40, firstAt(PARTY_WORD));
+    if ((a < 0 || a < b) && !approvalAfter) return f;
     return { ...f, status: "추가 확인 필요", comparisonReason: "other_survey",
       detail: "대통령 국정 평가 숫자로 보입니다. 이번 조사 결과표에는 이 문항이 없고, 기사에 따로 적힌 다른 조사(표본 수가 다름)의 결과라 이번 PDF로 확인할 수 없습니다." };
   };

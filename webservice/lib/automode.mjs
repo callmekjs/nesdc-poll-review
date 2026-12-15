@@ -54,7 +54,8 @@ export function cleanArticles(list, limit = AUTO_LIMIT) {
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({ url: u.toString(), title: String(a.title || "").slice(0, 200), outlet: String(a.outlet || "").slice(0, 60),
-      published: String(a.published || "").slice(0, 40), evidence: String(a.evidence || "").slice(0, 300), source: a.source || "ai" });
+      published: String(a.published || "").slice(0, 40), evidence: String(a.evidence || "").slice(0, 300), source: a.source || "ai",
+      ...(a.weak ? { weak: true } : {}) }); // 2026-12-15: 전에는 여기서 weak 표시가 지워져 '근거 약한 기사는 뒤로'가 안 됐다
     if (out.length >= limit) break;
   }
   return out;
@@ -192,6 +193,13 @@ export function naverCandidates(items, facts, names, days = 7) {
   const designatedDay = facts.designated ? Number(facts.designated.slice(8, 10)) : null;
   const surveyYear = facts.surveyDays?.[0] ? Number(facts.surveyDays[0].slice(0, 4)) : null;
   const flatNames = names.map(n => n.replace(/\s+/g, ""));
+  // 같은 기관이 같은 의뢰자로 여러 조사를 한꺼번에 발표한 기사(2026-12-15 담당자 17402: 리얼미터·아시아경제가 대통령 지지율 7~11일
+  // 2515명과 정당 지지도 10~11일 1012명(이번 조사)을 같이 발표 → 요약에 다른 조사 날짜·표본만 보여 최초 공표 기사들까지 빠졌다).
+  // 지정일시 12시간 전~이틀 뒤에 실렸고 조사기관과 (기관이 아닌) 의뢰자 이름이 함께 나오면 이번 조사도 실린 기사로 본다.
+  const flatOf = s => String(s || "").replace(/\s+/g, "");
+  const agencyNames = flatNames.filter(n => flatOf(facts.agency).includes(n) || n.includes(flatOf(facts.agency)));
+  const requesterNames = flatNames.filter(n => flatOf(facts.requester).includes(n) && !agencyNames.includes(n));
+  const designatedAt = facts.designated ? new Date(`${facts.designated.replace(" ", "T")}:00+09:00`).getTime() : null;
   // 'strong'(이번 조사 근거가 분명) · 'weak'(이름과 % 숫자만 있고 어긋나는 근거는 없음) · false(다른 조사·관계없는 글)
   const relevant = (title, summary, at) => {
     const text = `${title} ${summary}`;
@@ -218,6 +226,8 @@ export function naverCandidates(items, facts, names, days = 7) {
     const todayHit = sameDay && /(?:이날|오늘(?:\(\d{1,2}일\))?)\s*(?:발표|공개|공표|나온|나왔)/.test(text);
     const percent = /\d(?:\.\d)?\s*[%％]/.test(text);
     if (dateHit || sampleHit || pubHit) return "strong";
+    const near = designatedAt != null && Number.isFinite(at) && at >= designatedAt - 12 * 3600000 && at <= designatedAt + 48 * 3600000;
+    if (near && percent && agencyNames.some(n => flat.includes(n)) && requesterNames.some(n => flat.includes(n))) return "strong";
     if (rangeOther || pubOther || sampleOther) return false; // 다른 조사 날짜 범위·발표일·표본 수
     if (percent && (todayHit || (sameDay && titleNamed))) return "strong";
     // 제목에 기관 이름·꼬리표가 있고 % 숫자가 있는 기사는, 다른 조사 날짜 범위·발표일·표본 수가 없으면 이번 조사 기사로 본다

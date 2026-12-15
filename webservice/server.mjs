@@ -504,19 +504,12 @@ app.post("/api/auto/find", async (req, res) => {
     const ai = naver.state === "used" && naver.articles.length
       ? { articles: [], searches: 0, usage: {}, skipped: true }
       : await findArticlesWithAi(facts, { request: fetchResponses, model, exclude: reviewedUrls }).catch(error => ({ articles: [], error: error.message, searches: 0, usage: {} }));
-    // 게재 시각 순(이른 기사 먼저, 시각 모르는 AI 후보는 뒤)
-    // 순서: 제목에 조사기관 이름이 있는 기사(이 조사를 주로 다룬 기사) 먼저, 그다음 게재 시각 순. 지정일시보다 먼저 실린 기사는
-    // 다른 조사이거나 사전 공표일 수 있어 자동 검토하지 않고 맨 뒤에 '사람 확인'으로 둔다.
+    // 순서(2026-12-15 담당자: "_1의 최초 공표 시점부터 찾아 줘"): 최초 공표 글 → 이번 조사 근거가 분명한 기사를 지정일시부터 게재 시각 순
+    // → 근거 약한 기사(해설·칼럼 등) → 지정일시보다 먼저 실린 기사(다른 조사·사전 공표일 수 있어 자동 검토 않고 '사람 확인'). 시각 모르는 AI 후보는 각 무리의 뒤.
+    // 전에는 제목에 기관 이름이 있는 기사를 먼저 놓았는데, 네이버가 제목을 잘라('[아경-리…') 최초 기사가 뒤로 밀려 쓰지 않는다.
     const time = a => Date.parse(a.published) || Infinity;
     const designated = facts.designated ? Date.parse(`${facts.designated.replace(" ", "T")}:00+09:00`) : null;
-    const names = (naver.names || []).map(n => n.replace(/\s+/g, ""));
-    const rank = a => (designated && time(a) < designated ? 4 : 0) + (a.weak ? 2 : 0) + (titleNamesPoll(a.title) ? 0 : 1);
-    // 제목에 기관 이름이 있거나, 제목 끝 꼬리표('[갤럽]', '[KSOI]')가 기관 이름의 일부면 이 조사를 주로 다룬 기사다.
-    function titleNamesPoll(title) {
-      const flat = String(title || "").replace(/\s+/g, "");
-      if (names.some(n => flat.includes(n))) return true;
-      return [...flat.matchAll(/[\[<]([^\]>]{2,12})[\]>]/g)].some(m => names.some(n => n.includes(m[1].replace(/조사$/, ""))));
-    }
+    const rank = a => (designated && time(a) < designated ? 4 : 0) + (a.weak ? 2 : 0);
     // _1 매체명에 적힌 매체가 최초 공표, 나머지는 인용(담당자 기준). 매체 주소는 _1에 적힌 주소 + AI가 찾은 공식 주소.
     const mediaHosts = initial.map(i => i.domain).filter(Boolean);
     const initialArticles = initial.map(i => i.article).filter(Boolean);
