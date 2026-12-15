@@ -175,7 +175,8 @@ function findNameForm(text, core, cue, conducted, source) {
   // 나온 이름은 introduced=false로 돌려 확정하지 않는다.
   // "엠브레인퍼블릭·케이스탯리서치·코리아리서치·한국리서치가 … 실시한"(2026-12-14 NBS 17399): 이름이 '·'·','로 이어진 기관 목록 안에
   // 있으면 목록 끝에서 뒤 단서를 본다.
-  const listEnd = at => at + core.length + (/^(?:[·,、/]\s*[가-힣A-Za-z]{2,15}(?:리서치|퍼블릭|갤럽|미터|연구소|코리아|인터내셔널|씨앤아이|여론조사|폴|스탯)(?=[^가-힣A-Za-z]|[가이은는의와과등]|$))*/.exec(compact.slice(at + core.length))?.[0].length || 0);
+  // "엠브레인퍼블릭과 케이스탯리서치, 코리아리서치, 한국리서치가 … 실시한"(2026-12-15 오마이뉴스 17399)처럼 '과·와'로 이은 목록도 같다.
+  const listEnd = at => at + core.length + (/^(?:(?:[·,、/]|과|와)\s*[가-힣A-Za-z]{2,15}(?:리서치|퍼블릭|갤럽|미터|연구소|코리아|인터내셔널|씨앤아이|여론조사|폴|스탯)(?=[^가-힣A-Za-z]|[가이은는의와과등]|$))*/.exec(compact.slice(at + core.length))?.[0].length || 0);
   // "엠브레인퍼블릭·…·한국리서치. 통신 3사 휴대전화 가상번호 전화면접조사. 응답률 19.4%."(2026-12-14 더리포트): 기관 목록 바로 다음 문장이
   // 조사방법·응답률이면 조사 개요 줄의 기관 소개다.
   const summaryLine = at => /^[.,]?(?:[^.]{0,30}(?:전화면접|자동응답|ARS|가상번호|무선전화|유선전화|응답률|표본오차|웹조사|면접조사))/.test(compact.slice(listEnd(at), listEnd(at) + 45));
@@ -361,7 +362,8 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
       const registered = registeredName(pdfs, item.id);
       const [label, topic, as] = item.id === "agency" ? ["조사기관명", "조사기관명은", "조사기관으로"] : ["조사의뢰자", "조사의뢰자는", "조사의뢰자로"];
       if (registered) {
-        const AGENCY_CUE = /조사기관|여론조사|전문기관|의뢰로|실시|자체조사|조사(?:했|한|를|결과|에서|\()/;
+        // "뉴데일리가 리서치웰에 의뢰해 지난 9~10일 …"(2026-12-15 한국경제 17401): 이름 바로 뒤 '에 의뢰'도 조사기관 소개다(뒤 글자 맨 앞만, 앞뒤를 이은 문자열의 공백 뒤).
+        const AGENCY_CUE = /조사기관|여론조사|전문기관|의뢰로|실시|자체조사|조사(?:했|한|를|결과|에서|\()| (?:에|에게|측에)의뢰/;
         const parts = item.id === "requester" && !registered.self ? registered.core.split(/[\/,、]|및/).filter(part => part.length >= 3) : [];
         const findName = source => {
           if (item.id === "agency" || registered.self) return findNameInArticle(source, registered.core, AGENCY_CUE, NAME_CONDUCTED, NAME_SOURCE);
