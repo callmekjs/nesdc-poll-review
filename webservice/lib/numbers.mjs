@@ -2800,6 +2800,13 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       return { ...f, scope: where, status: "추가 확인 필요", comparisonReason: "poll_scope_uncertain",
         detail: `${f.detail} — 여러 조사(${scope.others.slice(0, 4).join("·")} 등)를 함께 다룬 기사이고 ${label}이라 단정하지 않습니다.` };
     }
+    // "조국혁신당은 6.5%, 개혁신당은 1.8%, 진보당은 1.5%였으며"(2026-12-15 미디어워치 17401, 리얼미터 조사 문단): 다른 조사 문단의 회색
+    // 숫자에 이번 PDF 칸과 비교한 설명("같은 항목이 여러 표 …")을 붙이면 이번 조사 숫자를 못 읽은 것처럼 보인다. 회색은 그대로 두고
+    // PDF에 없는 정보(연보라)로 표시하고, 어느 조사 문단인지 적는다. 초록·빨강은 바꾸지 않는다.
+    if (where === "other" && f.status === "추가 확인 필요" && !f.outsidePdf && !/other_period|approximate/.test(f.comparisonReason || "")) {
+      return { ...f, scope: where, comparisonReason: "other_survey", pdf: null,
+        detail: `여러 조사(${scope.others.slice(0, 4).join("·")} 등)를 함께 다룬 기사에서 다른 조사를 설명하는 문단의 수치로 보입니다. 이번 조사 PDF에는 원래 없는 값이라 대조하지 않았습니다.` };
+    }
     return { ...f, scope: where };
   }));
 }
