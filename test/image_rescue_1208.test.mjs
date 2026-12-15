@@ -39,8 +39,8 @@ assert.equal(old[5].status, "추가 확인 필요", "같은 값 두 칸이면 �
   const before = [f("p", 0, "10.0%", "충족·일치", { pdf: pdf("전체", "조국혁신당") }), f("q", 0, "10.0%", "추가 확인 필요")];
   assert.equal(mergeImageRescue(before, [f("y", 0, "10.0%", "충족·일치", { pdf: pdf("전체", "조국혁신당") })], "gpt-5"), 0);
 }
-// 다시 읽기 모델: 2026-12-13부터 기본은 끔(gpt-5 종료). 켜면 mini 뒤에만 큰 모델로.
-assert.equal(rescueModel("gpt-5.4-mini"), null);
+// 다시 읽기 모델: 12-13 끔(gpt-5 종료) → 12-15 기본 gpt-5.4로 다시 켬. mini 뒤에만 큰 모델로.
+assert.equal(rescueModel("gpt-5.4-mini"), "gpt-5.4");
 process.env.NESDC_AI_RESCUE_MODEL = "gpt-5.5";
 assert.equal(rescueModel("gpt-5.4-mini"), "gpt-5.5");
 assert.equal(rescueModel("gpt-5.5"), null);

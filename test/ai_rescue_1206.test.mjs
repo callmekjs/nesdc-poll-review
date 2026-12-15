@@ -6,7 +6,7 @@ import { applyAiCellPicks } from "../webservice/lib/aicells.mjs";
 
 // 2026-12-13: gpt-5 종료로 기본은 끔. 변수로 켤 수 있고, 종료된 모델 이름이면 켜지지 않는다.
 delete process.env.NESDC_AI_RESCUE_MODEL;
-assert.equal(rescueModel("gpt-5.4-mini"), null, "기본은 끔");
+assert.equal(rescueModel("gpt-5.4-mini"), "gpt-5.4", "기본은 gpt-5.4로 다시 묻기(12-15)");
 process.env.NESDC_AI_RESCUE_MODEL = "gpt-5.5";
 assert.equal(rescueModel("gpt-5.4-mini"), "gpt-5.5");
 assert.equal(rescueModel("gpt-5.4"), null, "이미 큰 모델이면 다시 묻지 않음");
