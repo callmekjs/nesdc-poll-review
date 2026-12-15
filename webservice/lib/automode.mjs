@@ -116,7 +116,10 @@ export function sameSurveyHints(facts, text) {
     .flatMap(n => [n, n.replace(/(?:조사)?연구소$|자체\s*조사$/, "")]) // '한국갤럽조사연구소' → 기사의 '한국갤럽'
     .map(n => n.replace(/\s+/g, "")).filter(n => n.length >= 2);
   const agency = names.some(n => body.includes(n));
-  const sample = facts.sample ? new RegExp(`(?<![\\d,])(?:${facts.sample.toLocaleString("en-US").replace(",", ",?")}|${facts.sample})명`).test(body) : false;
+  // "전국 성인 1천12명을 대상으로"(2026-12-15 뷰스앤뉴스 17402)처럼 '천'을 섞은 표기도 표본 수다(없으면 목록에 '표본 수는 기사에 없음'). 등록값이 글자("1012")여도 "1,012명"을 찾는다.
+  const n = Number(String(facts.sample ?? "").replace(/,/g, ""));
+  const korean = Number.isInteger(n) && n >= 1000 && n < 10000 ? `|${Math.floor(n / 1000)}천${n % 1000 || ""}` : "";
+  const sample = facts.sample ? new RegExp(`(?<![\\d,])(?:${(Number.isFinite(n) ? n : facts.sample).toLocaleString("en-US").replace(",", ",?")}|${Number.isFinite(n) ? n : facts.sample}${korean})명`).test(body) : false;
   return { agency, sample };
 }
 
