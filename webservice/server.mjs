@@ -475,7 +475,7 @@ app.get("/api/models", (_req, res) => res.json({ default: defaultModel(), choice
 const progress = new Map();
 // 자동·반자동 모드(12-14 담당자 요청으로 기본 켜짐). 끄려면 NESDC_AUTO_MODE=0.
 const autoModeOn = () => process.env.NESDC_AUTO_MODE !== "0";
-const AUTO_REVIEW_LIMIT = Number(process.env.NESDC_AUTO_REVIEW_LIMIT) || 20; // 한 번에 검토할 기사 수 상한
+const AUTO_REVIEW_LIMIT = Number(process.env.NESDC_AUTO_REVIEW_LIMIT) || 50; // 한 번에 검토할 기사 수 상한
 app.get("/api/auto/available", (_req, res) => res.json({ on: autoModeOn(), ai: Boolean(process.env.OPENAI_API_KEY), naver: naverReady(), limit: AUTO_LIMIT, reviewLimit: AUTO_REVIEW_LIMIT }));
 // _1을 읽고(프로그램) AI 웹 검색으로 기사 후보를 찾는다. 기사 검토는 화면이 후보마다 /api/reviews를 하나씩 부른다.
 app.post("/api/auto/find", async (req, res) => {
