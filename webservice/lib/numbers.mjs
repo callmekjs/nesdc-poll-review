@@ -1279,7 +1279,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
   ]).sort((a, b) => a.start - b.start)]));
   // 다른 표 제목에는 없는 이 표만의 단어(3글자 이상, "이용철 법무부 장관 후보자 임명 찬반"의 "이용철"·"법무부")도
   // 표를 가리키는 말로 본다(2026-11-22 디지털타임스 — 제목 단어가 모두 4글자 미만이라 다른 표와 비교).
-  const titleWords = new Map(tables.map(t => [t, new Set(String(t.title).split(/[\s·,()]+/).map(squeeze).filter(w => w.length >= 2 && !labelForms.has(w) && !GENERIC_TITLE_WORDS.has(w)))]));
+  // "주요 정책 과제 평가 - 물가 안정 … 등 경제 정책"(2026-12-15 JIBS 17399): '경제'는 다른 표 제목('국가경제 상황')에도 있어 빠지지만
+  // 이웃한 두 낱말 묶음 '경제정책'은 이 표에만 있다. 기사 "경제 정책을 잘못하고 있다는 응답이 67%, 부동산 정책은 72%"에서 67%를
+  // 뒤의 '부동산 정책' 표와 비교해 거짓 빨강이던 것을, 숫자 앞에 나온 '경제 정책' 표로 정한다. 두 낱말이 모두 흔한 말인 묶음('정당 지지도')은 쓰지 않는다.
+  const titleBigrams = t => { const w = String(t.title).split(/[\s·,()\-]+/).map(squeeze).filter(Boolean);
+    return w.slice(1).map((x, i) => [w[i], x]).filter(([p, q]) => !(GENERIC_TITLE_WORDS.has(p) && GENERIC_TITLE_WORDS.has(q))).map(([p, q]) => p + q).filter(b => /^[가-힣]{4,10}$/.test(b) && !labelForms.has(b)); };
+  const titleWords = new Map(tables.map(t => [t, new Set([...String(t.title).split(/[\s·,()]+/).map(squeeze).filter(w => w.length >= 2 && !labelForms.has(w) && !GENERIC_TITLE_WORDS.has(w)), ...titleBigrams(t)])]));
   for (const t of tables) {
     const m = mentions.get(t);
     for (const w of titleWords.get(t)) {
