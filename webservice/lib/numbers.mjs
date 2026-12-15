@@ -2134,8 +2134,23 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         if (plain.some(c => Math.abs(c.value - number.value) <= tol) && !matched.some(c => Math.abs(c.value - number.value) <= tol)) matched = plain;
       }
       // 결과표에 '무당층'이라는 칸이 따로 있으면(갤럽) 그 칸이 정의이므로 보통 규칙대로 비교한다(17369 실제 오류 26%↔28%).
-      const partyless = !tie && PARTYLESS_FORMS.includes(column?.form) && !/무당/.test(column.key);
-      if (partyless) {
+      // "지지정당이 없거나 모름/무응답은 33%"(2026-12-15 오마이뉴스 17399): 숫자 바로 앞 칸 이름이 '모름'이어도, 그 앞에 '지지정당이 없'이
+      // '거나·또는·과·및' 등으로 이어 붙어 있으면 두 칸(없음 32 + 모름 1)을 합친 무당층 값이다. 합이 같을 때만 초록, 다르면 빨강 금지.
+      const joinedPartyless = !tie && column && /모름|무응답/.test(column.key) && !/없/.test(column.key) && column.start != null
+        && new RegExp(`(?:${PARTYLESS_FORMS.join("|")})[가-힣]{0,3}?(?:거나|또는|이나|과|와|및|·|,|/)$`).test(compact.slice(Math.max(0, column.start - 24), column.start));
+      if (joinedPartyless) {
+        const rowCells = cells.filter(c => rowKey ? c.row === rowKey : TOTAL_ROW_LABELS.includes(c.row));
+        const none = rowCells.filter(c => /없/.test(c.column) && !/모름|무응답/.test(c.column));
+        const unknown = rowCells.filter(c => c.column === column.key);
+        if (none.length === 1 && unknown.length === 1) {
+          const [a, b] = [none[0], unknown[0]];
+          const places = Math.max(...[a.raw, b.raw].map(r => (String(r).replace(/%$/, "").split(".")[1] || "").length));
+          matched = [{ ...a, value: Number((a.value + b.value).toFixed(places)), raw: `${String(a.raw).replace(/%$/, "")}+${String(b.raw).replace(/%$/, "")}`,
+            column_label: `${a.column_label || a.column}+${b.column_label || b.column}`, partylessSum: true }];
+        }
+      }
+      const partyless = joinedPartyless || (!tie && PARTYLESS_FORMS.includes(column?.form) && !/무당/.test(column.key));
+      if (partyless && !joinedPartyless) {
         const hit = partylessOptions(cells.filter(c => rowKey ? c.row === rowKey : TOTAL_ROW_LABELS.includes(c.row))).find(c => matches(c.value));
         if (hit) matched = [hit];
       }
