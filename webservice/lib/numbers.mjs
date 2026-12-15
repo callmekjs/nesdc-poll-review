@@ -839,7 +839,8 @@ function methodologyField(text, sentence, number, numbers, multiSurvey = false) 
     // "국민 10명 중 6명"·"3명 가운데 1명"은 표본 수가 아니라 비율 표현(2026-11-21, 천지일보 3449950)
     if (/^\s*(?:중|가운데)/.test(after) || /\d\s*명\s*(?:중|가운데)\s*$/.test(tail)) return null;
     // "국민의힘(398명)"·"표본이 50명 미만"·"1명씩 추천"은 전체 표본 수가 아니다(2026-11-22, 디지털타임스·위키트리).
-    if (/\(\s*$/.test(tail) || /^\s*(?:씩|미만|이하|이상|초과|가량|정도|안팎|내외|넘|남짓)/.test(after)) return null;
+    // "응답자 과반으로 500명을 넘긴 국민의힘 지지층(517명)"(2026-12-15 디지털타임스 17401)처럼 '을/를' 뒤의 넘·웃돌·돌파도 기준값이다.
+    if (/\(\s*$/.test(tail) || /^\s*(?:씩|미만|이하|이상|초과|가량|정도|안팎|내외|넘|남짓)/.test(after) || /^\s*[을를]\s*(?:넘|웃돌|상회|돌파|밑돌|하회)/.test(after)) return null;
     const near = tail.slice(-14);
     // "대구·경북의 실제 응답자는 88명"(2026-12-07 경북매일 17393)은 전체 표본이 아니라 그 집단의 사례수다(전체와 비교해 거짓 빨강이었음).
     if (SUBGROUP_RESPONDENTS.test(tail)) return null;
