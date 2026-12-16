@@ -13,11 +13,12 @@ import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
 import { NOISE_SELECTORS, readArticleInPage, trimArticleHead, trimArticleTail } from "./lib/articletext.mjs";
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
-import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
+import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, recheckMissingWithAi, groundedArticleQuote, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
   MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel, fetchResponses } from "./lib/ai.mjs";
 import { articleKey, registrationFacts, findArticlesWithAi, findInitialWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, topicsOf, articleType, autoStrict, AUTO_LIMIT } from "./lib/automode.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
+import { redOff, redNumberTargets, redMissingTargets, applyRedNumberPicks, applyRedMissingAnswers } from "./lib/aired.mjs";
 import { applyImageReadings, markSiblingImageValues, imagesToRescue, mergeImageRescue } from "./lib/aiimages.mjs";
 import { IMAGE_LIMITS, collectArticleImages, enlargeForAi, imageType, loadImagesInPage, watchImageResponses } from "./lib/articleimages.mjs";
 import { verifiedNumericLocation } from "./lib/numeric_examples.mjs";
@@ -433,6 +434,11 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     const regText = (pdfs.registration?.pages || []).map(p => p.text).join(" ").replace(/\s+/g, " ");
     const careerContext = { surveyDate: [...new Set(regText.match(/\d{4}-\d{2}-\d{2}/g) || [])].slice(0, 2).join(" ~ "), // 앞 두 날짜(조사 기간). 세 번째는 최초 공표일
       region: /조사대상\s*(.{0,60}?)(?:에\s*거주|표본)/.exec(regText)?.[1]?.trim() || "" };
+    // 빨강 다시 읽기(2026-12-16 담당자, lib/aired.mjs): 규칙이 낸 빨강(숫자·누락 의심)을 AI가 다시 읽는다. 다른 AI 작업과 함께 묻는다.
+    // 빨강을 회색으로 낮추기만 한다(초록·빨강을 새로 만들지 않음). 끄려면 NESDC_AI_RED_RECHECK=0.
+    const redNumbers = redOff() ? [] : redNumberTargets(findings), redMissing = redOff() ? [] : redMissingTargets(findings);
+    const redNumberAsk = redNumbers.length ? timed("ai_red_numbers", () => confirmNumbersWithAi(aiArticle, findings, pdfs, { targets: redNumbers })) : null;
+    const redMissingAsk = redMissing.length ? timed("ai_red_missing", () => recheckMissingWithAi(aiArticle, redMissing)) : null;
     const [suggestion, numeric, confirm, imageRead, careerCheck] = await Promise.all([
       evidence, timed("ai_numeric", () => suggestNumericEvidence(aiArticle, findings, numericExamples)),
       timed("ai_confirm", () => confirmNumbersWithAi(aiArticle, findings, pdfs)), imageReading,
@@ -459,6 +465,13 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     const checked = applyAiCellPicks(findings, confirm.picks, confirm.tables, article.text);
     suggestion.numberCheck = { state: confirm.state, model: confirm.model, asked: confirm.asked, failed: confirm.failed || 0,
       usage: confirm.usage, reason: confirm.reason, ...checked };
+    if (redNumberAsk || redMissingAsk) {
+      const [rn, rm] = await Promise.all([redNumberAsk?.catch(error => ({ state: "unavailable", reason: String(error.message || error) })), redMissingAsk?.catch(error => ({ state: "unavailable", reason: String(error.message || error) }))]);
+      suggestion.redCheck = {
+        numbers: rn ? { state: rn.state, model: rn.model, usage: rn.usage, reason: rn.reason, ...(rn.state === "used" ? applyRedNumberPicks(findings, rn.picks, rn.tables) : {}) } : null,
+        missing: rm ? { state: rm.state, model: rm.model, usage: rm.usage, reason: rm.reason, ...(rm.state === "used" ? applyRedMissingAnswers(findings, rm.answers, aiArticle.text, groundedArticleQuote) : {}) } : null,
+      };
+    }
     // 다시 묻기(2026-12-06): mini가 고른 뒤에도 회색인 숫자만 gpt-5에게 한 번 더 묻는다. 초록만 만들고 빨강은 만들지 않는다.
     const rescue = confirm.state === "used" ? rescueModel(confirm.model) : null;
     if (rescue) {
