@@ -727,10 +727,12 @@ app.post("/api/reviews", async (req, res) => {
       const u = raw.trim().slice(0, 2000);
       return articleUrl && articleKey(u) === articleKey(articleUrl) || pdfSource && articleKey(u) === articleKey(pdfSource) ? null : u; };
     const initialUrls = surveyFiles.map((_, k) => initialUrlFor(k));
+    const initialPaste = typeof req.body?.initialText === "string" && req.body.initialText.trim().length >= 30 ? req.body.initialText.trim().slice(0, 60000) : "";
     const [article, extracted, initials] = await Promise.all([
       timed("article", readArticle),
       timed("pdf", () => mapLimit(pdfJobs, 3, job => pdfExtract(job.file))),
-      timed("initial", () => Promise.all(initialUrls.map(u => u ? readInitialArticle(u) : null))),
+      // 최초 공표 기사 본문 붙여넣기(2026-12-16 17410 쿠키뉴스 403): 붙여 넣은 글이 있으면 주소를 열지 않고 그 글과 비교한다.
+      timed("initial", () => Promise.all(initialUrls.map(u => initialPaste ? { url: u || "", title: "붙여 넣은 최초 공표 기사", text: initialPaste, pasted: true } : u ? readInitialArticle(u) : null))),
     ]);
     const surveyPdfs = surveyFiles.map(() => ({}));
     pdfJobs.forEach((job, n) => { surveyPdfs[job.k][job.role] = { ...extracted[n], name: job.file.name, sha256: job.file.sha256 }; });

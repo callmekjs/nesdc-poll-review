@@ -41,7 +41,8 @@ export function labelsBefore(text, index, width = 25) {
   const from = Math.max(sentenceStart(text, index), index - width);
   const words = new Set();
   for (let w of String(text).slice(from, index).replace(/\d+(?:\.\d+)?\s*(?:%|％|퍼센트|명|%p|포인트)/g, " ").split(/[^가-힣A-Za-z0-9李]+/)) {
-    for (let k = 0; k < 2 && JOSA.test(w) && w.length > 2; k++) w = w.replace(JOSA, "");
+    // 조사는 두 번까지 떼되, '평가·지지·국가'처럼 '가·이'로 끝나는 낱말 자체는 자르지 않는다(2026-12-16 17410: "부정평가는"→"부정평" 실수).
+    for (let k = 0; k < 2 && JOSA.test(w) && w.length > 2 && !(k > 0 && /(?:평가|지지|국가|정치|대가|증가)$/.test(w)); k++) w = w.replace(JOSA, "");
     if (!w || GENERIC.has(w)) continue;
     if (!/^\d{2}대$/.test(w) && (w.length < 2 || /^\d+$/.test(w))) continue;
     for (const [re, to] of ALIASES) if (re.test(w)) { w = to; break; }

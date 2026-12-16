@@ -71,3 +71,10 @@ console.log("initial compare ok");
   assert.equal(g[0].initialCompare.state, "same");
   console.log("initial same-value ok");
 }
+// "부정평가는"의 '는'만 떼고 '가'는 남긴다(17410 쿠키뉴스↔매일경제, 띄어 쓴 "부정 평가는"과 같은 말)
+{
+  const { labelsBefore: lb } = await import("../webservice/lib/initialcompare.mjs");
+  const t = "부정평가는 68.5%";
+  assert.ok(lb(t, t.indexOf("68.5")).has("부정평가"));
+  console.log("initial josa ok");
+}
