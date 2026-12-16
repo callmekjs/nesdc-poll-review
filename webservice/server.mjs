@@ -720,7 +720,8 @@ app.post("/api/reviews", async (req, res) => {
 });
 
 // 규칙만으로 저장한 검토(자동 모드)에 AI 단계를 나중에 돌린다. 저장된 PDF·본문·그림을 쓰므로 기사 사이트에 다시 접속하지 않는다.
-// 같은 검토 번호의 기록을 새 결과로 바꾼다(조사 1개 검토만).
+// 같은 검토 번호의 기록을 새 결과로 바꾼다. 여러 조사를 묶은 검토(2026-12-16, 자동 모드 조사 여러 개)는 묶음의 모든 탭을
+// 처음 검토 때처럼 서로를 '다른 조사'로 알려 주며 함께 다시 돌린다(다른 조사 숫자를 이 조사 숫자로 잘못 보지 않게).
 app.post("/api/reviews/:id/ai", async (req, res) => {
   try {
     const id = req.params.id;
@@ -729,26 +730,46 @@ app.post("/api/reviews/:id/ai", async (req, res) => {
     if (!row) return res.status(404).json({ error: "검토 이력이 없습니다." });
     const result = store.readResult(row.result_json);
     if (result.ai?.reason !== "rules_only") return res.json(result); // 이미 AI까지 한 검토
-    if (result.group) throw new Error("여러 조사를 묶은 검토는 AI 확인을 나중에 돌릴 수 없습니다.");
-    const readSaved = async name => readFile(join(dataDir, id, name)).catch(() => null);
-    const statsRaw = result.pdfs.statistics ? await readSaved("statistics") : null;
-    const statisticsFile = statsRaw ? { name: result.pdfs.statistics.name || "statistics.pdf", raw: statsRaw, sha256: createHash("sha256").update(statsRaw).digest("hex") } : null;
-    const imageFiles = [];
-    for (const meta of result.article.images || []) { const raw = await readSaved(`image-${meta.index}`); if (raw) imageFiles.push({ ...meta, raw }); }
-    // 처음 검토 때처럼 작은 그림은 AI용으로 키워 보낸다(키우지 않으면 그림 속 숫자를 덜 읽음: 시험 24개 → 13개).
-    if (imageFiles.length) {
-      const context = await (await getBrowser()).newContext({ javaScriptEnabled: false });
-      try { await Promise.all(imageFiles.map(async file => { file.aiRaw = await enlargeForAi(context, file); })); }
-      finally { await context.close().catch(() => {}); }
-    }
+    const memberIds = result.group?.members?.length > 1 ? result.group.members.map(m => m.id) : [id];
+    const members = memberIds.map(memberId => {
+      if (memberId === id) return { id, result };
+      const other = db.prepare("SELECT result_json FROM reviews WHERE id=?").get(memberId);
+      return other ? { id: memberId, result: store.readResult(other.result_json) } : null;
+    }).filter(Boolean);
+    if (members.length !== memberIds.length) throw new Error("묶음 검토의 일부 탭을 찾지 못해 AI 확인을 할 수 없습니다.");
+    const profiles = members.map(m => surveyProfile(m.result.pdfs));
     const timings = {};
-    const timed = async (name, work) => { const t = performance.now(); try { return await work(); } finally { timings[name] = Math.round(performance.now() - t); } };
+    const timed = async (name, work) => { const t = performance.now(); try { return await work(); } finally { timings[name] = Math.max(timings[name] || 0, Math.round(performance.now() - t)); } };
     const aiModel = pickModel(req.body?.model);
-    const reviewed = await withModel(aiModel, () => reviewOneSurvey({ baseArticle: result.article, imageFiles, pdfs: result.pdfs, statisticsFile,
-      profile: surveyProfile(result.pdfs), siblings: [], kind: result.kind, wirelessPercentage: undefined, priorCases: verifiedPriorCases(result.article.text), timed }));
-    const updated = { ...result, article: reviewed.article, findings: reviewed.findings, ai: reviewed.ai, timings: { ...result.timings, ...timings } };
-    db.prepare("UPDATE reviews SET result_json=?, model=? WHERE id=?").run(store.packResult(updated), reviewed.ai.model || aiModel, id);
-    res.json(updated);
+    const updated = [];
+    for (const [k, member] of members.entries()) {
+      const saved = member.result;
+      if (saved.ai?.reason !== "rules_only") { updated.push(saved); continue; }
+      const readSaved = async name => readFile(join(dataDir, member.id, name)).catch(() => null);
+      const statsRaw = saved.pdfs.statistics ? await readSaved("statistics") : null;
+      const statisticsFile = statsRaw ? { name: saved.pdfs.statistics.name || "statistics.pdf", raw: statsRaw, sha256: createHash("sha256").update(statsRaw).digest("hex") } : null;
+      const imageFiles = [];
+      for (const meta of saved.article.images || []) { const raw = await readSaved(`image-${meta.index}`); if (raw) imageFiles.push({ ...meta, raw }); }
+      // 처음 검토 때처럼 작은 그림은 AI용으로 키워 보낸다(키우지 않으면 그림 속 숫자를 덜 읽음: 시험 24개 → 13개).
+      if (imageFiles.length) {
+        const context = await (await getBrowser()).newContext({ javaScriptEnabled: false });
+        try { await Promise.all(imageFiles.map(async file => { file.aiRaw = await enlargeForAi(context, file); })); }
+        finally { await context.close().catch(() => {}); }
+      }
+      const reviewed = await withModel(aiModel, () => reviewOneSurvey({ baseArticle: saved.article, imageFiles, pdfs: saved.pdfs, statisticsFile,
+        profile: profiles[k], siblings: profiles.filter((_, other) => other !== k), kind: saved.kind, wirelessPercentage: undefined,
+        priorCases: verifiedPriorCases(saved.article.text), timed }));
+      updated.push({ ...saved, article: reviewed.article, findings: reviewed.findings, ai: reviewed.ai, timings: { ...saved.timings, ...timings } });
+    }
+    // 같은 그림에서 다른 조사 탭이 일치를 확인한 숫자는 이 탭에서 연보라(함께 실린 다른 조사 값)로 둔다(처음 검토와 같음).
+    if (updated.length > 1) markSiblingImageValues(updated.map((u, k) => ({ findings: u.findings, number: profiles[k].number })));
+    const write = db.prepare("UPDATE reviews SET result_json=?, model=? WHERE id=?");
+    db.exec("BEGIN");
+    try {
+      updated.forEach((u, k) => { if (members[k].result.ai?.reason === "rules_only") write.run(store.packResult(u), u.ai.model || aiModel, members[k].id); });
+      db.exec("COMMIT");
+    } catch (error) { db.exec("ROLLBACK"); throw error; }
+    res.json(updated[memberIds.indexOf(id)]);
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 
