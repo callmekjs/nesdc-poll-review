@@ -23,7 +23,7 @@
     $('pasteField').hidden=mode==='auto';
     if(mode!=='auto')$('autoPanel').hidden=true;else if($('autoRows').children.length)$('autoPanel').hidden=false;
     $('modeHelp').textContent=mode==='auto'
-      ?'자동 모드(시험판): 등록현황·질문지(결과통계표는 선택)만 올리면(조사 여러 개면 조사마다 한 쌍씩 — 조사별로 기사를 찾아 합치고, 여러 조사가 함께 나온 기사는 조사들을 함께 검토), 네이버 뉴스 목록으로 인용 기사를(네이버가 못 찾을 때만 AI 검색), AI로 최초 공표 글을 찾아 한 건씩 검토합니다. [AI로 회색 숫자도 확인]을 켜면 반자동과 똑같이 AI까지 검토하고(회색이 줄어듦), 끄면 규칙만으로 빨리 검토한 뒤 필요한 기사만 [AI 확인]을 누릅니다. 찾은 기사가 이 조사 기사가 맞는지는 꼭 확인하세요. 정당 지지도·차기 대선 후보·차기 총선을 다룬 기사만 자동 검토하고, 제목·요약에 이 주제가 없는 기사는 목록 맨 뒤에 "주제 확인 필요"로 둡니다.'
+      ?'자동 모드(시험판): 등록현황·질문지(결과통계표는 선택)만 올리면(조사 여러 개면 조사마다 한 쌍씩 — 조사별로 기사를 찾아 합치고, 여러 조사가 함께 나온 기사는 조사들을 함께 검토), 네이버 뉴스 목록으로 인용 기사를(네이버가 못 찾을 때만 AI 검색), AI로 최초 공표 글을 찾아 한 건씩 검토합니다. [AI로 회색 숫자도 확인]을 켜면 반자동과 똑같이 AI까지 검토하고(회색이 줄어듦), 끄면 규칙만으로 빨리 검토한 뒤 필요한 기사만 [AI 확인]을 누릅니다. 찾은 기사가 이 조사 기사가 맞는지는 꼭 확인하세요. 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율을 다룬 기사만 자동 검토하고, 제목·요약에 이 주제가 없는 기사는 목록 맨 뒤에 "주제 확인 필요"로 둡니다.'
       :'반자동 모드(지금 방식): 직접 찾은 기사 주소를 붙여 넣고 검토합니다.';
   }
   // 자동으로 못 읽은 기사(사이트 차단·연결 실패·본문 없음 등)는 이 단추로 바로 반자동 검토로 넘긴다(2026-12-13 담당자 요청):
@@ -95,8 +95,8 @@
         try{await showSaved(tr,cell,olds,model);reused++;done++;continue;}
         catch(error){/* 저장 결과를 못 열면 새로 검토한다 */}
       }
-      // 주제가 다른 기사(2026-12-16 담당자 결정: 정당 지지도·차기 대선 후보·차기 총선 기사만 자동 검토)는 검토하지 않고 직접 확인으로.
-      if(a.offTopic){rowOf(k).querySelector('.autostate').innerHTML='<span class="badge review">주제 확인 필요</span><br><span class="muted" style="font-size:11px">제목·요약에 정당 지지도·차기 대선 후보·차기 총선 내용이 없어 자동 검토하지 않았습니다 — 필요하면 직접 확인</span>';semiButton(rowOf(k),a);continue;}
+      // 주제가 다른 기사(2026-12-16 담당자 결정: 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율 기사만 자동 검토)는 검토하지 않고 직접 확인으로.
+      if(a.offTopic){rowOf(k).querySelector('.autostate').innerHTML='<span class="badge review">주제 확인 필요</span><br><span class="muted" style="font-size:11px">제목·요약에 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율 내용이 없어 자동 검토하지 않았습니다 — 필요하면 직접 확인</span>';semiButton(rowOf(k),a);continue;}
       if(a.early){rowOf(k).querySelector('.autostate').innerHTML='<span class="badge issue">지정일시 전 게재</span><br><span class="muted" style="font-size:11px">다른 조사이거나 사전 공표일 수 있어 자동 검토하지 않았습니다 — 직접 확인</span>';semiButton(rowOf(k),a);continue;}
       if(fresh>=reviewLimit){pending.push(k);rowOf(k).querySelector('.autostate').textContent='검토 안 함(상한)';continue;}
       const tr=rowOf(k),cell=tr.querySelector('.autostate');
@@ -162,7 +162,7 @@
       if(many){const numbers=list.map(x=>x.facts.number).filter(Boolean);if(new Set(numbers).size!==numbers.length)throw Error('같은 등록번호의 조사가 두 번 올라왔습니다. 조사마다 다른 PDF를 올려 주세요.');}
       const articles=mergeFound(list),reviewLimit=list[0].reviewLimit;
       $('autoFacts').innerHTML=list.map((found,s)=>factsLine(found,many?`<b>조사 ${s+1}</b> · `:'')).join('<hr style="border:0;border-top:1px solid #ddd;margin:6px 0">')
-        +`<br><span class="muted">${many?`조사 ${surveys.length}개 합쳐 기사 ${articles.length}건(같은 기사는 한 번만, 여러 조사가 함께 찾은 기사는 그 조사들을 함께 검토) · `:''}${articles.some(a=>a.offTopic)?`주제(정당 지지도·차기 대선 후보·차기 총선)가 안 보이는 기사 ${articles.filter(a=>a.offTopic).length}건은 맨 뒤·자동 검토 안 함 · `:''}검토는 앞에서부터 ${reviewLimit}건까지(남은 기사는 [남은 기사 이어서 검토] 단추로 — 기사 찾기를 다시 하지 않음)</span>`;
+        +`<br><span class="muted">${many?`조사 ${surveys.length}개 합쳐 기사 ${articles.length}건(같은 기사는 한 번만, 여러 조사가 함께 찾은 기사는 그 조사들을 함께 검토) · `:''}${articles.some(a=>a.offTopic)?`주제(정당 지지도·차기 대선 후보·차기 총선·대통령 지지율)가 안 보이는 기사 ${articles.filter(a=>a.offTopic).length}건은 맨 뒤·자동 검토 안 함 · `:''}검토는 앞에서부터 ${reviewLimit}건까지(남은 기사는 [남은 기사 이어서 검토] 단추로 — 기사 찾기를 다시 하지 않음)</span>`;
       const anyReviewed=list.some(x=>x.alreadyReviewed);
       $('autoRows').innerHTML=articles.map((a,k)=>row(a,k,many)).join('')||`<tr><td colspan="5">${anyReviewed?'새로 찾은 기사가 없습니다(찾은 기사는 모두 이미 검토함).':'기사를 찾지 못했습니다.'} 반자동 모드로 직접 주소를 넣어 주세요.</td></tr>`;
       $('autoPanel').hidden=false;
