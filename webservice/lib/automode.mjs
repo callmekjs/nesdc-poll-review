@@ -304,6 +304,9 @@ export async function findArticlesWithNaver(facts, { request = fetch } = {}) {
  *  (2026-12-14: 전에는 ? 뒤를 통째로 지워 'articleView.html?idxno=1'과 '?idxno=2'가 한 기사로 합쳐졌다.) */
 export function articleKey(url) {
   let raw = String(url || "").trim().replace(/\/+$/, "");
+  // 유튜브는 같은 영상이 /live/ID·/watch?v=ID·youtu.be/ID·/shorts/ID로 다르게 적힌다(2026-12-16: 뉴스공장 최초 공표 영상을 두 번 검토함).
+  const video = /^https?:\/\/(?:(?:www|m)\.)?(?:youtube\.com\/(?:live\/|shorts\/|watch\?(?:[^#]*&)?v=)|youtu\.be\/)([\w-]{11})/i.exec(raw);
+  if (video) return "youtube.com/watch?v=" + video[1];
   // "…/2026121011235617802%26ref%3Dgoogle"(2026-12-14 프레시안 중복 검토): 유입 표시가 %26·%3D로 숨어 주소 경로에 붙은 경우 풀어서 뗀다.
   raw = raw.replace(/%26/gi, "&").replace(/%3D/gi, "=").replace(/%3F/gi, "?");
   if (/^[^?]*&/.test(raw)) raw = raw.replace("&", "?");

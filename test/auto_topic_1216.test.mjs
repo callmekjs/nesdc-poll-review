@@ -18,3 +18,9 @@ assert.deepEqual(topicsOf("[국가기관 신뢰도] 1위 '헌재' 47% vs 꼴찌 
 // 정당 이름만 나오고 지지·% 없으면 아님
 assert.deepEqual(topicsOf("민주당 원내대표 기자회견", "국회에서 열린 회견"), []);
 console.log("auto_topic_1216 ok");
+// 유튜브 같은 영상은 주소 모양이 달라도 같은 기사로 본다(이미 검토한 최초 공표 영상을 다시 검토하지 않게).
+import { articleKey } from "../webservice/lib/automode.mjs";
+assert.equal(articleKey("https://www.youtube.com/live/97l3EabS64I"), articleKey("https://www.youtube.com/watch?v=97l3EabS64I"));
+assert.equal(articleKey("https://youtu.be/97l3EabS64I?si=abc"), articleKey("https://m.youtube.com/watch?v=97l3EabS64I&t=30"));
+assert.notEqual(articleKey("https://www.youtube.com/watch?v=97l3EabS64I"), articleKey("https://www.youtube.com/watch?v=AAAAAAAAAAA"));
+console.log("youtube key ok");
