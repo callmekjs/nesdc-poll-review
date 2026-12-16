@@ -6,7 +6,7 @@ import { findCareerLines, readBodyLimited } from "./lib/careers.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { spawn } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
-import { mkdir, writeFile, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, writeFile, readFile, readdir, rm, statfs } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
@@ -30,6 +30,7 @@ import { noteContext, cleanNoteText, bundleEntries } from "./lib/feedbackbundle.
 import { pdfHealth, recordHealthNote } from "./lib/pdfhealth.mjs";
 import { makeZip } from "./lib/zip.mjs";
 import { createStore } from "./lib/storage.mjs";
+import { pruneOldReviews } from "./lib/retention.mjs";
 import { pastedArticle, PASTE_HINT } from "./lib/pastedarticle.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -97,7 +98,12 @@ const naverHealth = () => {
   const names = Object.keys(process.env).filter(k => /naver/i.test(k)).map(k => k.replace(/[^\x21-\x7e]/g, "?")).sort().join(",") || "none";
   return `key=${naverReady() ? "yes" : "no"}; names=${names}; last=${lastNaver}`;
 };
+// 저장 공간(2026-12-16 ENOSPC): 남은 MB·전체 MB만 머리말에 적어 로그인 없이 확인한다. 1분마다 잰다.
+let diskHealth = "unknown";
+const measureDisk = () => statfs(dataDir).then(d => { diskHealth = `free=${Math.round(d.bavail * d.bsize / 1e6)}MB; total=${Math.round(d.blocks * d.bsize / 1e6)}MB`; }).catch(() => {});
+measureDisk(); setInterval(measureDisk, 60_000).unref();
 app.get("/healthz", (_req, res) => res.set({
+  "X-NESDC-Disk": diskHealth,
   "X-NESDC-Naver": naverHealth(),
   "X-NESDC-Rule-Version": RULE_VERSION,
   "X-NESDC-Revision": process.env.RAILWAY_GIT_COMMIT_SHA || RULE_VERSION,
@@ -990,5 +996,12 @@ app.listen(port, host, () => console.log(`검토 웹서비스: http://${host}:${
 // 첫 검토가 브라우저 켜는 시간(수 초)을 기다리지 않도록 미리 켜 둔다. 실패해도 검토 때 다시 시도한다.
 getBrowser().catch(error => console.error("[browser]", error.message));
 // 이미 쌓인 기록의 중복 사본을 한 부로 합친다(기록은 지우지 않음). NESDC_COMPACT=0이면 하지 않는다.
-if (process.env.NESDC_COMPACT !== "0") setTimeout(() => store.compact({ log: message => console.log(message) })
-  .catch(error => console.error("[storage]", error.message)), 3000).unref();
+// 7일 지난 검토 자료 정리(2026-12-16, lib/retention.mjs)를 먼저 해서 공간을 비운 뒤 중복을 합친다. 정리는 하루 한 번 더 한다.
+const RETAIN_DAYS = process.env.NESDC_RETAIN_DAYS === undefined || process.env.NESDC_RETAIN_DAYS === "" ? 7 : Number(process.env.NESDC_RETAIN_DAYS);
+const retain = () => pruneOldReviews({ db, dataDir, days: RETAIN_DAYS, log: message => console.log(message) })
+  .catch(error => console.error("[retention]", error.message));
+setTimeout(async () => {
+  await retain();
+  if (process.env.NESDC_COMPACT !== "0") await store.compact({ log: message => console.log(message) }).catch(error => console.error("[storage]", error.message));
+}, 3000).unref();
+setInterval(retain, 86400_000).unref();

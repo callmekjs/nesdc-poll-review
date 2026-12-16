@@ -2,7 +2,8 @@
 // 반자동 = 지금 방식(기사 주소를 직접 붙여 넣음). 자동 = AI가 기사를 찾고, 찾은 기사마다 지금의 검토를 그대로 돌린다.
 (function(){
   let autoRunning=false,autoStop=false,lastRun=null;
-  const statusOf=data=>{const f=(data.findings||[]).filter(x=>x.article);const n=s=>f.filter(x=>x.status===s).length;
+  // 7일 지나 정리한 검토(2026-12-16)는 판정 목록 대신 남겨 둔 개수를 쓴다.
+  const statusOf=data=>{if(data.pruned)return {...data.pruned.counts};const f=(data.findings||[]).filter(x=>x.article);const n=s=>f.filter(x=>x.status===s).length;
     return {red:n('수치 불일치')+n('내용 불일치')+n('누락 의심'),gray:n('추가 확인 필요'),green:n('충족·일치')};};
   // 조사 여러 개(2026-12-16 담당자 요청: PDF 2개 이상이어도 자동 모드): 한 기사를 올린 조사 전부와 함께 검토하면 조사마다 검토 기록(탭)이 생긴다.
   // 목록의 빨강·회색·초록은 모든 탭을 더한 수이고, 탭이 여럿이면 조사별 수를 작게 덧붙인다.
@@ -69,12 +70,12 @@
   }
   // 이미 검토한 결과 보여 주기(AI·접속 안 함). 묶음이면 탭을 모두 더해 보여 준다.
   async function showSaved(tr,cell,olds,model){
-    const seen=new Set(),sums={red:0,gray:0,green:0};let details='',first=null,rulesOnly=null;const when=olds[0].created_at;
+    const seen=new Set(),sums={red:0,gray:0,green:0};let details='',first=null,rulesOnly=null,pruned=false;const when=olds[0].created_at;
     for(const old of olds){if(seen.has(old.id))continue;
       const x=await fetch('/api/reviews/'+old.id);const d=await x.json();if(!x.ok)throw Error(d.error);
-      groupIds(d).forEach(id=>seen.add(id));first??=d;if(d.ai?.reason==='rules_only')rulesOnly??=d.id;
+      groupIds(d).forEach(id=>seen.add(id));first??=d;if(d.ai?.reason==='rules_only')rulesOnly??=d.id;if(d.pruned)pruned=true;
       const c=await countsOf(d);for(const key in sums)sums[key]+=c[key];details+=c.detail;}
-    cell.innerHTML=`${badges(sums)}${details}<br><span class="muted" style="font-size:11px">이미 검토함(${esc(new Date(when).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}))}) — 건너뜀(AI·접속 안 함)</span>${rulesOnly?'':' <span class="aichip">AI 확인함</span>'}`;
+    cell.innerHTML=`${badges(sums)}${details}<br><span class="muted" style="font-size:11px">이미 검토함(${esc(new Date(when).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}))}) — 건너뜀(AI·접속 안 함)</span>${pruned?' <span class="muted" style="font-size:11px">· 7일 지나 자세한 결과는 정리됨</span>':rulesOnly?'':' <span class="aichip">AI 확인함</span>'}`;
     tr.querySelector('.autoopen').innerHTML=`<button type="button">결과 열기</button>`;
     tr.querySelector('.autoopen button').onclick=async()=>{await showReview(first);$('comparePanel').scrollIntoView({block:'start'});};
     if(rulesOnly)aiButton(tr,rulesOnly,cell,'',model);
