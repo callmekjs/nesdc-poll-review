@@ -15,7 +15,7 @@ import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
 import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
   MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel, fetchResponses } from "./lib/ai.mjs";
-import { articleKey, registrationFacts, findArticlesWithAi, findInitialWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, AUTO_LIMIT } from "./lib/automode.mjs";
+import { articleKey, registrationFacts, findArticlesWithAi, findInitialWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, topicsOf, AUTO_LIMIT } from "./lib/automode.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
 import { applyImageReadings, markSiblingImageValues, imagesToRescue, mergeImageRescue } from "./lib/aiimages.mjs";
@@ -510,7 +510,8 @@ app.post("/api/auto/find", async (req, res) => {
     // 전에는 제목에 기관 이름이 있는 기사를 먼저 놓았는데, 네이버가 제목을 잘라('[아경-리…') 최초 기사가 뒤로 밀려 쓰지 않는다.
     const time = a => Date.parse(a.published) || Infinity;
     const designated = facts.designated ? Date.parse(`${facts.designated.replace(" ", "T")}:00+09:00`) : null;
-    const rank = a => (designated && time(a) < designated ? 4 : 0) + (a.weak ? 2 : 0);
+    // 주제가 다른 기사(정당 지지도·차기 대선 후보·차기 총선이 제목·요약에 없음, 2026-12-16 담당자 결정)는 맨 뒤.
+    const rank = a => (a.offTopic ? 8 : 0) + (designated && time(a) < designated ? 4 : 0) + (a.weak ? 2 : 0);
     // _1 매체명에 적힌 매체가 최초 공표, 나머지는 인용(담당자 기준). 매체 주소는 _1에 적힌 주소 + AI가 찾은 공식 주소.
     const mediaHosts = initial.map(i => i.domain).filter(Boolean);
     const initialArticles = initial.map(i => i.article).filter(Boolean);
@@ -518,9 +519,11 @@ app.post("/api/auto/find", async (req, res) => {
     const articles = merged.filter(a => !reviewedKeys.has(sameUrl(a.url)))
       .map(a => ({ ...a, kind: guessKind(facts, a, mediaHosts) }))
       .map(a => ({ ...a, early: Boolean(designated && a.source !== "ai" && a.source !== "initial" && time(a) < designated) }))
+      // 최초 공표 글은 등록된 조사 그 자체라 주제로 거르지 않는다.
+      .map(a => { const topics = a.kind === "initial" ? [] : topicsOf(a.title, a.evidence); return { ...a, topics, ...(a.kind !== "initial" && !topics.length ? { offTopic: true } : {}) }; })
       .sort((a, b) => (a.kind === "initial" ? 0 : 1) - (b.kind === "initial" ? 0 : 1) || rank(a) - rank(b) || time(a) - time(b));
     if (!merged.length && (naver.error || ai.error)) throw new Error([naver.error, ai.error].filter(Boolean).join(" / "));
-    res.json({ facts, articles, alreadyReviewed: merged.length - articles.length, reviewLimit: AUTO_REVIEW_LIMIT, model, seconds: Math.round((performance.now() - t) / 1000),
+    res.json({ facts, articles, offTopic: articles.filter(a => a.offTopic).length, alreadyReviewed: merged.length - articles.length, reviewLimit: AUTO_REVIEW_LIMIT, model, seconds: Math.round((performance.now() - t) / 1000),
       naver: { state: naver.state, calls: naver.calls, raw: naver.raw, names: naver.names, error: naver.error, count: naver.articles.length, dropped: naver.dropped || 0 },
       searches: ai.searches, usage: ai.usage, aiCount: ai.articles.length, aiError: ai.error, aiSkipped: Boolean(ai.skipped),
       initial: initial.map(i => ({ media: i.media, domain: i.domain, url: i.article?.url || null, error: i.error })) });

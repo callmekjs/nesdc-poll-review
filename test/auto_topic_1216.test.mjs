@@ -1,0 +1,17 @@
+// 2026-12-16 담당자 결정: 자동 모드는 정당 지지도·차기 대선 후보·차기 총선 기사만 자동 검토한다(제목·요약 기준).
+import assert from "node:assert/strict";
+import { topicsOf } from "../webservice/lib/automode.mjs";
+
+assert.deepEqual(topicsOf("[정당 지지율] 민주 0.5%p↑·국힘 5.3%p↑", ""), ["정당 지지도"]);
+assert.deepEqual(topicsOf("민주당 지지율 35%·국민의힘 26%", ""), ["정당 지지도"]);
+assert.deepEqual(topicsOf("조희대 탄핵, 무당층 63.9% 반대", ""), ["정당 지지도"]);
+assert.deepEqual(topicsOf("차기 대선 후보 적합도 1위", ""), ["차기 대선 후보"]);
+assert.deepEqual(topicsOf("대권주자 선호도", ""), ["차기 대선 후보"]);
+assert.deepEqual(topicsOf("2028 총선 앞두고", ""), ["차기 총선"]);
+// 다른 주제: 대통령 국정수행 평가·장관 임명 찬반·기관 신뢰도
+assert.deepEqual(topicsOf("'여론조사 꽃' 대통령 지지율 36.3%…서울 26.6%, 전국 최하", "이재명 대통령 국정수행에 대한 여론의 평가는 전화면접 41.6%"), []);
+assert.deepEqual(topicsOf("한준호 임명 반대 68%…진보층도 과반", "반대 응답은 전화면접 68.3%"), []);
+assert.deepEqual(topicsOf("[국가기관 신뢰도] 1위 '헌재' 47% vs 꼴찌 '국회' 22%", ""), []);
+// 정당 이름만 나오고 지지·% 없으면 아님
+assert.deepEqual(topicsOf("민주당 원내대표 기자회견", "국회에서 열린 회견"), []);
+console.log("auto_topic_1216 ok");
