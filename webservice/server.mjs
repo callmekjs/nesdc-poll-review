@@ -15,7 +15,7 @@ import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
 import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
   MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel, fetchResponses } from "./lib/ai.mjs";
-import { articleKey, registrationFacts, findArticlesWithAi, findInitialWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, topicsOf, autoStrict, AUTO_LIMIT } from "./lib/automode.mjs";
+import { articleKey, registrationFacts, findArticlesWithAi, findInitialWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, topicsOf, articleType, autoStrict, AUTO_LIMIT } from "./lib/automode.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
 import { applyImageReadings, markSiblingImageValues, imagesToRescue, mergeImageRescue } from "./lib/aiimages.mjs";
@@ -525,7 +525,8 @@ app.post("/api/auto/find", async (req, res) => {
     const time = a => Date.parse(a.published) || Infinity;
     const designated = facts.designated ? Date.parse(`${facts.designated.replace(" ", "T")}:00+09:00`) : null;
     // 주제가 다른 기사(정당 지지도·차기 대선 후보·차기 총선이 제목·요약에 없음, 2026-12-16 담당자 결정)는 맨 뒤.
-    const rank = a => (a.offTopic ? 8 : 0) + (designated && time(a) < designated ? 4 : 0) + (a.weak ? 2 : 0);
+    // 결과 보도(공표 항목 보임) → 그 밖 → 사설·칼럼 순(2026-12-16). 근거 약한 기사도 공표 항목이 보이면 약한 기사 중 앞쪽.
+    const rank = a => (a.offTopic ? 8 : 0) + (designated && time(a) < designated ? 4 : 0) + (a.weak ? (a.type === "report" ? 2 : 3) : 0) + (a.type === "opinion" ? 0.5 : a.type === "report" ? 0 : 0.25);
     // _1 매체명에 적힌 매체가 최초 공표, 나머지는 인용(담당자 기준). 매체 주소는 _1에 적힌 주소 + AI가 찾은 공식 주소.
     const mediaHosts = initial.map(i => i.domain).filter(Boolean);
     const initialArticles = initial.map(i => i.article).filter(Boolean);
@@ -534,7 +535,7 @@ app.post("/api/auto/find", async (req, res) => {
       .map(a => ({ ...a, kind: guessKind(facts, a, mediaHosts) }))
       .map(a => ({ ...a, early: Boolean(designated && a.source !== "ai" && a.source !== "initial" && time(a) < designated) }))
       // 최초 공표 글은 등록된 조사 그 자체라 주제로 거르지 않는다.
-      .map(a => { const topics = a.kind === "initial" ? [] : topicsOf(a.title, a.evidence); return { ...a, topics, ...(strict && a.kind !== "initial" && !topics.length ? { offTopic: true } : {}) }; })
+      .map(a => { const topics = a.kind === "initial" ? [] : topicsOf(a.title, a.evidence); return { ...a, topics, type: a.kind === "initial" ? "" : articleType(a.title, a.evidence), ...(strict && a.kind !== "initial" && !topics.length ? { offTopic: true } : {}) }; })
       .sort((a, b) => (a.kind === "initial" ? 0 : 1) - (b.kind === "initial" ? 0 : 1) || rank(a) - rank(b) || time(a) - time(b));
     if (!merged.length && (naver.error || ai.error)) throw new Error([naver.error, ai.error].filter(Boolean).join(" / "));
     res.json({ facts, articles, strict, offTopic: articles.filter(a => a.offTopic).length, alreadyReviewed: merged.length - articles.length, reviewLimit: AUTO_REVIEW_LIMIT, model, seconds: Math.round((performance.now() - t) / 1000),

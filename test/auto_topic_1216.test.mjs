@@ -35,3 +35,16 @@ assert.equal(canonicalText({ agency: "리얼미터" }, "김어준의 ‘꽃’")
 assert.deepEqual(aliasesOf(flower)[0].queries, ["꽃 여론조사", "김어준 꽃"]);
 assert.equal(sameSurveyHints(flower, "김어준의 ‘꽃’이 1006명을 조사").agency, true);
 console.log("agency alias ok");
+
+// 결과 보도·사설 칼럼 나누기(2026-12-16)
+{
+  const { articleType } = await import("../webservice/lib/automode.mjs");
+  const assert = (await import("node:assert/strict")).default;
+  assert.equal(articleType("李대통령 지지율 33.2%…취임 후 최저", "표본오차는 95% 신뢰수준에서 ±2.0%포인트"), "report");
+  assert.equal(articleType("[사설] 李대통령 지지율 최저치", "표본오차 ±3.1%p"), "opinion");
+  assert.equal(articleType("[손성진 칼럼] MZ 세대와 미래 정치", ""), "opinion");
+  assert.equal(articleType("국민주권 외치는 李정부의 국민 기만[포럼]", ""), "opinion");
+  assert.equal(articleType("(시론)노무현의 '리멤버 1219'", ""), "opinion");
+  assert.equal(articleType("한준호 '부적합' 54% '적합' 17%", "한국갤럽 조사에서"), "");
+  console.log("article type ok");
+}

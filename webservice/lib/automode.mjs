@@ -329,6 +329,17 @@ export function naverCandidates(items, facts, names, days = 7, { strict = true }
   return out;
 }
 
+// 결과 보도 기사와 그냥 언급한 글 나누기(2026-12-16 담당자: "일반 기사와 여론조사 기사를 잘 구분"):
+//  'report'  = 제목·요약에 공표 항목(표본오차·신뢰수준·응답률·조사방법·심의위원회 홈페이지)이 보이는 결과 보도 기사
+//  'opinion' = 사설·칼럼·시론·기고·대담 등(숫자를 한 줄 인용했을 수 있어 빼지는 않고 뒤로)
+//  ''        = 그 밖
+const DISCLOSURE = /표본\s*오차|신뢰\s*수준|응답률|오차\s*범위\s*(?:는|±)|±\s*\d|자동\s*응답|전화\s*(?:면접|조사원)|무선\s*(?:전화|100)|ARS|CATI|가상\s*번호|임의\s*전화\s*걸기|RDD|선거\s*여론\s*조사\s*심의\s*위원회|여심위/;
+const OPINION = /^\s*[\[(<【]\s*(?:[^\])>】]{0,12}\s*)?(?:사설|칼럼|시론|기고|포럼|논단|오피니언|데스크|취재석|기자수첩|발행인|사사건건|전격시사|열린토론|맞수다|포커스|인터뷰|엮어읽기|세상을\s*보는\s*눈)|^\s*인터뷰\s*전문|[\[(]\s*(?:[^\])]{0,8}\s*)?(?:사설|칼럼|시론|포럼|기고|논단)\s*[\])]\s*$|아카이브\]/;
+export function articleType(title, evidence = "") {
+  if (OPINION.test(String(title || ""))) return "opinion";
+  return DISCLOSURE.test(`${title || ""} ${evidence || ""}`) ? "report" : "";
+}
+
 /** 네이버 뉴스 목록 받기: 이름마다 최신순 100건씩, 지정일시보다 오래된 기사가 나오면 그 이름은 멈춘다(최대 3쪽). */
 export async function findArticlesWithNaver(facts, { request = fetch } = {}) {
   if (!naverReady()) return { articles: [], calls: 0, state: "no_key" };
