@@ -248,7 +248,7 @@ const hostOf = url => { try { return new URL(url).hostname.replace(/^(?:www|m|mo
 // 근거가 약한 기사에서 '다른 조사' 표지로 쓰는 조사기관 이름(띄어쓰기 없이).
 const OTHER_POLLSTERS = ["리얼미터", "한국갤럽", "갤럽", "KSOI", "한국사회여론연구소", "전국지표조사", "NBS", "엠브레인퍼블릭", "케이스탯리서치",
   "코리아리서치", "한국리서치", "미디어토마토", "여론조사꽃", "조원씨앤아이", "에이스리서치", "리서치뷰", "알앤써치", "한길리서치", "피앰아이",
-  "넥스트리서치", "입소스", "메타보이스", "코리아정보리서치", "리서치웰", "올리서치", "목회데이터연구소", "시그널앤펄스", "데일리리서치"];
+  "넥스트리서치", "입소스", "메타보이스", "코리아정보리서치", "리서치웰", "올리서치", "목회데이터연구소", "시그널앤펄스", "데일리리서치", "퓨리서치"];
 
 // 제한 보류(2026-12-16 담당자: "네이버 관련 기사는 무수히 많은데 못 찾는다, 하지 말라고 한 것 다 보류"):
 // 네이버는 본문 전체에서 기관 이름을 찾아 기사를 주지만, 우리는 두 줄 요약만 보고 버리고 있었다(디지털타임스 "김어준의 '꽃'도…" 요약엔
@@ -323,6 +323,8 @@ export function naverCandidates(items, facts, names, days = 7, { strict = true }
     if (others.some(o => flat.includes(o))) return false;
     return (tagHit || flatNames.some(n => flat.includes(n))) && percent ? "weak" : false;
   };
+  const ownFlat = flatNames.concat(tags);
+  const otherOnly = text => { const f = String(text).replace(/\s+/g, ""); return OTHER_POLLSTERS.some(o => f.includes(o) && !ownFlat.some(n => n.includes(o) || o.includes(n))); };
   for (const it of items) {
     const at = Date.parse(it.pubDate);
     if (Number.isFinite(at) && (at < start || at > end)) continue;
@@ -343,7 +345,9 @@ export function naverCandidates(items, facts, names, days = 7, { strict = true }
       : judged === "other" ? false
       : judged === "combo" ? "weak"
       : named && judged ? judged
-      : pollish ? "weak" : false;
+      // 이 조사 기관·의뢰자 이름은 없고 다른 조사기관 이름만 있는 글은 다른 조사 기사다(2026-12-16 담당자 17407: 비전코리아 조사에
+      // 한길리서치 조사를 다룬 MBC·YTN 대담이 들어옴).
+      : pollish && !otherOnly(title + summary) ? "weak" : false;
     // 근거가 약한 기사(요약에 이름과 % 숫자만: 며칠 뒤 해설·칼럼·사설 등)는 빼지 않고 목록 뒤로 보낸다(인용 기사일 수 있음).
     if (!fit) { dropped++; continue; }
     // 지역 조사의 근거 약한 기사는 의뢰자 이름이나 선거구 이름("서대문갑")이 함께 있어야 한다(2026-12-16 17406: 한준호 장관의

@@ -67,3 +67,16 @@ console.log("agency alias ok");
   assert.deepEqual(out.map(a => a.url), ["https://a.kr/1"]);
   console.log("auto area ok");
 }
+// 17407(비전코리아·올리서치): 이름 없이 다른 조사기관(한길리서치·퓨리서치)만 나오는 글은 근거 약함으로도 남기지 않는다.
+{
+  const { naverCandidates } = await import("../webservice/lib/automode.mjs");
+  const facts = { agency: "(주)비전코리아", requester: "올리서치", areaKeys: [], designated: "2026-12-14 15:00", surveyDays: ["2026-12-13"], sample: 1047 };
+  const at = "Tue, 16 Dec 2026 09:00:00 +0900";
+  const items = [
+    { title: "[맞수다] 탄핵 비판 여론 확산", description: "한길리서치 여론조사인데요. 긍정이 29.8% 부정평가가 68.5% 나왔습니다.", link: "https://a.kr/1", pubDate: at },
+    { title: "AI 이용자의 요구", description: "설문에서 긍정 응답은 67%였고 미 여론조사기관 퓨리서치센터의", link: "https://a.kr/2", pubDate: at },
+    { title: "李 지지율 하락", description: "여론조사에서 긍정평가는 31.0%로 나타났다", link: "https://a.kr/3", pubDate: at },
+  ];
+  assert.deepEqual(naverCandidates(items, facts, ["비전코리아", "올리서치"], 7, { strict: false }).map(a => a.url), ["https://a.kr/3"]);
+  console.log("auto other pollster ok");
+}
