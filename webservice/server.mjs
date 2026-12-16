@@ -13,11 +13,12 @@ import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
 import { NOISE_SELECTORS, readArticleInPage, trimArticleHead, trimArticleTail } from "./lib/articletext.mjs";
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
-import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, recheckMissingWithAi, groundedArticleQuote, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
+import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, pairInitialWithAi, recheckMissingWithAi, groundedArticleQuote, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
   MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel, fetchResponses } from "./lib/ai.mjs";
 import { articleKey, registrationFacts, findArticlesWithAi, findInitialWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, topicsOf, articleType, autoStrict, AUTO_LIMIT } from "./lib/automode.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
+import { matchInitialByRule, maskedCandidates, applyInitialPicks, markUnmatched, initialSummary } from "./lib/initialcompare.mjs";
 import { redOff, redNumberTargets, redMissingTargets, applyRedNumberPicks, applyRedMissingAnswers } from "./lib/aired.mjs";
 import { applyImageReadings, markSiblingImageValues, imagesToRescue, mergeImageRescue } from "./lib/aiimages.mjs";
 import { IMAGE_LIMITS, collectArticleImages, enlargeForAi, imageType, loadImagesInPage, watchImageResponses } from "./lib/articleimages.mjs";
@@ -396,7 +397,7 @@ function aiPageCache(file) {
   return { get: async page => JSON.parse(await readFile(path(page), "utf8")), set: (page, tables) => writeFile(path(page), JSON.stringify(tables)) };
 }
 
-async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, profile, siblings, kind, wirelessPercentage, priorCases, timed, onPreview = null, useAi = true }) {
+async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, profile, siblings, kind, wirelessPercentage, priorCases, timed, onPreview = null, useAi = true, initial = null }) {
   const article = { ...baseArticle, ...(baseArticle.images ? { images: structuredClone(baseArticle.images) } : {}) };
   const spans = surveySpans(article.text, profile, siblings);
   const aiArticle = { ...article, text: spans.ownText };
@@ -410,7 +411,9 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   if (onPreview) { try { onPreview(structuredClone({ article, findings })); } catch (error) { console.error("[먼저 보여 주기 실패]", error.message); } }
   // 자동 모드 비용 줄이기(2026-12-13 담당자 결정): 많은 기사를 한꺼번에 볼 때는 규칙 판정만 하고 AI(근거 찾기·칸 고르기·그림·쪽 읽기)는
   // 담당자가 [AI 확인]을 누른 기사에만 돌린다(POST /api/reviews/:id/ai). 빨강은 원래 규칙이 정하므로 그대로이고, AI 초록만 나중에 붙는다.
-  if (!useAi) return { article, findings, ai: { state: "skipped", reason: "rules_only", model: null, suggestions: [] } };
+  // 최초 공표 기사와 비교(2026-12-16) 1단계는 규칙만 검토에서도 한다(무료).
+  const initialLeft = compareInitialRules(findings, article.text, initial);
+  if (!useAi) return { article, findings, ai: { state: "skipped", reason: "rules_only", model: null, suggestions: [] }, initialArticle: finishInitial(findings, initial, initialLeft, null) };
   // 근거 찾기 AI(질문지·등록현황 구절)는 숫자 판정이나 AI 쪽 읽기 결과를 쓰지 않으므로 쪽 읽기와 동시에 시작한다(2026-11-27 속도).
   // 칸 고르기·그림 숫자 AI는 쪽 읽기로 늘어난 칸을 함께 보므로 쪽 읽기가 끝난 뒤에 시작한다(판정이 바뀌지 않게).
   const evidence = timed("ai_evidence", () => suggestEvidence(aiArticle, pdfs, findings, priorCases));
@@ -426,6 +429,7 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     readPages: readTablePagesWithAi, cache: aiPageCache(statisticsFile),
     rerun: tableValues => reviewSources({ article, pdfs: { ...pdfs, statistics: { ...pdfs.statistics, table_values: tableValues } }, kind, siblings, wirelessPercentage }),
   }).catch(error => ({ state: "unavailable", reason: String(error.message || error), pages: [], cells: 0, adopted: 0 }))) : null;
+  const initialEarlyRef = {};
   const ai = await timed("ai", async () => {
     const numericExamples = process.env.NESDC_AI_NUMBER_EVIDENCE === "1" && process.env.OPENAI_API_KEY ? verifiedNumericExamples() : [];
     // 작업별 시간(ai_*)도 남겨, 어느 AI 작업이 가장 오래 걸리는지 볼 수 있게 한다.
@@ -445,6 +449,8 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
       careerLines.length ? timed("ai_career", () => checkCareersWithAi(careerLines, careerContext, { loadPage: loadCareerPage })).catch(error => ({ state: "unavailable", items: [], reason: String(error.message || error) })) : null,
     ]);
     if (careerCheck) suggestion.careerCheck = careerCheck;
+    // 결과통계표가 없으면 AI 칸 고르기가 돌지 않으므로 최초 공표 짝 고르기를 바로 시작한다(아래에서 기다림). 있으면 칸 고르기 뒤 남은 회색만.
+    initialEarlyRef.promise = initial?.text && !pdfs.statistics ? compareInitialAi(findings, article.text, initial, initialLeft, timed).catch(error => ({ state: "unavailable", reason: String(error.message || error) })) : null;
     // 그림 숫자는 표의 칸과 값이 같을 때만 초록, 달라도 회색이다(빨강 금지).
     if (article.images?.length) {
       const checkedImages = applyImageReadings(article.images, imageRead.answers, pdfs, article.text, spans);
@@ -492,7 +498,8 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     if (pageRead) suggestion.pageRead = pageRead;
     return suggestion;
   });
-  return { article, findings, ai };
+  const initialCheck = initial?.text ? await (async () => { try { return pdfs.statistics ? await compareInitialAi(findings, article.text, initial, initialLeft, timed) : await (initialEarlyRef.promise || null); } catch (error) { return { state: "unavailable", reason: String(error.message || error) }; } })() : null;
+  return { article, findings, ai, initialArticle: finishInitial(findings, initial, initialLeft, initialCheck) };
 }
 
 // 검토 화면의 'AI 모델' 선택 칸 목록.
@@ -558,19 +565,66 @@ app.post("/api/auto/find", async (req, res) => {
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 // 최초 공표가 PDF 보고서(예: 한국갤럽 데일리 오피니언)면 기사 화면으로 못 연다. 서버가 내려받아 '기사 PDF'로 넘긴다(공개 주소만, 20MB까지).
+async function downloadPdf(url) {
+  let current = await assertPublicUrl(url);
+  for (let hop = 0; hop <= 5; hop++) {
+    const response = await fetch(current, { redirect: "manual", signal: AbortSignal.timeout(30000), headers: { "user-agent": "Mozilla/5.0 (compatible; poll-review)" } });
+    if (response.status >= 300 && response.status < 400 && response.headers.get("location")) { current = await assertPublicUrl(new URL(response.headers.get("location"), current).href); continue; }
+    if (!response.ok) throw new Error(`PDF를 받지 못했습니다(HTTP ${response.status}).`);
+    const raw = await readBodyLimited(response, 20_000_000, true);
+    if (!raw || raw.subarray(0, 5).toString() !== "%PDF-") throw new Error("PDF 파일이 아니거나 20MB를 넘습니다.");
+    return { name: decodeURIComponent(new URL(current).pathname.split("/").pop() || "initial.pdf").slice(0, 120), raw };
+  }
+  throw new Error("주소 이동이 너무 많습니다.");
+}
+// 최초 공표 기사 읽기(2026-12-16, lib/initialcompare.mjs): 기사 주소와 같은 방법으로 본문을 읽고, 같은 주소는 1시간 재사용한다
+// (자동 모드에서 수십 건이 같은 최초 공표 기사를 기준으로 쓴다). 못 읽으면 { url, error }.
+const initialCache = new Map();
+function readInitialArticle(url) {
+  const key = articleKey(url);
+  const hit = initialCache.get(key);
+  if (hit && Date.now() - hit.at < 3600_000) return hit.promise;
+  const promise = (async () => {
+    try {
+      if (/\.pdf(?:$|[?#])/i.test(url)) {
+        const { name, raw } = await downloadPdf(url);
+        const extracted = await pdfExtract({ name, raw, sha256: createHash("sha256").update(raw).digest("hex") });
+        return { url, title: name, text: extracted.pages.map(p => p.text).join("\n") };
+      }
+      const captured = await captureUrl(safeUrl(url));
+      return { url, title: captured.title || "", text: captured.text || "" };
+    } catch (error) { initialCache.delete(key); return { url, error: String(error.message || error).slice(0, 200) }; }
+  })();
+  if (initialCache.size > 50) initialCache.clear();
+  initialCache.set(key, { at: Date.now(), promise });
+  return promise;
+}
+// 1단계(프로그램)는 늘, 2단계(AI)는 AI를 쓰는 검토에서 남은 숫자만. 판정(색)은 바꾸지 않고 initialCompare 표시만 붙인다.
+function compareInitialRules(findings, articleText, initial) {
+  if (!initial?.text) return [];
+  return matchInitialByRule(findings, articleText, initial.text);
+}
+async function compareInitialAi(findings, articleText, initial, left, timed) {
+  const asked = left.filter(f => !f.initialCompare && f.status === "추가 확인 필요").slice(0, 36);
+  if (!asked.length) return null;
+  const answer = await timed("ai_initial", () => pairInitialWithAi(articleText, asked, maskedCandidates(initial.text)));
+  if (answer.state !== "used") return { state: answer.state, reason: answer.reason };
+  return { state: "used", model: answer.model, usage: answer.usage, ...applyInitialPicks(findings, answer.picks, initial.text, asked, articleText) };
+}
+function finishInitial(findings, initial, left, check) {
+  if (!initial) return null;
+  if (!initial.text) return { url: initial.url, error: initial.error || "본문을 읽지 못했습니다." };
+  markUnmatched(findings, left);
+  // AI 확인으로 초록이 된 숫자 등 회색이 아닌 숫자에는 표시를 두지 않는다(회색 숫자만 비교).
+  for (const f of findings) if (f.initialCompare && f.status !== "추가 확인 필요") delete f.initialCompare;
+  return { url: initial.url, title: initial.title, text: initial.text.slice(0, 20000), counts: initialSummary(findings), ...(check ? { ai: check } : {}) };
+}
+
 app.post("/api/auto/pdf", async (req, res) => {
   if (!autoModeOn()) return res.status(404).json({ error: "자동 모드가 꺼져 있습니다." });
   try {
-    let current = await assertPublicUrl(String(req.body?.url || ""));
-    for (let hop = 0; hop <= 5; hop++) {
-      const response = await fetch(current, { redirect: "manual", signal: AbortSignal.timeout(30000), headers: { "user-agent": "Mozilla/5.0 (compatible; poll-review)" } });
-      if (response.status >= 300 && response.status < 400 && response.headers.get("location")) { current = await assertPublicUrl(new URL(response.headers.get("location"), current).href); continue; }
-      if (!response.ok) throw new Error(`PDF를 받지 못했습니다(HTTP ${response.status}).`);
-      const raw = await readBodyLimited(response, 20_000_000, true);
-      if (!raw || raw.subarray(0, 5).toString() !== "%PDF-") throw new Error("PDF 파일이 아니거나 20MB를 넘습니다.");
-      return res.json({ name: decodeURIComponent(new URL(current).pathname.split("/").pop() || "initial.pdf").slice(0, 120), base64: raw.toString("base64") });
-    }
-    throw new Error("주소 이동이 너무 많습니다.");
+    const { name, raw } = await downloadPdf(String(req.body?.url || ""));
+    res.json({ name, base64: raw.toString("base64") });
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.post("/api/auto/hints", (req, res) => {
@@ -667,9 +721,16 @@ app.post("/api/reviews", async (req, res) => {
       return { text: await readSavedHtml(articleUploads.articleHtml.raw.toString("utf8")), title: articleUploads.articleHtml.name, source: "html" };
     };
     const pdfJobs = surveyFiles.flatMap((survey, k) => PDF_ROLES.filter(role => survey[role]).map(role => ({ k, role, file: survey[role] })));
-    const [article, extracted] = await Promise.all([
+    // 최초 공표 기사 주소(2026-12-16): initialUrls는 조사마다(자동 모드), initialUrl은 모든 조사에 같은 주소(반자동 칸). 이 기사 자신이면 비교하지 않는다.
+    const initialUrlFor = k => { const raw = Array.isArray(req.body?.initialUrls) ? req.body.initialUrls[k] : req.body?.initialUrl;
+      if (typeof raw !== "string" || !/^https?:\/\//i.test(raw.trim())) return null;
+      const u = raw.trim().slice(0, 2000);
+      return articleUrl && articleKey(u) === articleKey(articleUrl) || pdfSource && articleKey(u) === articleKey(pdfSource) ? null : u; };
+    const initialUrls = surveyFiles.map((_, k) => initialUrlFor(k));
+    const [article, extracted, initials] = await Promise.all([
       timed("article", readArticle),
       timed("pdf", () => mapLimit(pdfJobs, 3, job => pdfExtract(job.file))),
+      timed("initial", () => Promise.all(initialUrls.map(u => u ? readInitialArticle(u) : null))),
     ]);
     const surveyPdfs = surveyFiles.map(() => ({}));
     pdfJobs.forEach((job, n) => { surveyPdfs[job.k][job.role] = { ...extracted[n], name: job.file.name, sha256: job.file.sha256 }; });
@@ -699,7 +760,7 @@ app.post("/api/reviews", async (req, res) => {
     };
     const reviewed = await withModel(aiModel, () => mapLimit(surveyPdfs, 2, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, statisticsFile: surveyFiles[k].statistics, profile: profiles[k],
       siblings: profiles.filter((_, other) => other !== k), kind, wirelessPercentage, priorCases, timed,
-      onPreview: k === 0 && progressId ? onPreview : null, useAi })));
+      onPreview: k === 0 && progressId ? onPreview : null, useAi, initial: initials[k] })));
     // 같은 그림에서 다른 조사 탭이 일치를 확인한 숫자는 이 탭에서 연보라(함께 실린 다른 조사 값)로 둔다.
     if (reviewed.length > 1) markSiblingImageValues(reviewed.map((review, k) => ({ findings: review.findings, number: profiles[k].number })));
     // 조사마다 검토 기록을 따로 만들어 수정 의견·완료 표시·정확도를 그대로 쓴다. 묶음 정보로 탭을 만든다.
@@ -709,6 +770,7 @@ app.post("/api/reviews", async (req, res) => {
       hasStatistics: Boolean(surveyPdfs[k].statistics),
       issues: review.findings.filter(f => f.status === "수치 불일치" || f.status === "내용 불일치").length })) } : null;
     const results = reviewed.map((review, k) => ({ id: ids[k], kind, article: review.article, pdfs: surveyPdfs[k], findings: review.findings, ai: review.ai,
+      ...(review.initialArticle ? { initialArticle: review.initialArticle } : {}),
       priorCases, created_at: article.captured_at, timings, registration_number: profiles[k].number, ...(group ? { group } : {}),
       // 결과통계표 읽기 건강 검사(lib/pdfhealth.mjs): 이상하면 화면 안내 + 자동 의견.
       ...(surveyPdfs[k].statistics ? { pdfHealth: pdfHealth(surveyPdfs[k].statistics) } : {}),
@@ -789,8 +851,11 @@ app.post("/api/reviews/:id/ai", async (req, res) => {
       }
       const reviewed = await withModel(aiModel, () => reviewOneSurvey({ baseArticle: saved.article, imageFiles, pdfs: saved.pdfs, statisticsFile,
         profile: profiles[k], siblings: profiles.filter((_, other) => other !== k), kind: saved.kind, wirelessPercentage: undefined,
-        priorCases: verifiedPriorCases(saved.article.text), timed }));
-      updated.push({ ...saved, article: reviewed.article, findings: reviewed.findings, ai: reviewed.ai, timings: { ...saved.timings, ...timings } });
+        priorCases: verifiedPriorCases(saved.article.text), timed,
+        // 저장해 둔 최초 공표 기사 본문으로 다시 비교한다(사이트에 다시 접속하지 않음). 못 읽었던 경우는 그대로.
+        initial: saved.initialArticle?.text ? saved.initialArticle : null }));
+      updated.push({ ...saved, article: reviewed.article, findings: reviewed.findings, ai: reviewed.ai, timings: { ...saved.timings, ...timings },
+        ...(reviewed.initialArticle ? { initialArticle: reviewed.initialArticle } : {}) });
     }
     // 같은 그림에서 다른 조사 탭이 일치를 확인한 숫자는 이 탭에서 연보라(함께 실린 다른 조사 값)로 둔다(처음 검토와 같음).
     if (updated.length > 1) markSiblingImageValues(updated.map((u, k) => ({ findings: u.findings, number: profiles[k].number })));

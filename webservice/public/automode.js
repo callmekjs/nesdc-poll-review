@@ -112,8 +112,10 @@
         const useAiHere=useAi&&!a.weak;
         // PDF 보고서(최초 공표가 조사기관 홈페이지 보고서인 경우 등)는 서버가 내려받아 '기사 PDF'로 검토한다.
         const isPdf=/\.pdf(?:$|[?#])/i.test(a.url);
-        let body={url:a.url,kind:a.kind,surveys:items,files:{},model,ai:useAiHere};
-        if(isPdf){const p=await fetch('/api/auto/pdf',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url:a.url})});const pj=await p.json();if(!p.ok)throw Error(pj.error);body={kind:a.kind,surveys:items,files:{articlePdf:pj},model,ai:useAiHere,sourceUrl:a.url};}
+        // 최초 공표 기사와 숫자 비교(2026-12-16): 조사마다 찾은 최초 공표 글을 기준으로 보낸다(이 기사 자신이면 서버가 건너뜀).
+        const initialUrls=a.which.map(s=>surveys[s].initialUrl||null);
+        let body={url:a.url,kind:a.kind,surveys:items,files:{},model,ai:useAiHere,initialUrls};
+        if(isPdf){const p=await fetch('/api/auto/pdf',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url:a.url})});const pj=await p.json();if(!p.ok)throw Error(pj.error);body={kind:a.kind,surveys:items,files:{articlePdf:pj},model,ai:useAiHere,sourceUrl:a.url,initialUrls};}
         const r=await fetch('/api/reviews',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
         const data=await r.json();if(!r.ok)throw Error(data.error);
         for(const s of a.which)surveys[s].before[key]={id:data.id,created_at:data.created_at};
@@ -181,7 +183,7 @@
       let list;
       try{list=await Promise.all(surveys.map(async(sv,s)=>{const r=await fetch('/api/auto/find',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({registration:sv.item.registration,model})});const found=await r.json();if(!r.ok)throw Error(`${many?`조사 ${s+1}: `:''}${found.error}`);return found;}));}
       finally{clearInterval(tick);}
-      list.forEach((found,s)=>{surveys[s].f=found.facts;});
+      list.forEach((found,s)=>{surveys[s].f=found.facts;surveys[s].initialUrl=(found.initial||[]).find(i=>i.url)?.url||null;});
       if(many){const numbers=list.map(x=>x.facts.number).filter(Boolean);if(new Set(numbers).size!==numbers.length)throw Error('같은 등록번호의 조사가 두 번 올라왔습니다. 조사마다 다른 PDF를 올려 주세요.');}
       const articles=mergeFound(list),reviewLimit=list[0].reviewLimit;
       $('autoFacts').innerHTML=list.map((found,s)=>factsLine(found,many?`<b>조사 ${s+1}</b> · `:'')).join('<hr style="border:0;border-top:1px solid #ddd;margin:6px 0">')
