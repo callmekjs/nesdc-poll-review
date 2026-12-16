@@ -101,3 +101,17 @@ console.log("agency alias ok");
   assert.equal(naverCandidates(items, facts, ["한국갤럽"], 7, { strict: false }).length, 1);
   console.log("auto area edges ok");
 }
+// 시·군 조사(17070 태백, 강원 18개 시·군 공동조사): 도 전체 합산 기사는 근거 약함으로 남기고, 제목이 다른 시·군 기사는 뺀다.
+{
+  const { areaFit, areaKeysOf } = await import("../webservice/lib/automode.mjs");
+  const k = areaKeysOf("선거구분 제9회 전국동시지방선거\n강원특별자치도 태백시\n조사의뢰자 X\n조사지역 강원특별자치도");
+  const facts = { areaKeys: [...k], areaSido: k.sido, requester: "강원일보/강원도민일보/G1방송" };
+  assert.equal(k.sido, "강원");
+  assert.equal(areaFit(facts, "<여론> 도지사, 우상호 44.7%vs김진태 37.4% G1 방송 등 도내 4개 언론사 강원자치도지사", "<여론> 도지사, 우상호 44.7%vs김진태 37.4%"), "province"); // "G1 방송"처럼 띄어 써도 의뢰자로 알아봄
+  assert.equal(areaFit(facts, "강원서 민주 41.5% 강원일보 공동 여론조사", "강원서 민주 41.5%"), "province");
+  assert.equal(areaFit(facts, "[영월군 여론조사] 군수 접전 강원일보 태백·영월", "[영월군 여론조사] 군수 접전"), false);
+  assert.equal(areaFit(facts, "강릉시장 김중남 43.3% 강원일보 강원 강릉시 거주", "강릉시장 김중남 43.3%"), false);
+  assert.equal(areaFit(facts, "태백시장 후보 지지도 강원일보", "태백시장 후보 지지도"), "in");
+  assert.equal(areaFit({ areaKeys: [] }, "아무 글", "제목"), "in"); // 전국 조사
+  console.log("auto province ok");
+}

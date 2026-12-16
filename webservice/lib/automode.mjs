@@ -25,12 +25,34 @@ function localKeys(text) {
   }
   return [...new Set(keys)];
 }
+// 시·도별 시·군·구 이름(줄임). 지역 조사에서 '도 전체 기사'(강원도지사 등 여러 시·군 합산)와 '다른 시·군 기사'(강릉시장)를 가른다.
+const SIGUNGU = {
+  서울: "종로 중구 용산 성동 광진 동대문 중랑 성북 강북 도봉 노원 은평 서대문 마포 양천 강서 구로 금천 영등포 동작 관악 서초 강남 송파 강동",
+  부산: "중구 서구 동구 영도 부산진 동래 남구 북구 해운대 사하 금정 강서 연제 수영 사상 기장",
+  대구: "중구 동구 서구 남구 북구 수성 달서 달성 군위", 인천: "중구 동구 미추홀 연수 남동 부평 계양 서구 강화 옹진 영종 제물포 검단",
+  광주: "동구 서구 남구 북구 광산", 대전: "동구 중구 서구 유성 대덕", 울산: "중구 남구 동구 북구 울주", 세종: "",
+  경기: "수원 성남 의정부 안양 부천 광명 평택 동두천 안산 고양 과천 구리 남양주 오산 시흥 군포 의왕 하남 용인 파주 이천 안성 김포 화성 광주 양주 포천 여주 연천 가평 양평",
+  강원: "춘천 원주 강릉 동해 태백 속초 삼척 홍천 횡성 영월 평창 정선 철원 화천 양구 인제 고성 양양",
+  충북: "청주 충주 제천 보은 옥천 영동 증평 진천 괴산 음성 단양", 충남: "천안 공주 보령 아산 서산 논산 계룡 당진 금산 부여 서천 청양 홍성 예산 태안",
+  전북: "전주 군산 익산 정읍 남원 김제 완주 진안 무주 장수 임실 순창 고창 부안",
+  전남: "목포 여수 순천 나주 광양 담양 곡성 구례 고흥 보성 화순 장흥 강진 해남 영암 무안 함평 영광 장성 완도 진도 신안",
+  경북: "포항 경주 김천 안동 구미 영주 영천 상주 문경 경산 의성 청송 영양 영덕 청도 고령 성주 칠곡 예천 봉화 울진 울릉",
+  경남: "창원 진주 통영 사천 김해 밀양 거제 양산 의령 함안 창녕 고성 남해 하동 산청 함양 거창 합천", 제주: "제주 서귀포",
+};
+const SIDO_KEY = { 충청북: "충북", 충청남: "충남", 전라북: "전북", 전라남: "전남", 경상북: "경북", 경상남: "경남" };
+// 시·군·구 조사의 시·도(줄임 이름) — "강원특별자치도 태백시" → "강원".
+function sidoOfLocal(text) {
+  const m = new RegExp(SIDO.source + "\\s+[가-힣]{1,6}?(?:구|시|군)(?![가-힣])").exec(String(text || ""));
+  return m ? (SIDO_KEY[m[1]] || m[1]) : null;
+}
 export function areaKeysOf(text) {
   const region = /조사\s*지역\s*([^\n]+)/.exec(text)?.[1]?.trim() || "";
   if (/전국/.test(region)) return []; // 조사지역이 전국이면 명칭에 지명이 있어도 전국 조사
   const head = /선거\s*구분([\s\S]{0,600}?)조사\s*의뢰자/.exec(text)?.[1] || "";
-  const keys = localKeys(head).length ? localKeys(head) : localKeys(region);
+  const fromHead = localKeys(head).length > 0;
+  const keys = fromHead ? localKeys(head) : localKeys(region);
   if (keys.length) {
+    keys.sido = sidoOfLocal(fromHead ? head : region);
     const seat = /([갑을병정무])\s*선거구/.exec(head)?.[1];
     if (seat) keys.seats = keys.map(k => k + seat); // "서대문갑"·"서대문구갑"
     return keys;
@@ -42,7 +64,29 @@ export function areaKeysOf(text) {
 // 지역 검색어: '서대문구'·'서대문'이면 짧은 '서대문'만, 두 곳이면 둘 다(최대 2개).
 const areaQueries = keys => (keys || []).filter(k => !(keys || []).some(o => o !== k && k.startsWith(o))).slice(0, 2);
 // 제목·요약에 조사 지역 이름이 있는지(지역 조사가 아니면 늘 참).
-export const inArea = (facts, text) => !facts.areaKeys?.length || facts.areaKeys.some(k => String(text || "").replace(/\s+/g, "").includes(k));
+export const inArea = (facts, text, title = "") => areaFit(facts, text, title) !== false;
+// 'in'(조사 지역 이름이 있음) · 'province'(시·군·구 조사인데 시·도 전체 기사: 시·도 이름+의뢰자가 있고 다른 시·군·구 이름은 없음,
+// 2026-12-16 담당자 결정 "강원 18개 시·군 공동조사의 강원도지사 합산 기사도 남기기") · false.
+export function areaFit(facts, text, title = "") {
+  if (!facts.areaKeys?.length) return "in";
+  const flatText = String(text || "").replace(/\s+/g, "");
+  const sido = facts.areaSido;
+  const own = new Set(facts.areaKeys);
+  const otherNames = (SIGUNGU[sido] || "").split(" ").filter(n => n && n.length >= 2 && !own.has(n) && !own.has(n + "시") && !own.has(n + "군") && !own.has(n + "구"));
+  // 제목이 다른 시·군·구 이야기("[영월군 여론조사]…")면 요약에 우리 지역이 섞여 있어도 뺀다.
+  const flatTitle = String(title || "").replace(/\s+/g, "");
+  if (flatTitle && !facts.areaKeys.some(k => flatTitle.includes(k)) && otherNames.some(n => flatTitle.includes(n))) return false;
+  if (facts.areaKeys.some(k => flatText.includes(k))) return "in";
+  if (!sido || !SIGUNGU[sido] && sido !== "세종") return false;
+  const forms = SIDO_FORMS[sido] || [sido];
+  if (!forms.some(f => flatText.includes(f))) return false;
+  const requesters = String(facts.requester || "").replace(/\(주\)|㈜|주식회사/g, "").split(/[\/,、·]|\s및\s/).map(x => x.replace(/\s+/g, "")).filter(x => x.length >= 2);
+  if (!requesters.some(x => flatText.includes(x))) return false;
+  const others = (SIGUNGU[sido] || "").split(" ").filter(n => n && !own.has(n) && !own.has(n + "시") && !own.has(n + "군") && !own.has(n + "구"));
+  // 시·도 이름 안의 글자(강원 → '강원영동'의 영동은 충북이라 해당 없음)나 의뢰자 이름(MBC강원영동) 속 글자는 지운 뒤 본다.
+  const scrub = requesters.reduce((t, r) => t.split(r).join(" "), flatText);
+  return others.some(n => scrub.includes(n)) ? false : "province";
+}
 
 /** 등록현황(_1)에서 기사 찾기에 필요한 것만 프로그램으로 읽는다(AI 아님). */
 export function registrationFacts(pdfs) {
@@ -54,7 +98,7 @@ export function registrationFacts(pdfs) {
   const days = [...new Set((/조사지역([\s\S]{0,400}?)조사일수/.exec(text)?.[1] || "").match(/\d{4}-\d{2}-\d{2}/g) || [])];
   const surveyDays = days.length ? days : [...new Set(text.match(/\d{4}-\d{2}-\d{2}/g) || [])].slice(0, 2);
   return {
-    ...(k => ({ areaKeys: [...k], areaSeats: k.seats || [] }))(areaKeysOf(text)),
+    ...(k => ({ areaKeys: [...k], areaSeats: k.seats || [], areaSido: k.sido || null }))(areaKeysOf(text)),
     number: profile.number, agency: profile.agency, requester: profile.requester, sample: profile.sample, modes: profile.modes,
     title: one(/선거명\s*([^\n]+)/), region: one(/조사지역\s*([^\n]+)/),
     media: one(/공표\s*[·∙ㆍ]?\s*보도\s*매체명\s*([^\n]+)/),
@@ -348,7 +392,8 @@ export function naverCandidates(items, facts, names, days = 7, { strict = true }
     const title = canonicalText(facts, shownTitle), summary = canonicalText(facts, shownSummary);
     const named = names.some(n => (title + summary).replace(/\s+/g, "").includes(n.replace(/\s+/g, "")));
     if (!named && strict) continue;
-    if (!inArea(facts, shownTitle + " " + shownSummary)) { dropped++; continue; } // 지역 조사인데 다른 지역(전국) 기사
+    const area = areaFit(facts, shownTitle + " " + shownSummary, shownTitle);
+    if (!area) { dropped++; continue; } // 지역 조사인데 다른 지역(전국·다른 시·군) 기사
     const judged = relevant(title, summary, at);
     // 제한 보류 중(2026-12-16)에도 여론조사 기사만 가져온다(2026-12-16 담당자: "여론조사랑 거리가 먼 기사"):
     //  ① 다른 조사로 분명한 기사(다른 조사 날짜·발표일·표본 수)는 뺀다 — 같은 기관이 한 수능 인식 조사(1006명) 등.
@@ -356,7 +401,7 @@ export function naverCandidates(items, facts, names, days = 7, { strict = true }
     //     — 계엄 재판 기사의 '여론조사 꽃 단전·단수', 장관 후보 기사의 '김어준 씨 방송'처럼 이름만 나오는 글은 뺀다.
     const pollish = /\d(?:\.\d)?\s*[%％]/.test(title + " " + summary)
       && /여론\s*조사|조사\s*(?:결과|에서|에\s*따르면)|지지율|지지도|긍정\s*평가|부정\s*평가|응답|적합도|선호도|호감도|표본\s*오차|오차\s*범위/.test(title + " " + summary);
-    const fit = strict ? (named && !["other", "combo"].includes(judged) && judged)
+    let fit = strict ? (named && !["other", "combo"].includes(judged) && judged)
       : judged === "other" ? false
       : judged === "combo" ? "weak"
       : named && judged ? judged
@@ -365,6 +410,7 @@ export function naverCandidates(items, facts, names, days = 7, { strict = true }
       : pollish && (named || !otherOnly(title + summary)) ? "weak" : false;
     // 근거가 약한 기사(요약에 이름과 % 숫자만: 며칠 뒤 해설·칼럼·사설 등)는 빼지 않고 목록 뒤로 보낸다(인용 기사일 수 있음).
     if (!fit) { dropped++; continue; }
+    if (area === "province") fit = "weak"; // 시·도 전체 기사는 이번 시·군 조사를 일부만 인용했을 수 있어 뒤로
     // 지역 조사의 근거 약한 기사는 의뢰자 이름이나 선거구 이름("서대문갑")이 함께 있어야 한다(2026-12-16 17406: 한준호 장관의
     // '서대문 주택 화재' 지시 기사·다른 전국 조사 기사가 '서대문' 낱말만으로 남음).
     if (fit === "weak" && facts.areaKeys?.length) {

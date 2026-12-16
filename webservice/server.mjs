@@ -551,7 +551,7 @@ app.post("/api/auto/find", async (req, res) => {
     const mediaHosts = initial.map(i => i.domain).filter(Boolean);
     const initialArticles = initial.map(i => i.article).filter(Boolean);
     // 지역 조사(2026-12-16 17406)면 AI가 찾은 인용 기사도 제목·근거에 지역 이름이 있어야 한다(최초 공표 글은 그대로).
-    const merged = mergeArticles(initialArticles, naver.articles, ai.articles.filter(a => inArea(facts, `${a.title || ""} ${a.evidence || ""}`)));
+    const merged = mergeArticles(initialArticles, naver.articles, ai.articles.filter(a => inArea(facts, `${a.title || ""} ${a.evidence || ""}`, a.title || "")));
     const articles = merged.filter(a => !reviewedKeys.has(sameUrl(a.url)))
       .map(a => ({ ...a, kind: guessKind(facts, a, mediaHosts) }))
       .map(a => ({ ...a, early: Boolean(designated && a.source !== "ai" && a.source !== "initial" && time(a) < designated) }))
