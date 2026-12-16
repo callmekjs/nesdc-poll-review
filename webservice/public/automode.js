@@ -103,10 +103,12 @@
       fresh++;cell.textContent='검토 중…';status.textContent=`② 기사 ${k+1}/${articles.length} 검토 중입니다(한 건에 30초~2분${a.which.length>1?`, 조사 ${a.which.length}개 함께`:''}): ${a.outlet||a.url}`;
       try{
         const items=a.which.map(s=>surveys[s].item);
+        // 근거 약한 기사(2026-12-16 담당자): 목록에는 가져오되 AI는 돌리지 않고 규칙만으로 검토한다. 필요하면 그 줄의 [AI 확인]을 누른다.
+        const useAiHere=useAi&&!a.weak;
         // PDF 보고서(최초 공표가 조사기관 홈페이지 보고서인 경우 등)는 서버가 내려받아 '기사 PDF'로 검토한다.
         const isPdf=/\.pdf(?:$|[?#])/i.test(a.url);
-        let body={url:a.url,kind:a.kind,surveys:items,files:{},model,ai:useAi};
-        if(isPdf){const p=await fetch('/api/auto/pdf',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url:a.url})});const pj=await p.json();if(!p.ok)throw Error(pj.error);body={kind:a.kind,surveys:items,files:{articlePdf:pj},model,ai:useAi,sourceUrl:a.url};}
+        let body={url:a.url,kind:a.kind,surveys:items,files:{},model,ai:useAiHere};
+        if(isPdf){const p=await fetch('/api/auto/pdf',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url:a.url})});const pj=await p.json();if(!p.ok)throw Error(pj.error);body={kind:a.kind,surveys:items,files:{articlePdf:pj},model,ai:useAiHere,sourceUrl:a.url};}
         const r=await fetch('/api/reviews',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
         const data=await r.json();if(!r.ok)throw Error(data.error);
         for(const s of a.which)surveys[s].before[key]={id:data.id,created_at:data.created_at};
@@ -167,7 +169,7 @@
       // 이미 검토한 기사는 목록에서 빠진다(2026-12-14 담당자 결정). 몇 건이 빠졌는지 목록 바로 위에 크게 알린다(2026-12-16: '하나도 못 찾았다'로 보임).
       {const skipped=list.reduce((n,x)=>n+(x.alreadyReviewed||0),0);if(skipped)$('autoFacts').insertAdjacentHTML('beforeend',`<div class="summary" style="margin-top:6px"><b>이 조사로 이미 검토한 기사 ${skipped}건은 다시 검토하지 않아 목록에서 뺐습니다.</b> 지난 결과는 화면 맨 아래 '관리자 보기'의 검토 History에서 볼 수 있습니다.</div>`);}
       // 제한 보류 중(2026-12-16 담당자)이면 알린다.
-      if(list.some(x=>x.strict===false))$('autoFacts').insertAdjacentHTML('beforeend','<div class="summary" style="margin-top:6px"><b>제한 보류 중:</b> 네이버가 찾은 기사를 요약 내용으로 거르지 않고, 주제(정당·대선·총선·대통령)로도 거르지 않습니다. 이미 검토한 기사는 저장된 결과로 보여 줍니다(다시 검토하지 않음). 근거가 약한 기사는 목록 뒤쪽입니다.</div>');
+      if(list.some(x=>x.strict===false))$('autoFacts').insertAdjacentHTML('beforeend','<div class="summary" style="margin-top:6px"><b>제한 보류 중:</b> 네이버가 찾은 기사를 요약 내용으로 거르지 않고, 주제(정당·대선·총선·대통령)로도 거르지 않습니다. 이미 검토한 기사는 저장된 결과로 보여 줍니다(다시 검토하지 않음). <b>근거가 약한 기사는 목록 뒤쪽이며 AI 없이 규칙만으로 검토합니다</b> — 필요한 기사만 그 줄의 [AI 확인]을 누르세요.</div>');
       $('autoRows').innerHTML=articles.map((a,k)=>row(a,k,many)).join('')||`<tr><td colspan="5">${anyReviewed?'새로 찾은 기사가 없습니다(찾은 기사는 모두 이미 검토함).':'기사를 찾지 못했습니다.'} 반자동 모드로 직접 주소를 넣어 주세요.</td></tr>`;
       $('autoPanel').hidden=false;
       // 이어서 하기(12-14): 같은 등록번호로 이미 검토한 기사는 다시 검토하지 않고(AI도 안 씀) 저장된 결과만 보여 준다. 상한은 새로 검토한 기사만 센다.
