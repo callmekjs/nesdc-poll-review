@@ -15,7 +15,7 @@ import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
 import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
   MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel, fetchResponses } from "./lib/ai.mjs";
-import { articleKey, registrationFacts, findArticlesWithAi, findInitialWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, topicsOf, AUTO_LIMIT } from "./lib/automode.mjs";
+import { articleKey, registrationFacts, findArticlesWithAi, findInitialWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, topicsOf, autoStrict, AUTO_LIMIT } from "./lib/automode.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
 import { applyImageReadings, markSiblingImageValues, imagesToRescue, mergeImageRescue } from "./lib/aiimages.mjs";
@@ -491,7 +491,8 @@ app.post("/api/auto/find", async (req, res) => {
     const model = pickModel(req.body?.model);
     const t = performance.now();
     // 이미 검토한 기사(2026-12-14 담당자 요청): 같은 등록번호로 검토한 주소는 결과 목록에서 빼고, AI 검색에는 '이 주소는 빼고 다른 기사'로 알린다.
-    const reviewedUrls = facts.number ? db.prepare("SELECT DISTINCT article_url FROM reviews WHERE registration_number=? AND article_url IS NOT NULL").all(facts.number).map(r => r.article_url) : [];
+    const strict = autoStrict(); // 제한 보류 중(기본)이면 이미 검토한 기사도 목록에 남긴다(화면이 저장 결과를 보여 줌, 다시 검토 안 함).
+    const reviewedUrls = strict && facts.number ? db.prepare("SELECT DISTINCT article_url FROM reviews WHERE registration_number=? AND article_url IS NOT NULL").all(facts.number).map(r => r.article_url) : [];
     const reviewedKeys = new Set(reviewedUrls.map(sameUrl));
     // 네이버 뉴스 목록(열쇠가 있으면)과 AI 웹 검색을 동시에 돌려 합친다. 한쪽이 실패해도 다른 쪽 결과는 쓴다.
     // 토큰 아끼기(2026-12-14 담당자 요청): 인용 기사는 네이버 뉴스 목록(AI 토큰 없음)으로 찾고, AI 웹 검색은 네이버 열쇠가 없거나
@@ -520,10 +521,10 @@ app.post("/api/auto/find", async (req, res) => {
       .map(a => ({ ...a, kind: guessKind(facts, a, mediaHosts) }))
       .map(a => ({ ...a, early: Boolean(designated && a.source !== "ai" && a.source !== "initial" && time(a) < designated) }))
       // 최초 공표 글은 등록된 조사 그 자체라 주제로 거르지 않는다.
-      .map(a => { const topics = a.kind === "initial" ? [] : topicsOf(a.title, a.evidence); return { ...a, topics, ...(a.kind !== "initial" && !topics.length ? { offTopic: true } : {}) }; })
+      .map(a => { const topics = a.kind === "initial" ? [] : topicsOf(a.title, a.evidence); return { ...a, topics, ...(strict && a.kind !== "initial" && !topics.length ? { offTopic: true } : {}) }; })
       .sort((a, b) => (a.kind === "initial" ? 0 : 1) - (b.kind === "initial" ? 0 : 1) || rank(a) - rank(b) || time(a) - time(b));
     if (!merged.length && (naver.error || ai.error)) throw new Error([naver.error, ai.error].filter(Boolean).join(" / "));
-    res.json({ facts, articles, offTopic: articles.filter(a => a.offTopic).length, alreadyReviewed: merged.length - articles.length, reviewLimit: AUTO_REVIEW_LIMIT, model, seconds: Math.round((performance.now() - t) / 1000),
+    res.json({ facts, articles, strict, offTopic: articles.filter(a => a.offTopic).length, alreadyReviewed: merged.length - articles.length, reviewLimit: AUTO_REVIEW_LIMIT, model, seconds: Math.round((performance.now() - t) / 1000),
       naver: { state: naver.state, calls: naver.calls, raw: naver.raw, names: naver.names, error: naver.error, count: naver.articles.length, dropped: naver.dropped || 0 },
       searches: ai.searches, usage: ai.usage, aiCount: ai.articles.length, aiError: ai.error, aiSkipped: Boolean(ai.skipped),
       initial: initial.map(i => ({ media: i.media, domain: i.domain, url: i.article?.url || null, error: i.error })) });

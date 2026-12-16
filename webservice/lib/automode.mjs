@@ -198,8 +198,15 @@ const OTHER_POLLSTERS = ["리얼미터", "한국갤럽", "갤럽", "KSOI", "한�
   "코리아리서치", "한국리서치", "미디어토마토", "여론조사꽃", "조원씨앤아이", "에이스리서치", "리서치뷰", "알앤써치", "한길리서치", "피앰아이",
   "넥스트리서치", "입소스", "메타보이스", "코리아정보리서치", "리서치웰", "올리서치", "목회데이터연구소", "시그널앤펄스", "데일리리서치"];
 
-/** 지정일시 하루 전부터 days일 뒤까지의 기사만, 이름이 제목·요약에 있는 것만 남긴다. */
-export function naverCandidates(items, facts, names, days = 7) {
+// 제한 보류(2026-12-16 담당자: "네이버 관련 기사는 무수히 많은데 못 찾는다, 하지 말라고 한 것 다 보류"):
+// 네이버는 본문 전체에서 기관 이름을 찾아 기사를 주지만, 우리는 두 줄 요약만 보고 버리고 있었다(디지털타임스 "김어준의 '꽃'도…" 요약엔
+// '여론조사꽃' 글자가 없어 빠짐). 보류 중에는 ① 요약에 이름이 없어도 ② 요약에 다른 날짜·표본이 보여도 빼지 않고(뒤로만 보냄)
+// ③ 주제(정당·대선·총선·대통령)로 거르지 않고 ④ 이미 검토한 기사도 목록에 저장된 결과로 보여 준다(다시 검토·AI 비용 없음).
+// 다시 켜려면 서버 변수 NESDC_AUTO_STRICT=1.
+export const autoStrict = () => process.env.NESDC_AUTO_STRICT === "1";
+
+/** 지정일시 하루 전부터 days일 뒤까지의 기사만, 이름이 제목·요약에 있는 것만 남긴다(strict=false면 기간만 보고 모두 남김, 근거 약한 것은 뒤로). */
+export function naverCandidates(items, facts, names, days = 7, { strict = true } = {}) {
   const start = facts.designated ? new Date(`${facts.designated.replace(" ", "T")}:00+09:00`).getTime() - 86400000 : -Infinity;
   const end = Number.isFinite(start) ? start + (days + 1) * 86400000 : Infinity;
   const out = [];
@@ -265,8 +272,9 @@ export function naverCandidates(items, facts, names, days = 7) {
     const at = Date.parse(it.pubDate);
     if (Number.isFinite(at) && (at < start || at > end)) continue;
     const title = plain(it.title), summary = plain(it.description);
-    if (!names.some(n => (title + summary).replace(/\s+/g, "").includes(n.replace(/\s+/g, "")))) continue;
-    const fit = relevant(title, summary, at);
+    const named = names.some(n => (title + summary).replace(/\s+/g, "").includes(n.replace(/\s+/g, "")));
+    if (!named && strict) continue;
+    const fit = (named && relevant(title, summary, at)) || (strict ? false : "weak");
     // 근거가 약한 기사(요약에 이름과 % 숫자만: 며칠 뒤 해설·칼럼·사설 등)는 빼지 않고 목록 뒤로 보낸다(인용 기사일 수 있음).
     if (!fit) { dropped++; continue; }
     const url = it.originallink || it.link;
@@ -296,7 +304,7 @@ export async function findArticlesWithNaver(facts, { request = fetch } = {}) {
       if (!data.items?.length || data.items.length < 100 || (oldest && Number.isFinite(last) && last < oldest)) break;
     }
   }
-  const found = naverCandidates(items, facts, names);
+  const found = naverCandidates(items, facts, names, 7, { strict: autoStrict() });
   return { articles: cleanArticles(found, 1000), calls, names, state: "used", raw: items.length, dropped: found.dropped || 0 };
 }
 
