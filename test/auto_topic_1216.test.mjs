@@ -48,3 +48,22 @@ console.log("agency alias ok");
   assert.equal(articleType("한준호 '부적합' 54% '적합' 17%", "한국갤럽 조사에서"), "");
   console.log("article type ok");
 }
+// 지역 조사(17406 서대문갑): 지역 이름 없는 전국 기사·'서대문'만 지나가는 기사는 빼고, 서대문갑 조사 기사는 남긴다.
+{
+  const { areaKeysOf, naverCandidates } = await import("../webservice/lib/automode.mjs");
+  const head = "선거구분 제23대 국회의원선거\n서울특별시 서대문구\n지역\n여론조사 명칭 갑 선거구\n조사의뢰자 전국단위 신문 : 미디어트리뷴\n조사지역 서울특별시";
+  const keys = areaKeysOf(head);
+  assert.deepEqual([...keys], ["서대문구", "서대문"]);
+  assert.deepEqual(keys.seats, ["서대문구갑", "서대문갑"]);
+  assert.deepEqual(areaKeysOf("선거구분 기타\n조사의뢰자 뉴스1\n조사지역 전국"), []);
+  const facts = { agency: "리얼미터", requester: "미디어트리뷴", areaKeys: [...keys], areaSeats: keys.seats, designated: "2026-12-14 12:00", surveyDays: ["2026-12-10", "2026-12-11"], sample: 500 };
+  const at = "Mon, 15 Dec 2026 09:00:00 +0900";
+  const items = [
+    { title: "민주당 4연승 서대문갑마저…심상찮은 수도권 민심", description: "미디어트리뷴 의뢰로 리얼미터가 지난 10~11일 실시한 조사다. 긍정평가는 31.0%", link: "https://a.kr/1", pubDate: at },
+    { title: "李 지지율 20%대 진입…40대·중도층 동반 하락", description: "리얼미터 여론조사에서 긍정평가는 29.8%", link: "https://a.kr/2", pubDate: at },
+    { title: "李 지지율 첫 20%대…박지원", description: "여론조사 긍정 평가 29.8%… 서울 서대문구 남가좌동 빌라 화재", link: "https://a.kr/3", pubDate: at },
+  ];
+  const out = naverCandidates(items, facts, ["리얼미터", "미디어트리뷴"], 7, { strict: false });
+  assert.deepEqual(out.map(a => a.url), ["https://a.kr/1"]);
+  console.log("auto area ok");
+}

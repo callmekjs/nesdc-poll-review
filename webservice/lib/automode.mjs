@@ -7,6 +7,28 @@ export const AUTO_LIMIT = 10; // 한 번에 검토할 기사 수 상한(언론�
 
 const flat = text => String(text || "").replace(/[ \t]+/g, " ");
 
+// 지역 조사(2026-12-16 담당자 17406: "서대문만 관련된 여론조사인데 리얼미터 기사를 다 가져온다"): 등록현황 '여론조사 기본'의
+// 선거구분~조사의뢰자 사이(지역·여론조사 명칭·선거명)에서 시·군·구를 읽는다(서울특별시 서대문구 → "서대문"). 시·군·구가 없고
+// 조사지역이 전국이 아니면 시·도 이름(서울특별시 → "서울"). 전국 조사면 빈 목록(거르지 않음).
+const SIDO = /(서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충청북|충청남|충북|충남|전라북|전라남|전북|전남|경상북|경상남|경북|경남|제주)(?:특별자치시|특별자치도|특별시|광역시|도)?/;
+const SIDO_SHORT = { 충청북: "충북", 충청남: "충남", 전라북: "전북", 전라남: "전남", 경상북: "경북", 경상남: "경남" };
+export function areaKeysOf(text) {
+  const head = /선거\s*구분([\s\S]{0,600}?)조사\s*의뢰자/.exec(text)?.[1] || "";
+  const local = /(?:특별자치시|특별자치도|특별시|광역시|도)\s+([가-힣]{1,6}?)(구|시|군)(?![가-힣])/.exec(head);
+  if (local && !/^(?:선거|국회|대통령)$/.test(local[1])) {
+    const keys = [...new Set([local[1] + local[2], local[1].length >= 2 ? local[1] : local[1] + local[2]])];
+    const seat = /([갑을병정무])\s*선거구/.exec(head)?.[1];
+    if (seat) keys.seats = keys.map(k => k + seat); // "서대문갑"·"서대문구갑"
+    return keys;
+  }
+  const region = /조사\s*지역\s*([^\n]+)/.exec(text)?.[1]?.trim() || "";
+  if (!region || /전국/.test(region)) return [];
+  const sido = SIDO.exec(region);
+  return sido ? [SIDO_SHORT[sido[1]] || sido[1]] : [];
+}
+// 제목·요약에 조사 지역 이름이 있는지(지역 조사가 아니면 늘 참).
+export const inArea = (facts, text) => !facts.areaKeys?.length || facts.areaKeys.some(k => String(text || "").replace(/\s+/g, "").includes(k));
+
 /** 등록현황(_1)에서 기사 찾기에 필요한 것만 프로그램으로 읽는다(AI 아님). */
 export function registrationFacts(pdfs) {
   const text = flat((pdfs.registration?.pages || []).map(p => p.text || "").join("\n"));
@@ -17,6 +39,7 @@ export function registrationFacts(pdfs) {
   const days = [...new Set((/조사지역([\s\S]{0,400}?)조사일수/.exec(text)?.[1] || "").match(/\d{4}-\d{2}-\d{2}/g) || [])];
   const surveyDays = days.length ? days : [...new Set(text.match(/\d{4}-\d{2}-\d{2}/g) || [])].slice(0, 2);
   return {
+    ...(k => ({ areaKeys: [...k], areaSeats: k.seats || [] }))(areaKeysOf(text)),
     number: profile.number, agency: profile.agency, requester: profile.requester, sample: profile.sample, modes: profile.modes,
     title: one(/선거명\s*([^\n]+)/), region: one(/조사지역\s*([^\n]+)/),
     media: one(/공표\s*[·∙ㆍ]?\s*보도\s*매체명\s*([^\n]+)/),
@@ -308,6 +331,7 @@ export function naverCandidates(items, facts, names, days = 7, { strict = true }
     const title = canonicalText(facts, shownTitle), summary = canonicalText(facts, shownSummary);
     const named = names.some(n => (title + summary).replace(/\s+/g, "").includes(n.replace(/\s+/g, "")));
     if (!named && strict) continue;
+    if (!inArea(facts, shownTitle + " " + shownSummary)) { dropped++; continue; } // 지역 조사인데 다른 지역(전국) 기사
     const judged = relevant(title, summary, at);
     // 제한 보류 중(2026-12-16)에도 여론조사 기사만 가져온다(2026-12-16 담당자: "여론조사랑 거리가 먼 기사"):
     //  ① 다른 조사로 분명한 기사(다른 조사 날짜·발표일·표본 수)는 뺀다 — 같은 기관이 한 수능 인식 조사(1006명) 등.
@@ -322,6 +346,13 @@ export function naverCandidates(items, facts, names, days = 7, { strict = true }
       : pollish ? "weak" : false;
     // 근거가 약한 기사(요약에 이름과 % 숫자만: 며칠 뒤 해설·칼럼·사설 등)는 빼지 않고 목록 뒤로 보낸다(인용 기사일 수 있음).
     if (!fit) { dropped++; continue; }
+    // 지역 조사의 근거 약한 기사는 의뢰자 이름이나 선거구 이름("서대문갑")이 함께 있어야 한다(2026-12-16 17406: 한준호 장관의
+    // '서대문 주택 화재' 지시 기사·다른 전국 조사 기사가 '서대문' 낱말만으로 남음).
+    if (fit === "weak" && facts.areaKeys?.length) {
+      const flatAll = (shownTitle + shownSummary + title + summary).replace(/\s+/g, "");
+      const requester = String(facts.requester || "").replace(/\s+/g, "").replace(/^\(?주\)?|\(주\)/g, "");
+      if (!(requester.length >= 2 && flatAll.includes(requester)) && !(facts.areaSeats || []).some(k => flatAll.includes(k))) { dropped++; continue; }
+    }
     const url = it.originallink || it.link;
     out.push({ url, title: shownTitle, outlet: hostOf(url), published: Number.isFinite(at) ? new Date(at).toISOString() : "", evidence: shownSummary.slice(0, 200), source: "naver", ...(fit === "weak" ? { weak: true } : {}) });
   }
@@ -347,7 +378,8 @@ export async function findArticlesWithNaver(facts, { request = fetch } = {}) {
   const oldest = facts.designated ? new Date(`${facts.designated.replace(" ", "T")}:00+09:00`).getTime() - 86400000 : null;
   const items = [];
   let calls = 0;
-  const queries = [...names.map(name => `${name} 여론조사`), ...aliasesOf(facts).flatMap(a => a.queries)];
+  // 지역 조사는 "서대문 여론조사"도 찾는다(같은 기관 전국 기사에 묻히지 않게).
+  const queries = [...names.map(name => `${name} 여론조사`), ...aliasesOf(facts).flatMap(a => a.queries), ...(facts.areaKeys || []).slice(-1).map(k => `${k} 여론조사`)];
   for (const query of queries) {
     for (let page = 0; page < 10; page++) { // 최신순이라 지난 조사는 뒤쪽에 있다: 네이버 상한 1000건까지
       const q = new URLSearchParams({ query, display: "100", start: String(1 + page * 100), sort: "date" });
