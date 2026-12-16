@@ -117,7 +117,7 @@ export async function findInitialWithAi(facts, { request, model }) {
     const data = await request({
       model, instructions: INITIAL_SYSTEM, ...(/^(?:gpt-[5-9]|o\d)/.test(model) ? { reasoning: { effort: "low" } } : {}),
       tools: [{ type: "web_search", user_location: { type: "approximate", country: "KR" } }],
-      input: JSON.stringify({ 최초공표매체: part.name, 매체주소: part.url || "", 지정일시: facts.designated, 조사기관: facts.agency,
+      input: JSON.stringify({ 최초공표매체: part.name, 매체주소: part.url || "", 지정일시: facts.designated, 조사기관: facts.agency, ...aliasInput(facts),
         조사일: facts.surveyDays.join(", "), 표본수: facts.sample, 조사명: facts.title }),
     });
     const answer = answerOf(data) || {};
@@ -129,7 +129,36 @@ export async function findInitialWithAi(facts, { request, model }) {
 }
 
 /** 검토 결과가 정말 이 조사 기사인지 간단히 본다(시험판): 기관 이름·표본 수가 기사 글에 있는가. */
+// 기관 별칭(2026-12-16 담당자: "여론조사꽃을 김어준, 꽃 여론조사로 쓰는 기사를 놓친다").
+// 기사에 쓰인 별칭 표현을 공식 이름으로 바꿔 읽고(이름·근거 판단에 씀), 네이버 검색어에도 별칭을 더한다.
+// '김어준 여론조사'는 김어준 씨 방송 발언 기사가 대부분이라(12-16 실측 51건 중 45건) 검색어로 쓰지 않는다.
+const Q = "['‘’\"“”]";
+export const AGENCY_ALIASES = [
+  { match: /여론조사\s*꽃/, name: "여론조사꽃", queries: ["꽃 여론조사", "김어준 꽃"],
+    note: "기사에서는 '김어준의 꽃', '여론조사기관 꽃', '김어준 씨가 운영하는 여론조사업체'처럼 이름 대신 별칭으로 쓰기도 합니다. 제목에 별칭만 있어도 이 조사 기사일 수 있습니다.", rewrite: [
+    new RegExp(`김어준\\s*(?:씨)?\\s*(?:가|이)?\\s*운영하는\\s*여론조사\\s*(?:기관|업체|회사)?\\s*${Q}?꽃${Q}?`, "g"),
+    new RegExp(`김어준\\s*(?:씨)?\\s*(?:가|이)?\\s*운영하는\\s*여론조사\\s*(?:기관|업체|회사)`, "g"),
+    new RegExp(`김어준\\s*(?:씨)?\\s*의\\s*${Q}?꽃${Q}?`, "g"),
+    new RegExp(`여론조사\\s*(?:기관|업체|회사)\\s*${Q}꽃${Q}`, "g"),
+    new RegExp(`${Q}꽃${Q}(?=\\s*(?:여론조사|조사|정례|ARS|전화))`, "g"),
+  ] },
+];
+/** 이 조사(기관·의뢰자)에 해당하는 별칭 묶음. */
+export function aliasesOf(facts) {
+  const who = `${facts?.agency || ""} ${facts?.requester || ""}`;
+  return AGENCY_ALIASES.filter(a => a.match.test(who));
+}
+/** AI 검색에 넘길 별칭 안내(없으면 빈 객체). */
+export const aliasInput = facts => { const a = aliasesOf(facts); return a.length ? { 조사기관_별칭: a.map(x => x.note).join(" ") } : {}; };
+/** 기사 글의 별칭 표현을 공식 이름으로 바꾼다(없으면 그대로). */
+export function canonicalText(facts, text) {
+  let out = String(text || "");
+  for (const a of aliasesOf(facts)) for (const re of a.rewrite) out = out.replace(re, a.name);
+  return out;
+}
+
 export function sameSurveyHints(facts, text) {
+  text = canonicalText(facts, text);
   const body = String(text || "").replace(/\s+/g, "");
   const names = [facts.agency, facts.requester].filter(Boolean).flatMap(n => [n, ...(n.match(/\(([^)]+)\)/)?.slice(1) || []), n.replace(/\(.*?\)/g, "")])
     .flatMap(n => [n, n.replace(/(?:조사)?연구소$|자체\s*조사$/, "")]) // '한국갤럽조사연구소' → 기사의 '한국갤럽'
@@ -151,7 +180,7 @@ export async function findArticlesWithAi(facts, { request, model, exclude = [] }
   const data = await request({
     model, instructions: FIND_SYSTEM, ...(/^(?:gpt-[5-9]|o\d)/.test(model) ? { reasoning: { effort: "low" } } : {}),
     tools: [{ type: "web_search", user_location: { type: "approximate", country: "KR" } }],
-    input: JSON.stringify({ 조사기관: facts.agency, 조사의뢰자: facts.requester, 조사명: facts.title, 조사지역: facts.region,
+    input: JSON.stringify({ 조사기관: facts.agency, ...aliasInput(facts), 조사의뢰자: facts.requester, 조사명: facts.title, 조사지역: facts.region,
       조사일: facts.surveyDays.join(", "), 표본수: facts.sample, 조사방법: facts.modes.join("·"),
       최초공표매체: facts.media, 최초공표지정일시: facts.designated,
       찾을_기사: "최초 공표 기사(위 매체) 1건과, 이 조사 결과를 인용한 다른 언론사 기사들. 지정일시부터 일주일 안의 기사."
@@ -271,14 +300,16 @@ export function naverCandidates(items, facts, names, days = 7, { strict = true }
   for (const it of items) {
     const at = Date.parse(it.pubDate);
     if (Number.isFinite(at) && (at < start || at > end)) continue;
-    const title = plain(it.title), summary = plain(it.description);
+    // 판단은 별칭을 공식 이름으로 바꾼 글로 하고, 목록에는 원래 제목·요약을 보여 준다.
+    const shownTitle = plain(it.title), shownSummary = plain(it.description);
+    const title = canonicalText(facts, shownTitle), summary = canonicalText(facts, shownSummary);
     const named = names.some(n => (title + summary).replace(/\s+/g, "").includes(n.replace(/\s+/g, "")));
     if (!named && strict) continue;
     const fit = (named && relevant(title, summary, at)) || (strict ? false : "weak");
     // 근거가 약한 기사(요약에 이름과 % 숫자만: 며칠 뒤 해설·칼럼·사설 등)는 빼지 않고 목록 뒤로 보낸다(인용 기사일 수 있음).
     if (!fit) { dropped++; continue; }
     const url = it.originallink || it.link;
-    out.push({ url, title, outlet: hostOf(url), published: Number.isFinite(at) ? new Date(at).toISOString() : "", evidence: summary.slice(0, 200), source: "naver", ...(fit === "weak" ? { weak: true } : {}) });
+    out.push({ url, title: shownTitle, outlet: hostOf(url), published: Number.isFinite(at) ? new Date(at).toISOString() : "", evidence: shownSummary.slice(0, 200), source: "naver", ...(fit === "weak" ? { weak: true } : {}) });
   }
   out.dropped = dropped;
   return out;
@@ -291,9 +322,10 @@ export async function findArticlesWithNaver(facts, { request = fetch } = {}) {
   const oldest = facts.designated ? new Date(`${facts.designated.replace(" ", "T")}:00+09:00`).getTime() - 86400000 : null;
   const items = [];
   let calls = 0;
-  for (const name of names) {
+  const queries = [...names.map(name => `${name} 여론조사`), ...aliasesOf(facts).flatMap(a => a.queries)];
+  for (const query of queries) {
     for (let page = 0; page < 10; page++) { // 최신순이라 지난 조사는 뒤쪽에 있다: 네이버 상한 1000건까지
-      const q = new URLSearchParams({ query: `${name} 여론조사`, display: "100", start: String(1 + page * 100), sort: "date" });
+      const q = new URLSearchParams({ query, display: "100", start: String(1 + page * 100), sort: "date" });
       const response = await request(`${NAVER_NEWS_URL}?${q}`, { headers: {
         "X-NCP-APIGW-API-KEY-ID": naverKey("NAVER_CLIENT_ID"), "X-NCP-APIGW-API-KEY": naverKey("NAVER_CLIENT_SECRET") } });
       calls++;

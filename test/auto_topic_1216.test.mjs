@@ -24,3 +24,14 @@ assert.equal(articleKey("https://www.youtube.com/live/97l3EabS64I"), articleKey(
 assert.equal(articleKey("https://youtu.be/97l3EabS64I?si=abc"), articleKey("https://m.youtube.com/watch?v=97l3EabS64I&t=30"));
 assert.notEqual(articleKey("https://www.youtube.com/watch?v=97l3EabS64I"), articleKey("https://www.youtube.com/watch?v=AAAAAAAAAAA"));
 console.log("youtube key ok");
+// 기관 별칭(2026-12-16 담당자): '김어준의 꽃' 등은 여론조사꽃으로 읽는다. 다른 기관 조사에는 적용하지 않는다.
+import { canonicalText, aliasesOf, sameSurveyHints } from "../webservice/lib/automode.mjs";
+const flower = { agency: "여론조사꽃", requester: "여론조사꽃", sample: 1006 };
+assert.equal(canonicalText(flower, "김어준의 ‘꽃’도 李지지율 석달 만 최저치"), "여론조사꽃도 李지지율 석달 만 최저치");
+assert.equal(canonicalText(flower, "김어준 씨가 운영하는 여론조사기관 ‘꽃’이 11~12일"), "여론조사꽃이 11~12일");
+assert.equal(canonicalText(flower, "김어준씨가 운영하는 여론조사업체에서"), "여론조사꽃에서");
+assert.equal(canonicalText(flower, "김어준 씨는 이날 유튜브에서"), "김어준 씨는 이날 유튜브에서");
+assert.equal(canonicalText({ agency: "리얼미터" }, "김어준의 ‘꽃’"), "김어준의 ‘꽃’");
+assert.deepEqual(aliasesOf(flower)[0].queries, ["꽃 여론조사", "김어준 꽃"]);
+assert.equal(sameSurveyHints(flower, "김어준의 ‘꽃’이 1006명을 조사").agency, true);
+console.log("agency alias ok");
