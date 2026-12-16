@@ -944,7 +944,9 @@ function tolerance(number) {
 const OTHER_POLL_CUE = /지난\s*(?:대선|총선|지방선거|지선|선거|조사|주|달|번|해)|직전\s*조사|이전\s*조사|대비|전주|전월|득표|당시/;
 // "3개월 전과 비교하면 … 각각 1%p, 3%p, 2%p 상승"(2026-12-05 갤럽 17392)의 '○개월 전·○주 전'도 지난 시점이다.
 const PRIOR_PERIOD_CUE = /(?:지난|직전|이전)\s*(?:조사|주|달|번)|전주|전월|\d+\s*(?:개월|주|달|년)\s*전(?:과|보다|에|대비|의|\s)/;
-const SUBGROUP_CUE = /지지층|지지자|응답자\s*중|층에서|층은|층의|세대|연령|지역|성별|남성|여성|\d{2}\s*대|권에서|권은/;
+// "국정운영을 부정적으로 평가한 응답자 가운데 85.9%는 …", "탄핵에 반대하는 응답자의 95.0%가 …", "긍정 평가한 응답자는 '공소 취소' 60.4%"
+// (2026-12-16 담당자 17408 더퍼블릭·펜앤마이크·위키트리): 다른 문항의 응답으로 나눈 집단(교차 집계)이다. 전체 행과 비교해 빨강으로 단정하지 않는다.
+const SUBGROUP_CUE = /지지층|지지자|응답자\s*(?:중|가운데)|(?:답한|응답한|평가한|반대하는|찬성하는|반대한|찬성한|고른|선택한|꼽은)\s*(?:응답자|사람|이들|집단|층)|응답한\s*집단|평가층|층에서|층은|층의|세대|연령|지역|성별|남성|여성|\d{2}\s*대|권에서|권은/;
 // "'기대한다'가 30%에도 미치지 못했다"·"40%를 넘지 못했다"·"과반에 미달"처럼 기준선과 견준 숫자도 칸 값이 아니다(2026-12-03 굿모닝충청).
 const APPROX_AFTER = /^\s*(?:를|을|이|가|에|에도|도|은|는|에는|을\s*채)?\s*(?:웃돌|넘|상회|밑돌|하회|육박|이상|이하|미만|초과|안팎|가량|정도|내외|가까이|근접|달하|달했|미치|못\s*미|미달|돌파|안\s*되|되지|못\s*넘|선\s*(?:위|아래))/;
 const NO_ANSWER_AFTER = /^\s*(?:는|은|가|이)?\s*(?:답하지|응답하지|답을\s*하지|대답하지|무응답이었|모른다고|잘\s*모르겠다고)/;
@@ -2450,6 +2452,21 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const mismatch = { pdf, status: "수치 불일치", expected: cell.raw, difference: diff,
       detail: `${head} — 차이 ${Number(diff.toFixed(3))}${number.unit}.${rowNote}` +
         (sameRow.length ? ` 참고: 기사 값은 같은 행의 '${sameRow[0].column_label || sameRow[0].column}' 칸 값(${sameRow[0].raw})과 같습니다(항목이 뒤바뀌었을 수 있음).` : "") };
+    // 같은 행의 다른 응답 칸 값이 기사 숫자와 같고 그 응답 이름이 숫자 앞 같은 문장에 나오면 칸을 잘못 골랐을 수 있다
+    // (2026-12-16 담당자 17408 더퍼블릭: "'매우 잘못하고 있다'는 강한 부정평가는 18~29세에서 70.4%" — 프로그램은 가까운 '부정평가'(78.0)를
+    // 골라 빨강, 바로 뒤 "30대에서 72.2%"는 AI가 '매우 잘못하고 있다'를 골라 초록). 빨강으로 단정하지 않고 회색으로 두어 AI 칸 고르기에 맡긴다.
+    // 응답 이름이 숫자 뒤에만 있으면("부정(53.7%)이 긍정(44.2%)" 17361) 실제 뒤바뀜 오류일 수 있어 그대로 빨강.
+    // 그 응답 이름 뒤에 자기 숫자가 따로 있으면("부정(53.7%)이 긍정(44.2%)") 이름과 숫자가 짝지어진 것이라 제외한다.
+    const swapNamed = sameRow.length && mentions.get(pick.table).columns.some(x => x.key === sameRow[0].column && x.start >= sStart && x.end <= nPos
+      && !/\d(?:\.\d+)?(?:%|％|퍼센트)/.test(sentenceCompact.slice(x.end - sStart, nPos - sStart)));
+    // 줄과 열이 같은 집단인 칸(정당 지지도 표 '지지 정당 없다' 줄 × '지지정당없다' 열 = 100.0)은 기사 숫자의 칸일 수 없다
+    // (2026-12-16 위키트리 17408 "무당층에서는 '즉각 재개' 47.2%" — 재판 진행 표의 무당층 줄 값). 빨강으로 단정하지 않는다.
+    const selfCell = Math.abs(Number(cell.value) - 100) < 1e-9 && (() => { const r = squeeze(cell.row_label || cell.row || ""), c = squeeze(cell.column_label || cell.column || "");
+      return r.length >= 2 && c.length >= 2 && (r.includes(c) || c.includes(r)); })();
+    if (confident && !withinPdfRounding && selfCell) return push({ pdf, expected: cell.raw, difference: diff, comparisonReason: "cell_connection_uncertain",
+      detail: `${head} — 차이 ${Number(diff.toFixed(3))}${number.unit}. 비교한 칸은 같은 집단끼리 만나는 칸(항상 100%)이라 기사 숫자의 칸이 아닐 수 있습니다. 직접 확인하세요.${rowNote}` });
+    if (confident && !withinPdfRounding && swapNamed) return push({ pdf, expected: cell.raw, difference: diff, comparisonReason: "cell_connection_uncertain",
+      detail: `${head} — 차이 ${Number(diff.toFixed(3))}${number.unit}. 문장에 같은 행의 다른 응답 이름('${sameRow[0].column_label || sameRow[0].column}')이 숫자 앞에 함께 나오고 그 칸 값(${sameRow[0].raw})이 기사 숫자와 같아, 비교한 칸이 맞는지 확실하지 않습니다.${rowNote}` });
     if (confident && !withinPdfRounding) return push(mismatch);
     // AI가 그림에서 표 구조를 읽은 칸(값 자체는 PDF 글자)은 원래 빨강 금지. 다만 줄 이름이 숫자 바로 앞에 직접 적혀 있고 다른 의심이
     // 하나도 없으며, 같은 문단에서 같은 표·같은 열의 다른 줄 수치가 2개 이상 정확히 맞았다면(표 구조가 맞다는 증거) 빨강으로 한다.
