@@ -286,12 +286,15 @@ export function naverCandidates(items, facts, names, days = 7, { strict = true }
     if (dateHit || sampleHit || pubHit) return "strong";
     const near = designatedAt != null && Number.isFinite(at) && at >= designatedAt - 12 * 3600000 && at <= designatedAt + 48 * 3600000;
     if (near && percent && agencyNames.some(n => flat.includes(n)) && requesterNames.some(n => flat.includes(n))) return "strong";
-    if (rangeOther || pubOther || sampleOther) return false; // 다른 조사 날짜 범위·발표일·표본 수
+    // 지정일시 가까이 실리고 기관·의뢰자가 함께 나오는데 % 숫자는 요약에 없는 기사(함께 발표한 다른 조사만 요약에 보임:
+    // "[아경-리얼미터 여론조사]李대통령·민주당 지지율…")는 제한 보류 중에 근거 약함으로 남긴다.
+    const combo = near && agencyNames.some(n => flat.includes(n)) && requesterNames.some(n => flat.includes(n));
+    if (rangeOther || pubOther || sampleOther) return combo ? "combo" : "other"; // 다른 조사 날짜 범위·발표일·표본 수
     if (percent && (todayHit || (sameDay && titleNamed))) return "strong";
     // 제목에 기관 이름·꼬리표가 있고 % 숫자가 있는 기사는, 다른 조사 날짜 범위·발표일·표본 수가 없으면 이번 조사 기사로 본다
     // (요약에 '과거 조사'·지난 해 언급이 섞여도: "한준호 적합 17%·부적합 54% [갤럽]").
     if (titleNamed && /\d\s*[%％]/.test(title)) return "strong";
-    if (dateOther || pubOther || sampleOther) return false;   // 다른 날짜·다른 해·다른 표본 수의 조사
+    if (dateOther || pubOther || sampleOther) return "other";   // 다른 날짜·다른 해·다른 표본 수의 조사
     // 근거가 약한데 다른 조사기관 이름이 함께 나오면(여러 조사를 엮은 글) 이번 조사 기사로 보지 않는다.
     const others = OTHER_POLLSTERS.filter(o => !flatNames.some(n => n.includes(o) || o.includes(n)) && !tags.some(t => o.includes(t) || t.includes(o)));
     if (others.some(o => flat.includes(o))) return false;
@@ -305,7 +308,18 @@ export function naverCandidates(items, facts, names, days = 7, { strict = true }
     const title = canonicalText(facts, shownTitle), summary = canonicalText(facts, shownSummary);
     const named = names.some(n => (title + summary).replace(/\s+/g, "").includes(n.replace(/\s+/g, "")));
     if (!named && strict) continue;
-    const fit = (named && relevant(title, summary, at)) || (strict ? false : "weak");
+    const judged = relevant(title, summary, at);
+    // 제한 보류 중(2026-12-16)에도 여론조사 기사만 가져온다(2026-12-16 담당자: "여론조사랑 거리가 먼 기사"):
+    //  ① 다른 조사로 분명한 기사(다른 조사 날짜·발표일·표본 수)는 뺀다 — 같은 기관이 한 수능 인식 조사(1006명) 등.
+    //  ② 근거가 약한 기사는 제목·요약에 % 숫자와 여론조사 낱말(여론조사·지지율·지지도·긍정평가·응답 등)이 함께 있어야 한다
+    //     — 계엄 재판 기사의 '여론조사 꽃 단전·단수', 장관 후보 기사의 '김어준 씨 방송'처럼 이름만 나오는 글은 뺀다.
+    const pollish = /\d(?:\.\d)?\s*[%％]/.test(title + " " + summary)
+      && /여론\s*조사|조사\s*(?:결과|에서|에\s*따르면)|지지율|지지도|긍정\s*평가|부정\s*평가|응답|적합도|선호도|호감도|표본\s*오차|오차\s*범위/.test(title + " " + summary);
+    const fit = strict ? (named && !["other", "combo"].includes(judged) && judged)
+      : judged === "other" ? false
+      : judged === "combo" ? "weak"
+      : named && judged ? judged
+      : pollish ? "weak" : false;
     // 근거가 약한 기사(요약에 이름과 % 숫자만: 며칠 뒤 해설·칼럼·사설 등)는 빼지 않고 목록 뒤로 보낸다(인용 기사일 수 있음).
     if (!fit) { dropped++; continue; }
     const url = it.originallink || it.link;
