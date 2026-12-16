@@ -42,20 +42,21 @@ export async function pruneOldReviews({ db, dataDir, days = 7, now = Date.now(),
   const has = (table, column) => db.prepare(`PRAGMA table_info(${table})`).all().some(r => r.name === column);
   // 지키는 검토: 의견·판정 수정·확인 완료
   const keep = new Set([
-    ...db.prepare("SELECT DISTINCT review_id AS id FROM notes").all().map(r => r.id),
+    ...(has("notes", "review_id") ? db.prepare("SELECT DISTINCT review_id AS id FROM notes").all().map(r => r.id) : []),
     ...(has("feedback", "review_id") ? db.prepare("SELECT DISTINCT review_id AS id FROM feedback").all().map(r => r.id) : []),
     ...(has("reviews", "completed_at") ? db.prepare("SELECT id FROM reviews WHERE completed_at IS NOT NULL").all().map(r => r.id) : []),
   ]);
+  const cacheDir = join(dataDir, "extract-cache");
   const rows = db.prepare("SELECT id, result_json FROM reviews WHERE created_at < ? AND result_json NOT LIKE '%\"pruned\":{%'").all(cutoff);
-  const write = db.prepare("UPDATE reviews SET result_json=? WHERE id=?");
   const sizeOf = async path => { try { const s = await stat(path); return s.nlink > 1 ? 0 : s.size; } catch { return 0; } };
+  // 1단계: 파일부터 지운다. 저장 공간이 꽉 차면 기록(DB) 쓰기도 실패하므로(2026-12-16 배포 직후 502) 먼저 공간을 만든다.
+  const targets = [];
   for (const row of rows) {
     let result;
     try { result = JSON.parse(row.result_json); } catch { continue; }
     const members = result.group?.members?.map(m => m.id) || [row.id];
     if (members.some(id => keep.has(id))) { stats.kept++; continue; }
-    write.run(JSON.stringify(prunedResult({ ...result, id: row.id }, at)), row.id);
-    stats.reviews++;
+    targets.push({ id: row.id, result });
     const dir = join(dataDir, row.id);
     if (REVIEW_DIR.test(row.id)) {
       try {
@@ -76,6 +77,26 @@ export async function pruneOldReviews({ db, dataDir, days = 7, now = Date.now(),
       stats.blobs++; stats.freedBytes += s.size;
     }
   } catch { /* 보관함이 없으면 넘어간다 */ }
+  // 공간이 거의 없으면(30MB 미만) PDF 읽기 임시 사본을 모두 지운다(다시 만들 수 있는 사본이라 안전, AI 쪽 읽기 답도 다시 물으면 됨).
+  try {
+    const disk = await statfs(dataDir);
+    if (disk.bavail * disk.bsize < 30e6) {
+      for (const name of await readdir(cacheDir).catch(() => [])) {
+        const path = join(cacheDir, name);
+        const s = await stat(path).catch(() => null);
+        if (!s?.isFile()) continue;
+        await unlink(path).catch(() => {});
+        stats.cacheFiles++; stats.freedBytes += s.size;
+      }
+      log("[retention] 남은 공간이 30MB 미만이라 PDF 읽기 임시 사본을 모두 지웠습니다.");
+    }
+  } catch { /* 넘어간다 */ }
+  // 2단계: 기록(DB)에 요약만 남긴다. 실패해도 다음 정리 때 다시 한다.
+  const write = db.prepare("UPDATE reviews SET result_json=? WHERE id=?");
+  for (const { id, result } of targets) {
+    try { write.run(JSON.stringify(prunedResult({ ...result, id }, at)), id); stats.reviews++; }
+    catch (error) { log(`[retention] 기록 ${id} 요약 저장 실패: ${error.message}`); if (/full|ENOSPC|disk/i.test(error.message)) break; }
+  }
   // 어느 기록도 가리키지 않는 PDF 읽기 결과는 지운다.
   try {
     const info = db.prepare(`DELETE FROM pdf_extracts WHERE hash NOT IN
@@ -83,7 +104,6 @@ export async function pruneOldReviews({ db, dataDir, days = 7, now = Date.now(),
     stats.extracts = Number(info.changes || 0);
   } catch (error) { log(`[retention] PDF 읽기 결과 정리 실패: ${error.message}`); }
   // PDF 읽기 임시 사본: days일 동안 고치지 않은 것(같은 PDF를 다시 올리면 다시 만든다).
-  const cacheDir = join(dataDir, "extract-cache");
   try {
     for (const name of await readdir(cacheDir)) {
       const path = join(cacheDir, name);

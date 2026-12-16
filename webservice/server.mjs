@@ -54,9 +54,16 @@ db.exec(`PRAGMA journal_mode=WAL;
 // 같은 PDF·추출 결과는 한 부만 저장한다(2026-11-29, lib/storage.mjs).
 const store = createStore({ db, dataDir });
 // 담당자 행동 기록(2026-12-08): 화면에 보이지 않고 Claude가 의견 전용 열쇠로 읽는다. 7일 지난 기록은 시작 때와 하루 한 번 지운다.
+// 저장 공간이 꽉 찬 채로 켜지면 아래의 기록 쓰기에서 멈춘다(2026-12-16 배포 직후 502). 그래서 7일 지난 자료 정리(파일부터 지움)를
+// 무엇보다 먼저 한다. 실패해도 서버는 켠다.
+// 시험(NODE_ENV=test)은 옛 날짜 시험 자료를 쓰므로 따로 정하지 않으면 정리하지 않는다.
+const RETAIN_DAYS = process.env.NESDC_RETAIN_DAYS === undefined || process.env.NESDC_RETAIN_DAYS === "" ? (process.env.NODE_ENV === "test" ? 0 : 7) : Number(process.env.NESDC_RETAIN_DAYS);
+const retain = () => pruneOldReviews({ db, dataDir, days: RETAIN_DAYS, log: message => console.log(message) })
+  .catch(error => console.error("[retention]", error.message));
+await retain();
 const activity = createActivityStore(db);
-activity.prune();
-setInterval(() => activity.prune(), 86400_000).unref();
+try { activity.prune(); } catch (error) { console.error("[activity]", error.message); }
+setInterval(() => { try { activity.prune(); } catch (error) { console.error("[activity]", error.message); } }, 86400_000).unref();
 if (!db.prepare("PRAGMA table_info(reviews)").all().some(row => row.name === "completed_at")) db.exec("ALTER TABLE reviews ADD COLUMN completed_at TEXT");
 // 도구가 아예 표시하지 못한 수치·항목 수(담당자 입력) — 정확도의 분모·오답에 더한다.
 if (!db.prepare("PRAGMA table_info(reviews)").all().some(row => row.name === "missed_count")) db.exec("ALTER TABLE reviews ADD COLUMN missed_count INTEGER DEFAULT 0");
@@ -997,11 +1004,7 @@ app.listen(port, host, () => console.log(`검토 웹서비스: http://${host}:${
 getBrowser().catch(error => console.error("[browser]", error.message));
 // 이미 쌓인 기록의 중복 사본을 한 부로 합친다(기록은 지우지 않음). NESDC_COMPACT=0이면 하지 않는다.
 // 7일 지난 검토 자료 정리(2026-12-16, lib/retention.mjs)를 먼저 해서 공간을 비운 뒤 중복을 합친다. 정리는 하루 한 번 더 한다.
-const RETAIN_DAYS = process.env.NESDC_RETAIN_DAYS === undefined || process.env.NESDC_RETAIN_DAYS === "" ? 7 : Number(process.env.NESDC_RETAIN_DAYS);
-const retain = () => pruneOldReviews({ db, dataDir, days: RETAIN_DAYS, log: message => console.log(message) })
-  .catch(error => console.error("[retention]", error.message));
 setTimeout(async () => {
-  await retain();
   if (process.env.NESDC_COMPACT !== "0") await store.compact({ log: message => console.log(message) }).catch(error => console.error("[storage]", error.message));
 }, 3000).unref();
 setInterval(retain, 86400_000).unref();

@@ -63,3 +63,12 @@ assert.equal((await pruneOldReviews({ db, dataDir, days: 7, now })).reviews, 0);
 // 끄기
 assert.equal((await pruneOldReviews({ db, dataDir, days: 0, now: now + 30 * day })).reviews, 0);
 console.log("retention_1216 ok");
+// 새 기록 파일(의견 표가 아직 없음)에서도 멈추지 않는다(서버가 켜질 때 가장 먼저 돌기 때문).
+{
+  const dir2 = await mkdtemp(join(tmpdir(), "retention-new-"));
+  const db2 = new DatabaseSync(join(dir2, "history.sqlite"));
+  db2.exec("CREATE TABLE reviews (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, registration_number TEXT, article_url TEXT, article_sha256 TEXT, kind TEXT NOT NULL, model TEXT, rule_version TEXT NOT NULL, result_json TEXT NOT NULL)");
+  createStore({ db: db2, dataDir: dir2 });
+  assert.equal((await pruneOldReviews({ db: db2, dataDir: dir2, days: 7 })).reviews, 0);
+  console.log("retention fresh db ok");
+}
