@@ -347,7 +347,7 @@ export function naverCandidates(items, facts, names, days = 7, { strict = true }
       : named && judged ? judged
       // 이 조사 기관·의뢰자 이름은 없고 다른 조사기관 이름만 있는 글은 다른 조사 기사다(2026-12-16 담당자 17407: 비전코리아 조사에
       // 한길리서치 조사를 다룬 MBC·YTN 대담이 들어옴).
-      : pollish && !otherOnly(title + summary) ? "weak" : false;
+      : pollish && (named || !otherOnly(title + summary)) ? "weak" : false;
     // 근거가 약한 기사(요약에 이름과 % 숫자만: 며칠 뒤 해설·칼럼·사설 등)는 빼지 않고 목록 뒤로 보낸다(인용 기사일 수 있음).
     if (!fit) { dropped++; continue; }
     // 지역 조사의 근거 약한 기사는 의뢰자 이름이나 선거구 이름("서대문갑")이 함께 있어야 한다(2026-12-16 17406: 한준호 장관의

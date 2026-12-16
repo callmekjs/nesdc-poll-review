@@ -80,3 +80,11 @@ console.log("agency alias ok");
   assert.deepEqual(naverCandidates(items, facts, ["비전코리아", "올리서치"], 7, { strict: false }).map(a => a.url), ["https://a.kr/3"]);
   console.log("auto other pollster ok");
 }
+// 우리 기관 이름이 있으면 다른 기관이 함께 나와도 남긴다(17402 리얼미터: "14일 리얼미터 조사 33.2%… 한국갤럽 35%").
+{
+  const { naverCandidates } = await import("../webservice/lib/automode.mjs");
+  const facts = { agency: "(주)리얼미터", requester: "아시아경제", areaKeys: [], designated: "2026-12-14 06:00", surveyDays: ["2026-12-10", "2026-12-11"], sample: 1012 };
+  const items = [{ title: "靑, 李대통령 지지율 최저치에", description: "14일 리얼미터 조사에서 긍정 평가가 33.2%로 최저치를 기록하고, 한국갤럽 조사에서도 35%로 최저치를 나타낸 여론조사", link: "https://a.kr/9", pubDate: "Mon, 15 Dec 2026 09:00:00 +0900" }];
+  assert.equal(naverCandidates(items, facts, ["리얼미터", "아시아경제"], 7, { strict: false }).length, 1);
+  console.log("auto own+other ok");
+}
