@@ -2,6 +2,7 @@
 // 반자동 = 지금 방식(기사 주소를 직접 붙여 넣음). 자동 = AI가 기사를 찾고, 찾은 기사마다 지금의 검토를 그대로 돌린다.
 (function(){
   let autoRunning=false,autoStop=false,lastRun=null;
+  const FIND_LABEL='기사 찾기';
   // 7일 지나 정리한 검토(2026-12-16)는 판정 목록 대신 남겨 둔 개수를 쓴다.
   const statusOf=data=>{if(data.pruned)return {...data.pruned.counts};const f=(data.findings||[]).filter(x=>x.article);const n=s=>f.filter(x=>x.status===s).length;
     return {red:n('수치 불일치')+n('내용 불일치')+n('누락 의심'),gray:n('추가 확인 필요'),green:n('충족·일치')};};
@@ -24,7 +25,7 @@
     $('pasteField').hidden=mode==='auto';
     if(mode!=='auto')$('autoPanel').hidden=true;else if($('autoRows').children.length)$('autoPanel').hidden=false;
     $('modeHelp').textContent=mode==='auto'
-      ?'자동 모드(시험판): 등록현황·질문지(결과통계표는 선택)만 올리면(조사 여러 개면 조사마다 한 쌍씩 — 조사별로 기사를 찾아 합치고, 여러 조사가 함께 나온 기사는 조사들을 함께 검토), 네이버 뉴스 목록으로 인용 기사를(네이버가 못 찾을 때만 AI 검색), AI로 최초 공표 글을 찾아 한 건씩 검토합니다. [AI로 회색 숫자도 확인]을 켜면 반자동과 똑같이 AI까지 검토하고(회색이 줄어듦), 끄면 규칙만으로 빨리 검토한 뒤 필요한 기사만 [AI 확인]을 누릅니다. 찾은 기사가 이 조사 기사가 맞는지는 꼭 확인하세요. 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율을 다룬 기사만 자동 검토하고, 제목·요약에 이 주제가 없는 기사는 목록 맨 뒤에 "주제 확인 필요"로 둡니다.'
+      ?'자동 모드(시험판): 등록현황·질문지(결과통계표는 선택)만 올리면(조사 여러 개면 조사마다 한 쌍씩 — 조사별로 기사를 찾아 합치고, 여러 조사가 함께 나온 기사는 조사들을 함께 검토), 네이버 뉴스 목록으로 인용 기사를(네이버가 못 찾을 때만 AI 검색), AI로 최초 공표 글을 찾습니다. 찾은 기사 목록에서 검토할 기사를 골라 [고른 기사 검토]를 누르면 고른 기사만 한 건씩 검토합니다(이미 검토한 기사는 저장된 결과를 바로 보여 줌). [AI로 회색 숫자도 확인]을 켜면 반자동과 똑같이 AI까지 검토하고(회색이 줄어듦), 끄면 규칙만으로 빨리 검토한 뒤 필요한 기사만 [AI 확인]을 누릅니다. 찾은 기사가 이 조사 기사가 맞는지는 꼭 확인하세요. 제목·요약에 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율이 없는 기사는 목록 맨 뒤에 "주제 확인 필요"로 둡니다.'
       :'반자동 모드(지금 방식): 직접 찾은 기사 주소를 붙여 넣고 검토합니다.';
   }
   // 자동으로 못 읽은 기사(사이트 차단·연결 실패·본문 없음 등)는 이 단추로 바로 반자동 검토로 넘긴다(2026-12-13 담당자 요청):
@@ -50,7 +51,7 @@
       catch(error){b.disabled=false;b.textContent='AI 확인';alert('AI 확인 실패: '+error.message);}};
     box.append(' ',b);
   }
-  function row(a,k,many){return `<tr data-k="${k}"><td>${k+1}</td><td>${esc(a.outlet||'—')}<br><a href="${esc(a.url)}" target="_blank" rel="noreferrer noopener" class="muted" style="font-size:11px">${esc(a.title||a.url)}</a></td><td>${a.kind==='initial'?'<b>최초 공표</b>':'인용'}${a.weak?' <span class="muted" style="font-size:11px" title="제목·요약에 이번 조사 날짜·표본 수가 없고 기관 이름과 숫자만 있는 기사(해설·칼럼 등)">· 관련 근거 약함</span>':''}${a.topics?.length?` <span class="muted" style="font-size:11px">· ${esc(a.topics.join('·'))}</span>`:''}<br><span class="muted" style="font-size:11px">${{naver:'네이버',ai:'AI 검색',both:'네이버+AI',initial:'_1 매체(AI가 찾음)'}[a.source]||''}${a.published?' · '+esc(new Date(a.published).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})):''}${many?` · 조사 ${a.which.map(s=>s+1).join('·')}`:''}</span></td><td class="autostate">대기</td><td class="autoopen"></td></tr>`;}
+  function row(a,k,many){return `<tr data-k="${k}"><td><input type="checkbox" class="autopick" aria-label="기사 ${k+1} 고르기"></td><td>${k+1}</td><td>${esc(a.outlet||'—')}<br><a href="${esc(a.url)}" target="_blank" rel="noreferrer noopener" class="muted" style="font-size:11px">${esc(a.title||a.url)}</a></td><td>${a.kind==='initial'?'<b>최초 공표</b>':'인용'}${a.weak?' <span class="muted" style="font-size:11px" title="제목·요약에 이번 조사 날짜·표본 수가 없고 기관 이름과 숫자만 있는 기사(해설·칼럼 등)">· 관련 근거 약함</span>':''}${a.topics?.length?` <span class="muted" style="font-size:11px">· ${esc(a.topics.join('·'))}</span>`:''}<br><span class="muted" style="font-size:11px">${{naver:'네이버',ai:'AI 검색',both:'네이버+AI',initial:'_1 매체(AI가 찾음)'}[a.source]||''}${a.published?' · '+esc(new Date(a.published).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})):''}${many?` · 조사 ${a.which.map(s=>s+1).join('·')}`:''}</span></td><td class="autostate">대기</td><td class="autoopen"></td></tr>`;}
   // 같은 기사 주소 비교(www.·m.·끝 /·유입 표시 무시).
   const sameUrl=u=>{const video=/^https?:\/\/(?:(?:www|m)\.)?(?:youtube\.com\/(?:live\/|shorts\/|watch\?(?:[^#]*&)?v=)|youtu\.be\/)([\w-]{11})/i.exec(String(u||'').trim());if(video)return 'youtube.com/watch?v='+video[1];let raw=String(u||'').trim().replace(/\/+$/,'').replace(/%26/gi,'&').replace(/%3D/gi,'=').replace(/%3F/gi,'?');if(/^[^?]*&/.test(raw))raw=raw.replace('&','?');try{const x=new URL(raw);x.hash='';x.hostname=x.hostname.toLowerCase().replace(/^(?:www|m|mobile)\./,'');for(const k of [...x.searchParams.keys()])if(/^(?:utm_|input$|from$|ref$|fbclid$|gclid$)/i.test(k))x.searchParams.delete(k);return (x.hostname+x.pathname.replace(/\/+$/,'')+(x.searchParams.toString()?'?'+x.searchParams.toString():''));}catch{return raw.replace(/#.*$/,'').replace(/\/+$/,'');}};
   // 조사 여러 개(2026-12-16): 조사마다 찾은 기사 목록을 주소로 합친다. 한 기사를 여러 조사의 찾기가 함께 찾았으면 그 조사들을 묶어
@@ -89,6 +90,7 @@
     const rowOf=k=>$('autoRows').querySelector(`tr[data-k="${k}"]`);
     for(const k of ks){
       const a=articles[k],key=sameUrl(a.url);
+      {const box=rowOf(k)?.querySelector('.autopick');if(box&&!autoStop){box.checked=false;box.disabled=true;}}
       if(autoStop){pending.push(k);const c=rowOf(k)?.querySelector('.autostate');if(c)c.textContent='검토 안 함(멈춤)';continue;}
       // 이 기사를 찾은 조사 모두가 이미 이 기사를 검토했으면 저장 결과만 보여 준다(2026-12-14 담당자: 비용). 일부만 했으면 함께 새로 검토한다.
       const olds=a.which.map(s=>surveys[s].before[key]);
@@ -97,8 +99,9 @@
         catch(error){/* 저장 결과를 못 열면 새로 검토한다 */}
       }
       // 주제가 다른 기사(2026-12-16 담당자 결정: 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율 기사만 자동 검토)는 검토하지 않고 직접 확인으로.
-      if(a.offTopic){rowOf(k).querySelector('.autostate').innerHTML='<span class="badge review">주제 확인 필요</span><br><span class="muted" style="font-size:11px">제목·요약에 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율 내용이 없어 자동 검토하지 않았습니다 — 필요하면 직접 확인</span>';semiButton(rowOf(k),a);continue;}
-      if(a.early){rowOf(k).querySelector('.autostate').innerHTML='<span class="badge issue">지정일시 전 게재</span><br><span class="muted" style="font-size:11px">다른 조사이거나 사전 공표일 수 있어 자동 검토하지 않았습니다 — 직접 확인</span>';semiButton(rowOf(k),a);continue;}
+      // 기사 골라 검토(2026-12-16 담당자 요청): 담당자가 직접 고른 기사는 주제·지정일시 표시가 있어도 검토한다(목록에 미리 알려 둠).
+      if(!ctx.picked&&a.offTopic){rowOf(k).querySelector('.autostate').innerHTML='<span class="badge review">주제 확인 필요</span><br><span class="muted" style="font-size:11px">제목·요약에 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율 내용이 없어 자동 검토하지 않았습니다 — 필요하면 직접 확인</span>';semiButton(rowOf(k),a);continue;}
+      if(!ctx.picked&&a.early){rowOf(k).querySelector('.autostate').innerHTML='<span class="badge issue">지정일시 전 게재</span><br><span class="muted" style="font-size:11px">다른 조사이거나 사전 공표일 수 있어 자동 검토하지 않았습니다 — 직접 확인</span>';semiButton(rowOf(k),a);continue;}
       if(fresh>=reviewLimit){pending.push(k);rowOf(k).querySelector('.autostate').textContent='검토 안 함(상한)';continue;}
       const tr=rowOf(k),cell=tr.querySelector('.autostate');
       fresh++;cell.textContent='검토 중…';status.textContent=`② 기사 ${k+1}/${articles.length} 검토 중입니다(한 건에 30초~2분${a.which.length>1?`, 조사 ${a.which.length}개 함께`:''}): ${a.outlet||a.url}`;
@@ -130,7 +133,23 @@
     ctx.pending=pending;
     status.textContent=`${autoStop?'멈춤':'자동 검토 끝'} · 이번에 ${ks.length}건 중 ${done}건 검토${reused?`(이미 검토한 ${reused}건은 저장된 결과)`:''}${pending.length?` · 남은 기사 ${pending.length}건`:''} · 모두 "자동 검토 · 사람 확인 전" 결과입니다.`;
     if(pending.length){const b=$('autoMore');b.hidden=false;b.textContent=`남은 ${pending.length}건 이어서 검토(최대 ${Math.min(pending.length,reviewLimit)}건)`;}
+    // 멈춰서 검토 안 한 기사는 다시 고를 수 있게 한다.
+    for(const k of pending){const box=rowOf(k)?.querySelector('.autopick');if(box)box.disabled=false;}
+    pickCount();
     if(typeof loadHistory==='function')loadHistory();
+  }
+  // 기사 골라 검토(2026-12-16 담당자 요청): 찾은 뒤 바로 검토하지 않고, 담당자가 체크한 기사만 목록 순서대로 검토한다.
+  const pickBoxes=()=>[...$('autoRows').querySelectorAll('.autopick')].filter(b=>!b.disabled);
+  function pickCount(){const n=pickBoxes().filter(b=>b.checked).length;$('autoPickCount').textContent=n?`${n}건 고름`:'';$('autoPickRun').textContent=n?`고른 기사 ${n}건 검토`:'고른 기사 검토';}
+  async function runPicked(){
+    if(autoRunning||!lastRun)return;
+    const ks=pickBoxes().filter(b=>b.checked).map(b=>Number(b.closest('tr').dataset.k));
+    if(!ks.length){alert('검토할 기사를 왼쪽 칸에서 골라 주세요.');return;}
+    autoRunning=true;autoStop=false;$('autoRun').textContent='멈추기';$('autoStatus').className='';$('autoPickRun').disabled=true;
+    for(const k of ks){const c=$('autoRows').querySelector(`tr[data-k="${k}"] .autostate`);if(c)c.textContent='기다리는 중';}
+    try{await reviewRows(lastRun,ks);}
+    catch(error){$('autoStatus').className='error';$('autoStatus').textContent='실패: '+error.message;}
+    finally{autoRunning=false;$('autoRun').textContent=FIND_LABEL;$('autoPickRun').disabled=false;pickCount();}
   }
   async function runMore(){
     if(autoRunning||!lastRun?.pending?.length)return;
@@ -138,7 +157,7 @@
     for(const k of lastRun.pending){const c=$('autoRows').querySelector(`tr[data-k="${k}"] .autostate`);if(c)c.textContent='기다리는 중';}
     try{await reviewRows(lastRun,lastRun.pending);}
     catch(error){$('autoStatus').className='error';$('autoStatus').textContent='실패: '+error.message;}
-    finally{autoRunning=false;$('autoRun').textContent='자동 검토 시작';}
+    finally{autoRunning=false;$('autoRun').textContent=FIND_LABEL;}
   }
   // 조사 한 개의 찾기 결과 한 줄 설명.
   function factsLine(found,label){const f=found.facts;
@@ -152,7 +171,7 @@
       if(!grouped.surveys.length)throw Error('등록현황·질문지 PDF를 올려 주세요.');
       // 조사 여러 개도 받는다(2026-12-16 담당자 요청). 조사마다 등록현황·질문지 한 쌍이 있어야 한다(결과통계표는 선택).
       grouped.surveys.forEach((survey,s)=>{if(!survey.registration||!survey.questionnaire)throw Error(`${grouped.surveys.length>1?`조사 ${s+1}: `:''}등록현황·질문지 PDF를 올려 주세요.`);});
-      autoRunning=true;autoStop=false;$('autoRun').textContent='멈추기';$('autoMore').hidden=true;lastRun=null;
+      autoRunning=true;autoStop=false;$('autoRun').textContent='멈추기';$('autoMore').hidden=true;$('autoPick').hidden=true;lastRun=null;
       const surveys=[];
       for(const survey of grouped.surveys){const item={};for(const role of FILE_ROLES)if(survey[role])item[role]={name:survey[role].file.name,base64:await fileBase64(survey[role].file)};surveys.push({item});}
       const many=surveys.length>1;
@@ -165,7 +184,7 @@
       if(many){const numbers=list.map(x=>x.facts.number).filter(Boolean);if(new Set(numbers).size!==numbers.length)throw Error('같은 등록번호의 조사가 두 번 올라왔습니다. 조사마다 다른 PDF를 올려 주세요.');}
       const articles=mergeFound(list),reviewLimit=list[0].reviewLimit;
       $('autoFacts').innerHTML=list.map((found,s)=>factsLine(found,many?`<b>조사 ${s+1}</b> · `:'')).join('<hr style="border:0;border-top:1px solid #ddd;margin:6px 0">')
-        +`<br><span class="muted">${many?`조사 ${surveys.length}개 합쳐 기사 ${articles.length}건(같은 기사는 한 번만, 여러 조사가 함께 찾은 기사는 그 조사들을 함께 검토) · `:''}${articles.some(a=>a.offTopic)?`주제(정당 지지도·차기 대선 후보·차기 총선·대통령 지지율)가 안 보이는 기사 ${articles.filter(a=>a.offTopic).length}건은 맨 뒤·자동 검토 안 함 · `:''}검토는 앞에서부터 ${reviewLimit}건까지(남은 기사는 [남은 기사 이어서 검토] 단추로 — 기사 찾기를 다시 하지 않음)</span>`;
+        +`<br><span class="muted">${many?`조사 ${surveys.length}개 합쳐 기사 ${articles.length}건(같은 기사는 한 번만, 여러 조사가 함께 찾은 기사는 그 조사들을 함께 검토) · `:''}${articles.some(a=>a.offTopic)?`주제(정당 지지도·차기 대선 후보·차기 총선·대통령 지지율)가 안 보이는 기사 ${articles.filter(a=>a.offTopic).length}건은 맨 뒤 · `:''}검토할 기사를 골라 주세요(한 번에 최대 ${reviewLimit}건 — 넘으면 [남은 기사 이어서 검토] 단추로, 기사 찾기를 다시 하지 않음)</span>`;
       const anyReviewed=list.some(x=>x.alreadyReviewed);
       // 이미 검토한 기사는 목록에서 빠진다(2026-12-14 담당자 결정). 몇 건이 빠졌는지 목록 바로 위에 크게 알린다(2026-12-16: '하나도 못 찾았다'로 보임).
       {const skipped=list.reduce((n,x)=>n+(x.alreadyReviewed||0),0);if(skipped)$('autoFacts').insertAdjacentHTML('beforeend',`<div class="summary" style="margin-top:6px"><b>이 조사로 이미 검토한 기사 ${skipped}건은 다시 검토하지 않아 목록에서 뺐습니다.</b> 지난 결과는 화면 맨 아래 '관리자 보기'의 검토 History에서 볼 수 있습니다.</div>`);}
@@ -175,16 +194,29 @@
       $('autoPanel').hidden=false;
       // 이어서 하기(12-14): 같은 등록번호로 이미 검토한 기사는 다시 검토하지 않고(AI도 안 씀) 저장된 결과만 보여 준다. 상한은 새로 검토한 기사만 센다.
       await Promise.all(surveys.map(async sv=>{sv.before=await fetch('/api/auto/reviewed',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({number:sv.f.number,urls:articles.map(a=>a.url)})}).then(x=>x.ok?x.json():{}).then(x=>x.reviewed||{}).catch(()=>({}));}));
-      lastRun={articles,reviewLimit,surveys,model,pending:[]};
-      await reviewRows(lastRun,[...articles.keys()]);
+      lastRun={articles,reviewLimit,surveys,model,pending:[],picked:true};
+      // 이미 검토한 기사는 저장된 결과를 바로 보여 주고(AI·접속 안 함), 나머지는 담당자가 고를 때까지 기다린다.
+      const rowOf=k=>$('autoRows').querySelector(`tr[data-k="${k}"]`);
+      for(const [k,a] of articles.entries()){
+        const tr=rowOf(k),cell=tr.querySelector('.autostate'),box=tr.querySelector('.autopick'),key=sameUrl(a.url);
+        const olds=a.which.map(s=>surveys[s].before[key]);
+        if(olds.every(Boolean)){try{await showSaved(tr,cell,olds,model);box.checked=false;box.disabled=true;continue;}catch{}}
+        cell.innerHTML=a.offTopic?'<span class="badge review">주제 확인 필요</span><br><span class="muted" style="font-size:11px">제목·요약에 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율 내용이 없음 — 고르면 검토</span>'
+          :a.early?'<span class="badge issue">지정일시 전 게재</span><br><span class="muted" style="font-size:11px">다른 조사이거나 사전 공표일 수 있음 — 고르면 검토</span>'
+          :`<span class="muted">고르면 검토${a.weak?' (근거 약함 · AI 없이 규칙만)':''}</span>`;
+      }
+      $('autoPick').hidden=!articles.length;pickCount();
+      $('autoRows').onchange=e=>{if(e.target.classList.contains('autopick'))pickCount();};
+      status.textContent=`기사 ${articles.length}건을 찾았습니다. 검토할 기사를 왼쪽 칸에서 골라 [고른 기사 검토]를 누르세요.`;
     }catch(error){status.className='error';status.textContent='실패: '+error.message;}
-    finally{autoRunning=false;$('autoRun').textContent='자동 검토 시작';}
+    finally{autoRunning=false;$('autoRun').textContent=FIND_LABEL;}
   }
   fetch('/api/auto/available').then(r=>r.ok?r.json():null).then(info=>{
     if(!info?.on)return;
     $('modeBar').hidden=false;
     document.querySelectorAll('.modebtn').forEach(b=>b.onclick=()=>{if(!autoRunning)setMode(b.dataset.mode);});
-    $('autoRun').onclick=runAuto;$('autoMore').onclick=runMore;
+    $('autoRun').onclick=runAuto;$('autoMore').onclick=runMore;$('autoRun').textContent=FIND_LABEL;
+    $('autoPickRun').onclick=runPicked;$('autoPickAll').onclick=()=>{pickBoxes().forEach(b=>b.checked=true);pickCount();};$('autoPickNone').onclick=()=>{pickBoxes().forEach(b=>b.checked=false);pickCount();};
     setMode('semi');
   }).catch(()=>{});
 })();
