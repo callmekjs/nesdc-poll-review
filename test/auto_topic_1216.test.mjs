@@ -88,3 +88,16 @@ console.log("agency alias ok");
   assert.equal(naverCandidates(items, facts, ["리얼미터", "아시아경제"], 7, { strict: false }).length, 1);
   console.log("auto own+other ok");
 }
+// 지역 읽기 경계: 전국이면 명칭에 지명이 있어도 전국, 시·도는 줄임말·본래 이름 둘 다, 여러 구는 모두, 의뢰자 여럿이면 하나만 나와도 남김.
+{
+  const { areaKeysOf, naverCandidates } = await import("../webservice/lib/automode.mjs");
+  const k = (head, region) => [...areaKeysOf(`선거구분 ${head}\n조사의뢰자 X\n조사지역 ${region}`)];
+  assert.deepEqual(k("기타 지역 전국 전체 선거명 (부산광역시 해운대구 현안)", "전국"), []);
+  assert.deepEqual(k("지방선거 경상남도 전체 선거명 경상남도지사선거", "경상남도"), ["경남", "경상남도"]);
+  assert.deepEqual(k("국회의원선거 서울특별시 마포구, 서울특별시 서대문구", "서울특별시"), ["마포구", "마포", "서대문구", "서대문"]);
+  assert.deepEqual(k("기타 선거명 현안", "경기도 성남시"), ["성남시", "성남"]);
+  const facts = { agency: "한국갤럽", requester: "강원일보/강원도민일보/G1방송", areaKeys: ["태백시", "태백"], areaSeats: [], designated: "2026-12-14 06:00", surveyDays: ["2026-12-10"], sample: 500 };
+  const items = [{ title: "태백시장 적합도", description: "G1방송 의뢰 여론조사 결과 김OO 후보 32.1%", link: "https://a.kr/t", pubDate: "Mon, 15 Dec 2026 09:00:00 +0900" }];
+  assert.equal(naverCandidates(items, facts, ["한국갤럽"], 7, { strict: false }).length, 1);
+  console.log("auto area edges ok");
+}

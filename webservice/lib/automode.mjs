@@ -11,21 +11,36 @@ const flat = text => String(text || "").replace(/[ \t]+/g, " ");
 // 선거구분~조사의뢰자 사이(지역·여론조사 명칭·선거명)에서 시·군·구를 읽는다(서울특별시 서대문구 → "서대문"). 시·군·구가 없고
 // 조사지역이 전국이 아니면 시·도 이름(서울특별시 → "서울"). 전국 조사면 빈 목록(거르지 않음).
 const SIDO = /(서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충청북|충청남|충북|충남|전라북|전라남|전북|전남|경상북|경상남|경북|경남|제주)(?:특별자치시|특별자치도|특별시|광역시|도)?/;
-const SIDO_SHORT = { 충청북: "충북", 충청남: "충남", 전라북: "전북", 전라남: "전남", 경상북: "경북", 경상남: "경남" };
+// 시·도는 기사에 줄임말(경남)과 본래 이름(경상남도)이 모두 쓰인다.
+const SIDO_FORMS = { 충청북: ["충북", "충청북도"], 충청남: ["충남", "충청남도"], 전라북: ["전북", "전라북도"], 전라남: ["전남", "전라남도"], 경상북: ["경북", "경상북도"],
+  경상남: ["경남", "경상남도"], 충북: ["충북", "충청북도"], 충남: ["충남", "충청남도"], 전북: ["전북", "전라북도"], 전남: ["전남", "전라남도"], 경북: ["경북", "경상북도"], 경남: ["경남", "경상남도"] };
+// 시·군·구: "서울특별시 서대문구", "경기도 수원시 장안구"(시 이름), 여러 곳이면 모두. 한 글자 이름(중구·동구)은 그대로 '중구'.
+const LOCAL = /(?:특별자치시|특별자치도|특별시|광역시|도)\s+([가-힣]{1,6}?)(구|시|군)(?![가-힣])/g;
+function localKeys(text) {
+  const keys = [];
+  for (const m of String(text || "").matchAll(LOCAL)) {
+    if (/^(?:선거|국회|대통령|도지사|교육)$/.test(m[1])) continue;
+    keys.push(m[1] + m[2]);
+    if (m[1].length >= 2) keys.push(m[1]);
+  }
+  return [...new Set(keys)];
+}
 export function areaKeysOf(text) {
+  const region = /조사\s*지역\s*([^\n]+)/.exec(text)?.[1]?.trim() || "";
+  if (/전국/.test(region)) return []; // 조사지역이 전국이면 명칭에 지명이 있어도 전국 조사
   const head = /선거\s*구분([\s\S]{0,600}?)조사\s*의뢰자/.exec(text)?.[1] || "";
-  const local = /(?:특별자치시|특별자치도|특별시|광역시|도)\s+([가-힣]{1,6}?)(구|시|군)(?![가-힣])/.exec(head);
-  if (local && !/^(?:선거|국회|대통령)$/.test(local[1])) {
-    const keys = [...new Set([local[1] + local[2], local[1].length >= 2 ? local[1] : local[1] + local[2]])];
+  const keys = localKeys(head).length ? localKeys(head) : localKeys(region);
+  if (keys.length) {
     const seat = /([갑을병정무])\s*선거구/.exec(head)?.[1];
     if (seat) keys.seats = keys.map(k => k + seat); // "서대문갑"·"서대문구갑"
     return keys;
   }
-  const region = /조사\s*지역\s*([^\n]+)/.exec(text)?.[1]?.trim() || "";
-  if (!region || /전국/.test(region)) return [];
+  if (!region) return [];
   const sido = SIDO.exec(region);
-  return sido ? [SIDO_SHORT[sido[1]] || sido[1]] : [];
+  return sido ? (SIDO_FORMS[sido[1]] || [sido[1]]) : [];
 }
+// 지역 검색어: '서대문구'·'서대문'이면 짧은 '서대문'만, 두 곳이면 둘 다(최대 2개).
+const areaQueries = keys => (keys || []).filter(k => !(keys || []).some(o => o !== k && k.startsWith(o))).slice(0, 2);
 // 제목·요약에 조사 지역 이름이 있는지(지역 조사가 아니면 늘 참).
 export const inArea = (facts, text) => !facts.areaKeys?.length || facts.areaKeys.some(k => String(text || "").replace(/\s+/g, "").includes(k));
 
@@ -354,8 +369,9 @@ export function naverCandidates(items, facts, names, days = 7, { strict = true }
     // '서대문 주택 화재' 지시 기사·다른 전국 조사 기사가 '서대문' 낱말만으로 남음).
     if (fit === "weak" && facts.areaKeys?.length) {
       const flatAll = (shownTitle + shownSummary + title + summary).replace(/\s+/g, "");
-      const requester = String(facts.requester || "").replace(/\s+/g, "").replace(/^\(?주\)?|\(주\)/g, "");
-      if (!(requester.length >= 2 && flatAll.includes(requester)) && !(facts.areaSeats || []).some(k => flatAll.includes(k))) { dropped++; continue; }
+      // 의뢰자가 여럿("강원일보/강원도민일보/G1방송")이면 하나만 나와도 된다.
+      const requesters = String(facts.requester || "").replace(/\(주\)|㈜|주식회사/g, "").split(/[\/,、·]|\s및\s/).map(x => x.replace(/\s+/g, "")).filter(x => x.length >= 2);
+      if (!requesters.some(x => flatAll.includes(x)) && !(facts.areaSeats || []).some(k => flatAll.includes(k))) { dropped++; continue; }
     }
     const url = it.originallink || it.link;
     out.push({ url, title: shownTitle, outlet: hostOf(url), published: Number.isFinite(at) ? new Date(at).toISOString() : "", evidence: shownSummary.slice(0, 200), source: "naver", ...(fit === "weak" ? { weak: true } : {}) });
@@ -383,7 +399,7 @@ export async function findArticlesWithNaver(facts, { request = fetch } = {}) {
   const items = [];
   let calls = 0;
   // 지역 조사는 "서대문 여론조사"도 찾는다(같은 기관 전국 기사에 묻히지 않게).
-  const queries = [...names.map(name => `${name} 여론조사`), ...aliasesOf(facts).flatMap(a => a.queries), ...(facts.areaKeys || []).slice(-1).map(k => `${k} 여론조사`)];
+  const queries = [...names.map(name => `${name} 여론조사`), ...aliasesOf(facts).flatMap(a => a.queries), ...areaQueries(facts.areaKeys).map(k => `${k} 여론조사`)];
   for (const query of queries) {
     for (let page = 0; page < 10; page++) { // 최신순이라 지난 조사는 뒤쪽에 있다: 네이버 상한 1000건까지
       const q = new URLSearchParams({ query, display: "100", start: String(1 + page * 100), sort: "date" });
