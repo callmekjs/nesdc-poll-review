@@ -67,4 +67,18 @@ const gray = (text, quote, nth = 0, extra = {}) => { const at = quoteAt(text, qu
   assert.notEqual(of("48.7%").status, "수치 불일치");
   assert.notEqual(of("61.4%").status, "수치 불일치");
 }
+// 5) 합계: 바로 앞에 나온 이름만 모두 더한다(갤럽 17392 "범야권 4인(…) 합계는 23%로, 범여권 4인(조국·김민석·강훈식·정청래) 합계인 13%").
+{
+  let k = 0;
+  const v = (column, value) => ({ value, unit: "%", raw: `${value}%`, context: `장래 정치 지도자 선호도 / 전체 / ${column}`, table_title: "장래 정치 지도자 선호도",
+    row_label: "전체", column_label: column, page: 14, rect: [k, k, k + 1, ++k], table_index: 0, source: "detected_table", verified: false });
+  const statistics = { pages: [{ number: 14, text: "" }], table_values: [v("한동훈", 10), v("오세훈", 8), v("조국", 6), v("김민석", 4), v("장동혁", 4), v("강훈식", 2), v("정청래", 1), v("이준석", 1)] };
+  const text = "범야권 4인(한동훈·오세훈·장동혁·이준석)의 선호도 합계는 23%로, 범여권 4인(조국·김민석·강훈식·정청래) 합계인 13%를 앞섰다.";
+  const findings = reviewNumbers(text, { statistics });
+  const thirteen = findings.find(f => f.article?.quote === "13%");
+  assert.equal(thirteen.status, "충족·일치");
+  assert.match(thirteen.detail, /6\+4\+2\+1/);
+  const wrong = reviewNumbers(text.replace("합계인 13%", "합계인 14%"), { statistics }).find(f => f.article?.quote === "14%");
+  assert.notEqual(wrong.status, "충족·일치");
+}
 console.log("graysteps_1217 ok");

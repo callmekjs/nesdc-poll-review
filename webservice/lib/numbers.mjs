@@ -3053,24 +3053,42 @@ function tiedCells(tables, before, value) {
   return hits.length === 1 ? hits[0] : null;
 }
 
+// 합계 칸 묶음(2026-12-17 고침): 바로 앞 숫자 뒤부터 이 숫자까지 나온 이름만 보고, 그 이름 칸을 모두 더한 값이 같을 때만 쓴다.
+// 예전에는 문장에 나온 이름 중 아무 2~5개 묶음이나 더해 보아, "범야권 4인(한동훈·오세훈·장동혁·이준석) 합계는 23%로, 범여권 4인
+// (조국·김민석·강훈식·정청래) 합계인 13%"의 13%를 오세훈+김민석+정청래(8+4+1)로 맞췄다(갤럽 17392, 값은 같지만 칸이 틀림).
 function sumOfMentioned(tables, before, value, decimals) {
-  const text = before.replace(/\s+/g, "");
-  const places = decimals ?? 1;
-  for (const table of tables) {
-    const seen = new Set();
-    const cells = table.cells.filter(c => TOTAL_ROW_LABELS.includes(c.row) && c.unit === "%" && !c.partylessSum
-      && !seen.has(c.column) && seen.add(c.column) && mentionedIn(text, c.column_label || c.column));
-    if (cells.length < 2 || cells.length > 8) continue;
-    // 문장에 나온 칸들 중 2~5개 묶음(나온 순서 유지)의 합이 기사 값과 표시 자리까지 같을 것.
-    const n = cells.length;
-    for (let mask = 1; mask < (1 << n); mask++) {
-      const pick = cells.filter((_, i) => mask & (1 << i));
-      if (pick.length < 2 || pick.length > 5) continue;
-      const sum = pick.reduce((a, c) => a + c.value, 0);
-      if (Number(sum.toFixed(places)) === Number(value.toFixed(places))) return { table, cells: pick, sum };
-    }
+  // "양당 지지율 합계는 같은 기간 73.2%에서 68.5%, 65.5%로"처럼 이어 쓴 숫자는 맨 앞 숫자 앞의 이름을 이어받는다.
+  const found = [...before.matchAll(/\d(?:[\d.,]*\d)?\s*(?:%p|%포인트|%|명|퍼센트)/g)];
+  let pos = before.length, k = found.length - 1;
+  while (k >= 0 && /^\s*(?:에서|,|·|→|->)?\s*$/.test(before.slice(found[k].index + found[k][0].length, pos))) { pos = found[k].index; k--; }
+  const near = before.slice(k >= 0 ? found[k].index + found[k][0].length : 0, pos).replace(/\s+/g, "");
+  // 바로 앞에 이름이 둘 미만이면("민주당 30%, 국민의힘 20%로 합계 50%") 문장 앞부분 전체의 이름을 모두 더한다(묶음 고르기 없음).
+  for (const text of [near, before.replace(/\s+/g, "")]) {
+    const hit = sumOfNames(tables, text, value, decimals);
+    if (hit) return hit;
+    if (hit === null) return null; // 이름이 둘 이상 나왔는데 합이 다르면 더 넓혀 보지 않는다
   }
   return null;
+}
+function sumOfNames(tables, text, value, decimals) {
+  const places = decimals ?? 1;
+  let namedTwo = false;
+  for (const table of tables) {
+    const seen = new Set();
+    const named = table.cells.filter(c => TOTAL_ROW_LABELS.includes(c.row) && c.unit === "%" && !c.partylessSum
+      && !seen.has(c.column) && seen.add(c.column) && mentionedIn(text, c.column_label || c.column));
+    // "조국혁신당"의 '혁신당'처럼 다른 칸의 더 긴 이름 안에만 나온 이름(개혁신당)은 뺀다.
+    const spans = c => columnForms(String(c.column_label || c.column).replace(/[\s★()]/g, "")).filter(f => f.length >= 2)
+      .flatMap(f => { const out = []; for (let i = text.indexOf(f); i >= 0; i = text.indexOf(f, i + 1)) out.push([i, i + f.length]); return out; });
+    const cells = named.filter(c => { const own = spans(c); if (!own.length) return true;
+      const others = named.filter(o => o !== c).flatMap(spans);
+      return own.some(([a, b]) => !others.some(([x, y]) => x <= a && b <= y && y - x > b - a)); });
+    if (cells.length < 2 || cells.length > 5) continue;
+    namedTwo = true;
+    const sum = cells.reduce((a, c) => a + c.value, 0);
+    if (Number(sum.toFixed(places)) === Number(value.toFixed(places))) return { table, cells, sum };
+  }
+  return namedTwo ? null : undefined;
 }
 
 // ---------------------------------------------------------------- 월별 추이 줄(2026-12-02 리서치뷰 17388)
