@@ -125,6 +125,9 @@ export function columnForms(column) {
   // 이유 표 '도덕성문제/본인재판회피' ↔ 기사 "도덕성 문제(16%)": 빗금으로 나눈 부분(4글자 이상)도 그 칸 이름이다.
   if (column.includes("/")) for (const part of column.split("/")) if (part.length >= 4) forms.add(part);
   if (base === "무당층") forms.add("무당(無黨)층");
+  // 조원씨앤아이 '비적합(합)' ↔ 기사 "부적합 75.8%"(2026-12-17 17409): 부정 접두어(비·부·불)만 다른 같은 말.
+  const negated = base.match(/^[비부불](적합|적절|타당|공정|호감)$/)?.[1];
+  if (negated) ["비", "부", "불"].forEach(p => forms.add(p + negated));
   for (const alias of COLUMN_ALIASES[base] || []) forms.add(alias);
   if (base === "더불어민주당") forms.add("민주");
   // '그외 다른 정당'·'이외 다른 인물' ↔ 기사 "기타 정당은 2.2%"·"기타 인물은 2.3%"(2026-12-05)
@@ -287,6 +290,27 @@ function prepareTable(table) {
   // 같은 행 이름이 한 표에 두 번 이상(예: 지지정당별 '국민의힘'과 다른 정당별 '국민의힘') 나오면
   // 첫 번째(보통 지지정당별)를 기본으로 쓰고 뒤의 것은 '이름#2'로 따로 둔다. 이렇게 겹친 행은
   // 어느 쪽인지 확실하지 않으므로 값이 달라도 빨강으로 단정하지 않는다(2026-11-21, 천지일보 3449927).
+  // 단, 겹친 행의 모든 칸 값이 첫 행과 똑같으면 같은 집단을 두 번 찍은 것이라(조원씨앤아이 권역별 '서울'·지역별 '서울',
+  // 2026-12-17 17409) 뒤의 것을 버린다 — 어느 행이든 같은 값이므로 모호하지 않다.
+  const rowValues = new Map();
+  for (const c of table.cells) {
+    const byColumn = rowValues.get(c.row) || new Map();
+    rowValues.set(c.row, byColumn);
+    byColumn.set(c.column, [...(byColumn.get(c.column) || []), Number(c.value)]);
+  }
+  const twinRows = new Set([...rowValues].filter(([row, byColumn]) => !TOTAL_ROW_LABELS.includes(row)
+    && [...byColumn.values()].every(v => v.length > 1 && v.every(x => x === v[0]))
+    && new Set([...byColumn.values()].map(v => v.length)).size === 1).map(([row]) => row));
+  if (twinRows.size) {
+    const kept = new Set();
+    table.cells = table.cells.filter(c => {
+      if (!twinRows.has(c.row)) return true;
+      const k = `${c.row}|${c.column}`;
+      if (kept.has(k)) return false;
+      kept.add(k);
+      return true;
+    });
+  }
   const seenRowColumn = new Map();
   for (const c of table.cells) {
     const k = `${c.row}|${c.column}`;
@@ -636,6 +660,10 @@ function tableMentions(table, compact, labelForms, globalForms) {
       if (NEGATED_AFTER.test(compact.slice(end, end + 6))) continue;
       // "적합 여부를 판단하기 어렵다는 응답은 29%"(2026-12-13 한스경제 17400)의 '적합'은 응답이 아니라 질문 이름이다.
       if (/^여부/.test(compact.slice(end, end + 2))) continue;
+      // "보수 진영 후보 적합도 총합은 48.7%"(2026-12-17 뉴스1)의 '적합도'도 응답이 아니라 질문 이름이다.
+      if (/^적합/.test(form) && !/도$/.test(form) && compact[end] === "도" && !/^도[는가]?\d/.test(compact.slice(end, end + 3))) continue;
+      // "부적합하다는 반대 의견이 75.8%"(2026-12-17 17409)의 '적합'은 '적합(합)' 칸이 아니라 그 반대 칸이다.
+      if (/^(?:적합|적절|타당|공정|호감)/.test(form) && /[비부불]/.test(compact[start - 1] || "") && !/^[비부불]/.test(key)) continue;
       if (form.length === 2 && /^(?:로|편|쪽|측|의견을|입장)/.test(compact.slice(end, end + 3)) && !/^로\d/.test(compact.slice(end, end + 2))) continue; // "반대로", "찬성 측"
       // (표에 '매우 찬성' 칸이 있으면 더 긴 그 표현이 먼저 잡히므로 여기 오지 않는다)
       if (INTENSIFIER.test(compact.slice(Math.max(0, start - 6), start))) continue;
@@ -1009,6 +1037,8 @@ const PERCENT_AS_CHANGE = /^\s*(?:(?:급락|하락|상승|급등|증가|감소|�
 // 사이에 날짜 같은 말이 끼어도 같다: "지난 8월 10~11일 79.8%에서 지난 23~24일 60.2%로"(2026-12-03 17378). 사이 말은 % 숫자·문장 끝 없이 30자까지.
 // "3개월 전 조사와 비교하면 한동훈은 9%에서 10%, 오세훈은 5%에서 8%"(2026-12-05 톱스타뉴스 17392)처럼 '로' 없이 쉼표로 이어도 앞 값은 지난 값.
 const PRIOR_FROM = /^\s*에서\s*[^%.!?\n]{0,30}?\d+(?:\.\d+)?\s*%\s*(?:로|으로|,)/;
+// "부정평가는 61.4%에서 6.9%p 상승했다"(2026-12-17 17409): '○%에서 ○%p 올랐다·떨어졌다'의 앞 값도 지난 조사 값이다.
+const PRIOR_FROM_DELTA = /^\s*에서\s*\d+(?:\.\d+)?\s*%\s*(?:p|P|포인트)\s*(?:\(p\))?\s*(?:상승|하락|올|늘|줄|떨어|내렸|내려|내린|빠|급등|급락|증가|감소|높아|낮아|뛰|확대|축소|오른|커|좁)/;
 
 // 본문 뒤(또는 중간)에 붙은 '관련기사'·'이 기자의 최신글' 같은 다른 기사 제목 목록. 이 줄들의 숫자는 이 기사의
 // 수치가 아니므로 대조하지 않는다(2026-11-22 뉴스토마토 17322 — "(정기여론조사)③…"반대" 43.8%"가 빨강 오판).
@@ -1597,7 +1627,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // 지난 조사와의 비교 표시: "96.3%→78.2%"의 앞 값, "15.7%↑"·"(+10.4%p)"·"(1.4%p↑)" 같은 증감 값(2026-11-22 올리서치·디지털타임스).
     const afterRaw = articleText.slice(anchor.end, anchor.end + 4), beforeRaw = articleText.slice(Math.max(0, anchor.start - 2), anchor.start);
     if (/^\s*(?:→|->|⇒|➝|➡)/.test(afterRaw)) return push({ status: NOT_COMPARABLE, detail: "화살표(→) 앞의 값은 지난 조사 결과로 보입니다. 이번 결과표에 없는 값이라 대조 대상이 아닙니다.", changeKind: "prior" });
-    if (number.unit === "%" && PRIOR_FROM.test(articleText.slice(anchor.end, anchor.end + 50))) return push({ status: NOT_COMPARABLE, detail: "'○%에서 ○%로'의 앞 값은 지난 조사 결과로 보입니다. 이번 결과표에 없는 값이라 대조 대상이 아닙니다.", changeKind: "prior" });
+    if (number.unit === "%" && (PRIOR_FROM.test(articleText.slice(anchor.end, anchor.end + 50)) || PRIOR_FROM_DELTA.test(articleText.slice(anchor.end, anchor.end + 30)))) return push({ status: NOT_COMPARABLE, detail: "'○%에서 ○%로'의 앞 값은 지난 조사 결과로 보입니다. 이번 결과표에 없는 값이라 대조 대상이 아닙니다.", changeKind: "prior" });
     if (/^\s*(?:[↑↓]|[▲▼](?!\s*[가-힣A-Za-z]))/.test(afterRaw) || /[+＋−]\s*$/.test(beforeRaw) || (number.unit === "%p" && /-\s*$/.test(beforeRaw) && /\(\s*-\s*$/.test(articleText.slice(Math.max(0, anchor.start - 3), anchor.start)))) {
       return push({ status: NOT_COMPARABLE, detail: "지난 조사 대비 증감 표시(↑↓·+/−)입니다. 이번 결과표에 없는 값이라 대조 대상이 아닙니다.", changeKind: "change" });
     }

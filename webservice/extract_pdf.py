@@ -989,6 +989,70 @@ def merged_cells_table(table, grid, words, above, page_number, table_index):
     return values or None
 
 
+def stacked_rows_crosstab(table, grid, words, above, page_number, table_index):
+    """줄 여러 개가 한 칸에 겹쳐 잡힌 교차표(조원씨앤아이 정기 _3 10쪽, 17409, 2026-12-17). 머리글 줄은 칸마다 이름이 잡히지만
+    본문은 대분류('권역별')마다 한 줄로 뭉쳐, 줄 이름은 '서울\n인천·경기…', 숫자는 앞 칸에 '18.2 8.1 8.4 62.9 2.4'처럼 몰린다.
+    숫자 낱말 하나하나를 머리글 칸의 가로 위치로, 같은 높이의 줄 이름에 놓는다. 줄마다 모든 칸에 숫자가 정확히 하나씩 있어야
+    하고, 줄 수와 줄 이름 수가 같아야 한다. 하나라도 어긋나면 None(칸 밀림 방지). 이 양식이 아니면 None."""
+    if table.row_count < 3 or table.col_count < 6:
+        return None
+    heads = table.rows[0].cells
+    names = [squeezed(c) for c in grid[0]]
+    if any(not names[c] or heads[c] is None for c in range(2, table.col_count)):
+        return None
+    if "사례수" not in names[2] or "사례수" not in names[-1]:
+        return None
+    if not any(row[1] and "\n" in str(row[1]) and any(c and len(str(c).split()) >= 2 for c in row[3:]) and any(not c for c in row[3:])
+               for row in grid[1:] if len(row) == table.col_count):
+        return None
+    title_match = list(re.finditer(r"^\s*\d{1,2}\.\s*([^\n]+?)\s*$", above, re.M))
+    title = " ".join(title_match[-1].group(1).split()) if title_match else ""
+    if not title:
+        return None
+    body_left = heads[2][0] - 1
+    values = []
+    for r in range(1, table.row_count):
+        labels = [" ".join(p.split()) for p in str(grid[r][1] or "").split("\n") if p.strip()] or \
+                 [" ".join(str(grid[r][0] or "").split())]
+        labels = [re.sub(r"^[▣■□◆◇●○◈\s]+|[▣■□◆◇●○◈\s]+$", "", l) or l for l in labels]
+        _, top, _, bottom = table.rows[r].bbox
+        inside = [w for w in words if top - 1 <= (w["rect"][1] + w["rect"][3]) / 2 <= bottom + 1]
+        lines = [line for _, line in _word_lines(inside) if any((w["rect"][0] + w["rect"][2]) / 2 >= body_left for w in line)]
+        if len(lines) != len(labels):
+            return None
+        for label, line in zip(labels, lines):
+            left_text = squeezed("".join(w["text"] for w in line if (w["rect"][0] + w["rect"][2]) / 2 < body_left))
+            if squeezed(label).replace("▣", "") not in left_text.replace("▣", ""):
+                return None
+            placed = {}
+            for w in line:
+                cx = (w["rect"][0] + w["rect"][2]) / 2
+                if cx < body_left:
+                    continue
+                col = next((c for c in range(2, table.col_count) if heads[c][0] - 1 <= cx <= heads[c][2] + 1), None)
+                if col is None or col in placed:
+                    return None
+                placed[col] = w
+            if set(placed) != set(range(2, table.col_count)):
+                if all(placed[c]["text"] in ("-", "–") for c in placed if c not in (2, table.col_count - 1)):
+                    continue  # 사례수가 적어 숫자 대신 '-'로 찍힌 줄(세종·제주)
+                return None
+            for col, w in placed.items():
+                if w["text"] in ("-", "–"):
+                    continue
+                if SAMPLE_WORD.match(w["text"]):
+                    parsed = {"value": float(re.sub(r"[(),\s]", "", w["text"])), "unit": "명", "raw": w["text"]}
+                else:
+                    parsed = clean_number(w["text"])
+                    if not parsed or parsed["unit"] not in (None, "%") or not (0 <= parsed["value"] <= 100):
+                        return None
+                    parsed["unit"] = "%"
+                values.append({**parsed, "context": f"{title} / {label} / {names[col]}", "table_title": title, "row_label": label,
+                               "column_label": names[col], "page": page_number, "rect": w["rect"], "table_index": table_index,
+                               "source": "detected_table", "verified": False})
+    return values or None
+
+
 def drop_latest_round(values):
     """차수 추이표에서 가장 최근 차수(_round 최댓값) 줄을 버리고 _round 표시를 지운다. 연도를 못 찾아 줄 이름이
     '179차(11/27~11/28)' 그대로여도 동작한다(2026-12-04 검토 지적)."""
@@ -1121,6 +1185,10 @@ def extract_range(raw, start, end):
                 merged = merged_cells_table(table, grid, words, above, index + 1, table_index)
                 if merged is not None:
                     values.extend(merged)
+                    continue
+                stacked_rows = stacked_rows_crosstab(table, grid, words, above, index + 1, table_index)
+                if stacked_rows is not None:
+                    values.extend(stacked_rows)
                     continue
                 stacked = stacked_columns(grid)
                 if stacked:

@@ -59,9 +59,20 @@ export function greenNamedCells(findings, statistics, articleText) {
     t.rows = [...new Set(t.cells.map(c => c.row_label || c.row))];
     t.columns = [...new Set(t.cells.map(c => c.column_label || c.column))];
   }
+  // 여러 조사 기사에서 어느 조사 문장인지 모르는 숫자(제목·첫 문장, 두 조사 이름이 함께 나온 문장, 2026-12-17 회색 4단계):
+  // 이 규칙으로 찾은 칸이 이번 조사 문장에서 이미 초록으로 확인된 바로 그 칸이고 값도 같을 때만 초록 — 이번 조사 사실을 되풀이한 것.
+  // ("李대통령 긍정평가 29.4% 첫 20%대" 제목 ↔ 본문 "조원씨앤아이 … 긍정평가가 29.4%"). 다른 조사 문장(other)은 보지 않는다.
+  const cellId = c => `${c.page}|${(c.rect || []).join(",")}`;
+  const greensOf = () => new Set(findings.filter(f => f.status === "충족·일치" && (!f.scope || f.scope === "own") && f.pdf?.role === "statistics" && f.pdf.rect && f.article)
+    .map(f => `${cellId(f.pdf)}|${parseFloat(f.article.quote)}`));
+  // 이번 조사 문장을 먼저 보고(여기서 새로 초록이 된 칸도 쓰도록), 그다음 어느 조사인지 모르는 문장을 본다.
+  let ownGreen = new Set();
+  for (const pass of ["own", "unsure"]) {
+  if (pass === "unsure") ownGreen = greensOf();
   for (const f of findings) {
     if (!f.id?.startsWith("number-") || f.status !== "추가 확인 필요" || !f.article || f.outsidePdf) continue;
-    if (f.scope && f.scope !== "own") continue;
+    const unsure = Boolean(f.scope && f.scope !== "own");
+    if ((pass === "unsure") !== unsure || f.scope === "other") continue;
     if (!ELIGIBLE.has(f.comparisonReason) || !/^\d+(?:\.\d+)?%$/.test(f.article.quote || "")) continue;
     const at = sentences.findIndex(s => f.article.start >= s.start && f.article.start < s.end);
     if (at < 0) continue;
@@ -105,13 +116,16 @@ export function greenNamedCells(findings, statistics, articleText) {
     const values = new Set(found.map(c => Number(c.value)));
     if (values.size !== 1 || !matchesDisplayedValue([...values][0], value, null)) continue;
     const cell = found.find(c => c.source !== "ai_page") || found[0];
+    if (unsure && !found.some(c => ownGreen.has(`${cellId(c)}|${value}`))) continue;
     const row = cell.row_label || cell.row, column = cell.column_label || cell.column;
+    if (unsure) f.scope = "own";
     Object.assign(f, {
       status: "충족·일치", namedCell: true, expected: cell.raw, difference: 0, comparisonReason: undefined, ruleDetail: f.detail,
       pdf: { role: "statistics", page: cell.page, rect: cell.rect, quote: cell.raw, method: "text", table: cell.table_title, tableId: cell.table_id, row, column },
-      detail: `기사 ${f.article.quote} ↔ 결과통계표 ${cell.table_title || "표"} / ${row} / ${column}, ${cell.page}쪽 ${cell.raw} — 일치. 숫자 바로 앞의 줄 이름('${row}')과 문장의 응답 이름('${column}')으로 칸을 찾았고, 값이 정확히 같은 칸은 이것 하나뿐입니다.`,
+      detail: `기사 ${f.article.quote} ↔ 결과통계표 ${cell.table_title || "표"} / ${row} / ${column}, ${cell.page}쪽 ${cell.raw} — 일치. 숫자 바로 앞의 줄 이름('${row}')과 문장의 응답 이름('${column}')으로 칸을 찾았고, 값이 정확히 같은 칸은 이것 하나뿐입니다.${unsure ? " 여러 조사를 다룬 기사에서 어느 조사 문장인지 분명하지 않지만, 이번 조사 문장에서 이미 확인된 같은 칸·같은 값이라 이번 조사 숫자로 봤습니다." : ""}`,
     });
     stats.green++;
+  }
   }
   return stats;
 }

@@ -291,6 +291,21 @@ const blankUnlessMaybeOwn = (text, surveys) => {
   return out;
 };
 
+// 여러 조사의 개요를 잇달아 적고 맨 끝에 한 줄로 "자세한 사항은 중앙선거여론조사심의위원회 홈페이지 참조"를 단 기사(2026-12-17 OBS
+// 17409·17410): 이 줄은 조사 이름이 없는 공통 안내라 앞 조사(다른 조사) 개요에만 붙은 것이 아니다. 이번 조사 구간이 끝난 뒤부터 이 줄까지
+// '항목 : 내용' 개요 줄만 있고, 이 줄이 심의위원회 안내로 시작하면 기사 속 조사 모두에 해당한다고 본다.
+function referenceAfterOverviews(text, anchor, surveys) {
+  const lineStart = text.lastIndexOf("\n", anchor.start) + 1;
+  const lineEnd = text.indexOf("\n", anchor.start);
+  const line = text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd);
+  if (!/^\s*(?:※\s*)?(?:자세한|그\s*밖의|그밖의|기타|상세한|그\s*외)?[^\n:：]{0,12}중앙\s*선거\s*여론\s*조사\s*심의/.test(line)) return false;
+  let ownEnd = -1;
+  for (let i = lineStart - 1; i >= 0; i--) if (surveys.at(i) === "own") { ownEnd = i; break; }
+  if (ownEnd < 0) return false;
+  const between = text.slice(text.indexOf("\n", ownEnd) + 1, lineStart).split("\n").map(l => l.trim()).filter(Boolean);
+  return between.length <= 12 && between.every(l => /^[<\[(]?[가-힣A-Za-z\s·()]{2,14}[>\])]?\s*[:：]/.test(l));
+}
+
 export function reviewSources({ article, pdfs, kind, wirelessPercentage, siblings = [] }) {
   const text = article.text || "";
   // 한 기사에 조사가 여럿이면 기재사항은 이번 조사 구간(view)에서만 찾는다. 글자 위치는 원문과 같다.
@@ -427,7 +442,8 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
     let referenceDetail = null, referenceAnchor = null;
     if (item.id === "nesdc_reference" && status === "추가 확인 필요") {
       // "중앙선거여론조사심의위 홈페이지에서 상세 사항을 확인"(2026-12-14 프레시안)처럼 '심의위'로 줄여 써도 같다.
-      const home = /중앙\s*선거\s*여론\s*조사\s*심의\s*위(?:\s*원\s*회)?[^.\n]{0,20}?홈\s*페이지/.exec(view);
+      // "심의위원회(www.nesdc.go.kr) 홈페이지 참조"(2026-12-17 OBS)처럼 괄호 속 주소의 점은 문장 끝이 아니다.
+      const home = /중앙\s*선거\s*여론\s*조사\s*심의\s*위(?:\s*원\s*회)?\s*(?:\([^)\n]{0,40}\))?[^.\n]{0,20}?홈\s*페이지/.exec(view);
       if (home) {
         status = "충족·일치";
         referenceDetail = `기사에 '${home[0].replace(/\s+/g, " ")}' 안내가 있습니다.`;
@@ -452,7 +468,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
         if (shared?.ok) {
           status = "충족·일치";
           surveyDetail = `기사가 '같은 기간'으로 적은 조사일(${shared.articleLabel})이 등록현황 조사일시(${shared.registeredLabel})와 같습니다.`;
-        } else if (item.id === "nesdc_reference" && surveys.at(surveyAnchor.start) !== "other") {
+        } else if (item.id === "nesdc_reference" && (surveys.at(surveyAnchor.start) !== "other" || referenceAfterOverviews(text, surveyAnchor, surveys))) {
           // "자세한 내용은 중앙선거여론조사심의위원회 홈페이지 참조" 한 문장은 다른 조사 설명 안이 아니면 기사 속 조사 모두에
           // 해당한다(2026-12-05 QA 이데일리 17384·17385).
           status = "충족·일치";

@@ -12,6 +12,8 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { createStore } from "../webservice/lib/storage.mjs";
 import { reviewSources } from "../webservice/lib/review.mjs";
+import { greenNamedCells } from "../webservice/lib/namedcells.mjs";
+import { greenGaps } from "../webservice/lib/gapgreens.mjs";
 import { surveyProfile } from "../webservice/lib/surveys.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -21,7 +23,7 @@ const sha = text => createHash("sha256").update(text).digest("hex");
 
 const cases = [];
 // 1) 로컬 검토 기록
-const dataDir = join(root, "webservice", "data");
+const dataDir = process.env.REGRESS_DATA_DIR || join(root, "webservice", "data");
 if (existsSync(join(dataDir, "history.sqlite"))) {
   const db = new DatabaseSync(join(dataDir, "history.sqlite"));
   const store = createStore({ db, dataDir });
@@ -32,7 +34,7 @@ if (existsSync(join(dataDir, "history.sqlite"))) {
   }
 }
 // 2) 의견 꾸러미
-const inbox = join(root, "feedback-inbox");
+const inbox = process.env.FEEDBACK_INBOX || join(root, "feedback-inbox");
 if (existsSync(inbox)) for (const bundle of readdirSync(inbox)) {
   const dir = join(inbox, bundle);
   if (!statSync(dir).isDirectory()) continue;
@@ -73,6 +75,8 @@ for (const c of list) {
   const siblings = list.filter(o => o !== c && o.textHash === c.textHash && o.result.registration_number !== c.result.registration_number)
     .map(o => surveyProfile(o.result.pdfs));
   const findings = reviewSources({ article: { text: c.result.article.text }, pdfs, kind: c.result.kind || "citation", siblings });
+  greenNamedCells(findings, pdfs.statistics, c.result.article.text); // 서버와 같은 순서(2026-12-17 회색 2단계)
+  greenGaps(findings, c.result.article.text);
   outcome[c.key] = { source: c.source, items: findings.filter(f => f.article).map(f => ({
     id: f.id, at: f.article.start, quote: f.article.quote, status: f.status, outside: Boolean(f.outsidePdf),
     near: c.result.article.text.slice(Math.max(0, f.article.start - 25), f.article.end + 5).replace(/\s+/g, " "),

@@ -161,7 +161,10 @@ export function verifyPageTables(page, tables, existingCells = []) {
           if (col && head.includes(col)) return true;
           return valueColumns <= 1 && left.adjacent;
         });
-        if (hits.length !== 1) return reject(hits.length ? `같은 조건 숫자 ${hits.length}개` : "위치 확인 안 됨");
+        // 같은 이름 줄이 두 번 찍혀 값까지 같으면(조원씨앤아이 권역별 '서울'·지역별 '서울', 2026-12-17) 어느 쪽이든 같은 칸이라 첫 것을 쓴다.
+        // 줄 이름이 정확히 같을 때만('경기'와 '인천·경기'처럼 이름 일부만 같은 줄은 그대로 버림).
+        const twins = hits.length > 1 && hits.every(w => norm(rowLabelLeft(lineOf(words, w), w).text) === label);
+        if (hits.length !== 1 && !twins) return reject(hits.length ? `같은 조건 숫자 ${hits.length}개` : "위치 확인 안 됨");
         const word = hits[0];
         if (covered.some(r => inside(r, center(word.rect)))) { stats.already++; return; }
         const key = word.rect.join(",");

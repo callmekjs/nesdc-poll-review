@@ -20,6 +20,7 @@ import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
 import { labelGrayCauses } from "./lib/graycause.mjs";
 import { greenNamedCells } from "./lib/namedcells.mjs";
+import { greenGaps } from "./lib/gapgreens.mjs";
 import { matchInitialByRule, maskedCandidates, applyInitialPicks, markUnmatched, initialSummary } from "./lib/initialcompare.mjs";
 import { redOff, redNumberTargets, redMissingTargets, applyRedNumberPicks, applyRedMissingAnswers } from "./lib/aired.mjs";
 import { applyImageReadings, markSiblingImageValues, imagesToRescue, mergeImageRescue } from "./lib/aiimages.mjs";
@@ -411,6 +412,7 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   // 이름으로 찾은 칸(2026-12-17, lib/namedcells.mjs): 줄·칸 이름이 숫자 바로 앞에 있고 값이 정확히 같은 칸이 하나뿐이면 초록(빨강 없음).
   // AI보다 먼저 돌려 AI에게 묻는 숫자를 줄인다(토큰 절약).
   greenNamedCells(findings, pdfs.statistics, article.text);
+  greenGaps(findings, article.text);
   // 먼저 보여 주기(2026-12-05 속도): AI를 기다리지 않고 프로그램 판정을 바로 화면에 보낸다. 아래 AI 단계가 findings를
   // 고치므로 지금 모습을 복사해 넘긴다(최종 결과에는 영향 없음).
   if (onPreview) { try { onPreview(structuredClone({ article, findings })); } catch (error) { console.error("[먼저 보여 주기 실패]", error.message); } }
@@ -510,6 +512,8 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   const initialCheck = initial?.text ? await (async () => { try { return pdfs.statistics ? await compareInitialAi(findings, article.text, initial, initialLeft, timed) : await (initialEarlyRef.promise || null); } catch (error) { return { state: "unavailable", reason: String(error.message || error) }; } })() : null;
   // AI 쪽 읽기로 결과표 칸이 늘었으면 한 번 더(남은 회색만).
   if (pageRead?.cells) greenNamedCells(findings, pdfs.statistics, article.text);
+  // 격차(%p) 마지막 확인(lib/gapgreens.mjs): 확인이 다 끝난 뒤 초록인 두 숫자의 차이와 정확히 같을 때만 초록.
+  greenGaps(findings, article.text);
   labelGrayCauses(findings, { statistics: pdfs.statistics, articleText: article.text, aiUsed: ai?.numberCheck?.state === "used" });
   return { article, findings, ai, initialArticle: finishInitial(findings, initial, initialLeft, initialCheck) };
 }
