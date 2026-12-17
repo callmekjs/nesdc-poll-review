@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { compareNumbers } from "../webservice/lib/numbers.mjs";
 import { greenNamedCells } from "../webservice/lib/namedcells.mjs";
+import { buildAiTables } from "../webservice/lib/aicells.mjs";
 
 let k = 0;
 const v = (title, row, column, value, page = 9) => ({ value, unit: "%", raw: String(value), context: `${title} / ${row} / ${column}`, table_title: title,
@@ -39,5 +40,13 @@ const find = (fs, q) => fs.find(f => f.article?.quote === q);
     greenNamedCells([f], stats, text);
     assert.equal(f.status === "충족·일치", want, quote);
   }
+}
+// 4) 한길리서치처럼 표 제목이 없거나 장 제목('통계표')뿐이면 AI에게는 표 위 질문('문1) …')을 표 이름으로 보여 준다.
+{
+  const q = { ...v("통계표", "전체", "+잘함%", 29.8, 5), table_question: "선생님은 이재명 대통령의 국정수행에 대해 어떻게 평가하십니까?", table_id: "5:0" };
+  const p = { ...v("", "전체", "조국혁신당%", 5, 6), table_question: "선생님께서 지지하시는 당은 다음 중 어느 당입니까?", table_id: "6:0" };
+  const r = { ...v("정당 지지도", "전체", "국민의힘", 43.5, 9), table_question: "무시할 질문", table_id: "9:0" };
+  const titles = buildAiTables({ statistics: { table_values: [q, p, r] } }).map(t => t.title);
+  assert.deepEqual(titles, ["선생님은 이재명 대통령의 국정수행에 대해 어떻게 평가하십니까?(5쪽)", "선생님께서 지지하시는 당은 다음 중 어느 당입니까?(6쪽)", "정당 지지도"]);
 }
 console.log("grayfollow_1217 ok");

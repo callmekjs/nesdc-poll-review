@@ -1255,6 +1255,11 @@ def extract_range(raw, start, end):
                     # 리얼미터(2026-12-04 17383): 표 위 제목이 "◈ 정당 지지도"처럼 ◈ 표시 줄로만 나온다.
                     title_match = list(re.finditer(r"^\s*◈\s*([^\n◈]{2,30}?)\s*$", above, re.M))
                 table_title = title_match[-1].group(1).strip() if title_match else ""
+                # 한길리서치(2026-12-17 17410): 표 제목 없이 질문 "문1) 선생님은 이재명 대통령의 국정수행에 대해 어떻게 평가하십니까?
+                # [정순-역순 순환]"만 표 위에 있다. 제목은 그대로 두고(제목으로 쓰면 규칙 판정의 초록 2개가 빠졌다) AI에게 보여 줄
+                # 표 이름으로만 쓰도록 질문을 따로 적어 둔다. 없으면 AI는 '제목 없는 표(10쪽)'만 보고 표를 못 골랐다.
+                question_match = list(re.finditer(r"(?m)^\s*문\s*\d{1,2}(?:-\d{1,2})?\s*\)\s*([^\n]*?\S[^\n]*?)\s*(?:\[[^\]\n]*\]\s*)*$", above))
+                table_question = " ".join(question_match[-1].group(1).split())[:80] if question_match else ""
                 if not table_title and grid and grid[0]:
                     # 리서치뷰(2026-12-02 17388): 제목 "1. 이재명 대통령 직무평가 (%)"가 표 위가 아니라 표 첫 줄 첫 칸에
                     # 들어 있다(나머지 칸은 빈칸). 제목이 없으면 '긍정'↔'잘함' 같은 같은 뜻 규칙이 꺼진다. 끝의 "(%)"는 뺀다.
@@ -1292,6 +1297,7 @@ def extract_range(raw, start, end):
                             "table_title": table_title, "row_label": label, "column_label": column_label,
                             "page": index + 1, "rect": [round(v, 2) for v in rect] if rect else None,
                             "table_index": table_index, "source": "detected_table", "verified": False,
+                            **({"table_question": table_question} if table_question else {}),
                         })
             except Exception as exc:
                 print(f"[extract_pdf] page {index + 1} table {table_index} skipped: {exc}", file=sys.stderr)
