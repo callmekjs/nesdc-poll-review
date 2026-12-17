@@ -258,10 +258,46 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "", { al
   };
   const namedTwice = (a, b, table, row, column) => Boolean(articleText) && table && sentenceOf(a) !== sentenceOf(b)
     && namedHere(a, table, row, column) && namedHere(b, table, row, column);
+  // 같은 사실 되풀이(2026-12-17 회색 원인 집계: '가까운 다른 숫자도 같은 칸'으로 버린 AI 정답 87개 — 그림 설명·제목과 본문에
+  // "긍정 29.4%, 부정 68.3%"를 다시 적은 경우가 대부분). namedTwice는 칸 이름을 결과표 글자 그대로 적어야 해서
+  // '긍정평가·부정평가·지지율' 같은 같은 뜻 말을 놓쳤다. 다음을 모두 만족하면 같은 사실을 두 번 적은 것으로 본다:
+  //   ① 두 숫자가 서로 다른 문장에 있고 값이 같다
+  //   ② 두 문장 모두 그 칸의 응답(열) 이름을 같은 뜻 말까지 포함해 적었고, 줄이 '전체'가 아니면 줄 이름도 적었다
+  //   ③ 두 숫자 모두, 자기 문장에서 숫자 앞에 마지막으로 나온 응답·줄 이름이 다른 칸의 이름이 아니다
+  // "장동혁 7.5% 조국 7.5%"(같은 문장)·연령별 나열 "18~29세 … 70세 이상 24% 27%"와 "경제가 좋아질 것 24%"(③)는 계속 겹침.
+  // 숫자 앞은 같은 문장에서 바로 앞 숫자 뒤부터만 본다("더불어민주당이 35.2%, 국민의힘이 43.5%"의 43.5 앞은 '국민의힘이').
+  const namesOther = (f, table, row, column) => {
+    const at = sentenceOf(f);
+    if (at < 0) return true;
+    const head = articleText.slice(sentences[at].start, f.article.start);
+    const lastNumber = [...head.matchAll(/\d(?:[\d.,]*\d)?\s*(?:%p|%포인트|%|명|퍼센트)/g)].at(-1);
+    const prefix = squeeze(lastNumber ? head.slice(lastNumber.index + lastNumber[0].length) : head);
+    const col = lastName(prefix, table.columns, columnFormsOf);
+    if (col && col.name !== column) return true;
+    const rowLast = lastName(prefix, table.rows.filter(r => !TOTAL_ROW.test(squeeze(r))), r => [squeeze(r.replace(/#\d+$/, ""))], col?.end ?? -1);
+    return Boolean(rowLast && rowLast.name !== row);
+  };
+  // 표기 차이: 조원씨앤아이 '▣ 전체 ▣'는 전체 줄, 한길리서치 '+잘함%'·'+잘못함%'는 긍정·부정 칸이다(표 제목이 '통계표'뿐이라도).
+  const namesCell = (f, table, row, column) => {
+    const at = sentenceOf(f);
+    if (at < 0) return false;
+    const win = squeeze(articleText.slice(sentences[at].start, sentences[at].end));
+    const bareRow = squeeze(row).replace(/[▣◈■□◆◇●○※*]/g, "");
+    const bareColumn = squeeze(column).replace(/^[+＋]/, "").replace(/(?:\(합\)|%)+$/, "");
+    const said = cellNamedIn(win, table.title, bareColumn, TOTAL_ROW.test(bareRow) ? "전체" : row);
+    let columnNamed = said.columnNamed;
+    if (!columnNamed && /^(?:잘하고있다|잘한다|잘함|긍정(?:평가)?)$/.test(bareColumn)) columnNamed = /긍정|지지율|지지도|잘하고있|잘한다/.test(win);
+    if (!columnNamed && /^(?:잘못하고있다|잘못한다|잘못함|부정(?:평가)?)$/.test(bareColumn)) columnNamed = /부정|잘못하고있|잘못한다/.test(win);
+    return columnNamed && (said.rowNamed || TOTAL_ROW.test(bareRow));
+  };
+  const sameFactTwice = (a, b, table, row, column) => Boolean(articleText) && table && sentenceOf(a) !== sentenceOf(b)
+    && matchesDisplayedValue(quoteValue(a.article.quote), quoteValue(b.article.quote), null)
+    && [a, b].every(f => namesCell(f, table, row, column) && !namesOther(f, table, row, column));
   // 값이 같은 칸(초록)을 먼저 처리한다: 방금 초록이 된 이웃 숫자도 D2 빨강의 근거가 될 수 있다.
   for (const { finding, cell, pdf, table, row, where, same } of [...resolved].sort((a, b) => b.same - a.same)) {
     const clash = same && users.some(u => u.finding !== finding && u.key === cellKey(pdf)
-      && Math.abs(u.finding.article.start - finding.article.start) <= NEARBY && !namedTwice(u.finding, finding, table, row, pdf.column));
+      && Math.abs(u.finding.article.start - finding.article.start) <= NEARBY && !namedTwice(u.finding, finding, table, row, pdf.column)
+      && !sameFactTwice(u.finding, finding, table, row, pdf.column));
     if (same && !clash) {
       Object.assign(finding, { status: "충족·일치", aiConfirmed: true, pdf, expected: cell.raw, difference: 0,
         comparisonReason: undefined, ruleDetail: finding.detail,

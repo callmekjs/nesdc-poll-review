@@ -79,5 +79,31 @@ const text = "장동혁 7.5% 조국 7.5% 오세훈 18.6% 한동훈 13.0%였다. 
   assert.equal(f.grayCause.rule.guard, "duplicate_row");
 }
 
+// 5) 같은 사실 되풀이(1단계 고침): 다른 문장에서 같은 칸을 같은 값으로 다시 적으면 AI 답을 버리지 않는다.
+//    '▣ 전체 ▣' 줄, '+잘함%'·'+잘못함%' 칸(한길리서치), '긍정평가·부정평가' 같은 뜻 말도 알아본다.
+{
+  const st = { table_values: [
+    { ...cell("▣ 전체 ▣", "+잘함%", 29.8, "통계표"), rect: [1, 1, 2, 2] }, { ...cell("▣ 전체 ▣", "+잘못함%", 68.5, "통계표"), rect: [3, 3, 4, 4] },
+  ] };
+  const tb = buildAiTables({ statistics: st });
+  const t = "그 결과 29.8%가 긍정적으로 평가했으며, 부정평가는 68.5%로 조사됐다. 지난달과 비교하면 긍정평가는 35.1%에서 29.8%로, 부정평가는 62.8%에서 68.5%로 올랐다.";
+  const at = (q, from = 0) => t.indexOf(q, from);
+  const fs2 = [gray("number-0", at("29.8%"), "29.8%"), gray("number-1", at("68.5%"), "68.5%"),
+    gray("number-2", at("29.8%", at("29.8%") + 1), "29.8%"), gray("number-3", at("68.5%", at("68.5%") + 1), "68.5%")];
+  applyAiCellPicks(fs2, [
+    { id: "number-0", table_id: 0, row: "▣ 전체 ▣", column: "+잘함%" }, { id: "number-1", table_id: 0, row: "▣ 전체 ▣", column: "+잘못함%" },
+    { id: "number-2", table_id: 0, row: "▣ 전체 ▣", column: "+잘함%" }, { id: "number-3", table_id: 0, row: "▣ 전체 ▣", column: "+잘못함%" },
+  ], tb, t);
+  assert.deepEqual(fs2.map(f => f.status), ["충족·일치", "충족·일치", "충족·일치", "충족·일치"]);
+}
+// 6) 다른 문장이어도 숫자 앞에 다른 칸 이름이 있으면(서로 다른 사실이 우연히 같은 값) 계속 버린다.
+{
+  const t = "조국은 7.5%였다. 장동혁도 7.5%를 얻었다.";
+  const fs3 = [gray("number-0", t.indexOf("7.5%"), "7.5%"), gray("number-1", t.lastIndexOf("7.5%"), "7.5%")];
+  applyAiCellPicks(fs3, [{ id: "number-0", table_id: 0, row: "전체", column: "장동혁" }, { id: "number-1", table_id: 0, row: "전체", column: "장동혁" }], tables, t);
+  assert.deepEqual(fs3.map(f => f.status), ["추가 확인 필요", "추가 확인 필요"]);
+  assert.equal(fs3[0].aiTrail.at(-1).result, "near_number_same_cell");
+}
+
 assert.ok(Object.keys(GROUP_LABELS).length >= 8);
 console.log("graycause_1217 시험 통과");
