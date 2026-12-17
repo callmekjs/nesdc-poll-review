@@ -140,19 +140,25 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "", { al
   const sentences = articleText ? segments(articleText) : [];
   const eligible = new Set(aiConfirmTargets(findings).map(f => f.id));
   const resolved = [];
+  // 회색 원인 이름표(2026-12-17, lib/graycause.mjs): AI 답을 어떻게 처리했는지 숫자마다 남긴다. 판정(색)에는 쓰지 않는다.
+  const stage = rescue ? "rescue" : allowRed ? "check" : "recheck";
+  const trail = (finding, result, extra = {}) => { (finding.aiTrail ||= []).push({ stage, result, ...extra }); };
+  const sameAs = (finding, cell) => Boolean(cell) && matchesDisplayedValue(cell.value, quoteValue(finding.article.quote), null);
+  const answered = new Set();
   for (const pick of picks || []) {
     const finding = findings.find(f => f.id === pick.id);
     // 대상이 아닌 숫자(어림값·다른 조사 등)는 AI 답이 와도 바꾸지 않는다.
     if (!finding || !eligible.has(finding.id) || resolved.some(r => r.finding === finding)) continue;
+    answered.add(finding.id);
     const table = Number.isInteger(pick.table_id) && pick.table_id >= 0 ? tables[pick.table_id] : null;
-    if (!table) continue;
+    if (!table) { trail(finding, "no_table"); continue; }
     const row = clean(pick.row), column = clean(pick.column);
     // 사람 수는 사례수(명) 칸, % 숫자는 % 칸과만 맞춘다.
     const unit = isCountQuote(finding.article.quote) ? "명" : "%";
     const cells = table.cells.filter(cell => cell.row === row && cell.column === column && cell.unit === unit);
     const values = [...new Set(cells.map(cell => cell.value))];
     // 같은 이름의 행·열이 한 표에 여러 번 있고 값이 다르면 어느 칸인지 정할 수 없다.
-    if (values.length !== 1) { stats.unusable++; continue; }
+    if (values.length !== 1) { stats.unusable++; trail(finding, values.length ? "several_cells" : "no_such_cell"); continue; }
     let cell = cells[0];
     // 사람 수: 표에는 한 행에 '조사완료 사례수'와 '가중값 적용 사례수'가 함께 있고, 기사는 둘 중 어느 쪽이든 쓴다
     // (2026-12-02 디지털타임스 "국민의힘(422명)"은 가중값 422, AI는 조사완료 417을 골랐다). AI가 고른 행이 맞으면
@@ -189,19 +195,19 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "", { al
         if (better.length) {
           const b = better[0];
           finding.detail += ` AI가 고른 칸(${table.title} / ${row} / ${column}, ${cell.page}쪽)의 응답 이름은 기사 글에 없고, 기사 글의 집단·응답 이름과 맞는 같은 값 칸(${b.table.title} / ${b.cell.row} / ${b.cell.column}, ${b.cell.page}쪽)이 따로 있어 어느 칸인지 확정하지 않았습니다. 직접 확인하세요.`;
-          stats.unanchored++; continue;
+          stats.unanchored++; trail(finding, "twin_fits_text", { same: true }); continue;
         }
       }
     }
     if (unanchoredParty(table, column, finding, sentences, articleText)) {
       finding.detail += ` AI가 고른 정당 칸(${table.title} / ${row} / ${column})이 기사 문장에 나오지 않아 직접 확인이 필요합니다.`;
-      stats.unanchored++; continue;
+      stats.unanchored++; trail(finding, "party_not_in_sentence", { same: sameAs(finding, cell) }); continue;
     }
     const sentence = sentences.find(s => finding.article.start >= s.start && finding.article.start < s.end);
     if (sentence && /직무|국정/.test(table.title) && /^(?:긍정|잘하고|잘한다|잘함)/.test(squeeze(column))
       && contradictsApproval(articleText.slice(sentence.start, sentence.end))) {
       finding.detail += " 기사 문장의 대상이나 표현이 긍정 평가 칸과 달라 직접 확인이 필요합니다.";
-      stats.unanchored++; continue;
+      stats.unanchored++; trail(finding, "approval_contradiction", { same: sameAs(finding, cell) }); continue;
     }
     // 긍정/부정 평가 이유 표: 기사 문맥의 방향(긍정 평가자의 이유인지, 부정 평가자의 이유인지)과 다른 표를 고르면 값이
     // 우연히 같아도 받지 않는다(2026-11-27 — 긍정 이유 '전반적으로 잘한다' 7%에 부정 이유 '모름/응답거절' 7%를 고른 경우).
@@ -209,7 +215,7 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "", { al
     const said = side && articleText ? reasonPolarity(articleText, sentences, finding.article.start) : null;
     if (said && said !== side) {
       finding.detail += ` AI가 고른 칸(${table.title} / ${row} / ${column})은 ${side} 평가 이유인데, 기사 문맥은 ${said} 평가 이유라 받아들이지 않았습니다. 직접 확인하세요.`;
-      stats.unanchored++; continue;
+      stats.unanchored++; trail(finding, "reason_side", { same: sameAs(finding, cell) }); continue;
     }
     const pdf = { role: "statistics", page: cell.page, rect: cell.rect, quote: cell.raw, method: "text",
       table: table.title, tableId: table.key, row, column: cell.column };
@@ -262,6 +268,7 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "", { al
         detail: `AI 확인 일치: 기사 ${finding.article.quote} ↔ 결과통계표 ${where} ${cell.raw}. AI${rescue ? `(${rescue}, 다시 묻기)` : ""}가 문맥으로 칸을 고르고, 프로그램이 그 칸의 값이 같음을 확인했습니다.` });
       if (rescue) finding.aiRescued = rescue;
       stats.confirmed++;
+      trail(finding, "confirmed", { same: true });
       continue;
     }
     // 다시 묻기(2차) 답으로는 빨강을 만들지 않는다 — 회색→초록만.
@@ -272,6 +279,7 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "", { al
         difference: Math.abs(quoteValue(finding.article.quote) - cell.value), comparisonReason: undefined, ruleDetail: finding.detail,
         detail: `기사 ${finding.article.quote} ↔ 결과통계표 ${where} ${cell.raw}로 다릅니다. 문장의 '${row}'와 같은 문장·앞 문장의 ${neighbor}(같은 표·같은 열의 '${anchor.pdf.row}' 칸과 일치)로 칸을 확인했고, 그 표 어디에도 ${finding.article.quote}와 같은 값이 없습니다.` });
       stats.red++;
+      trail(finding, "red", { same: false });
       continue;
     }
     finding.aiCell = pdf;
@@ -280,6 +288,9 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "", { al
       ? ` AI가 고른 칸(${where})을 가까운 다른 숫자도 가리키고 있어 직접 확인이 필요합니다.`
       : ` AI가 고른 칸(${where})의 값은 ${cell.raw}로 기사와 달라 직접 확인이 필요합니다.`;
     stats[clash ? "duplicate" : "mismatched"]++;
+    trail(finding, clash ? "near_number_same_cell" : "different_value", { same, value: cell.raw });
   }
+  // AI가 이 숫자에 아무 답도 주지 않았다(답이 하나라도 온 호출에서만 센다 — AI를 못 부른 경우와 구분).
+  if ((picks || []).length) for (const f of findings) if (eligible.has(f.id) && !answered.has(f.id) && f.status === "추가 확인 필요") trail(f, "no_answer");
   return stats;
 }

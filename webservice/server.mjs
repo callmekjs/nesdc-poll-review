@@ -18,6 +18,7 @@ import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, pairInit
 import { articleKey, registrationFacts, findArticlesWithAi, findInitialWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, topicsOf, articleType, autoStrict, inArea, AUTO_LIMIT } from "./lib/automode.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
+import { labelGrayCauses } from "./lib/graycause.mjs";
 import { matchInitialByRule, maskedCandidates, applyInitialPicks, markUnmatched, initialSummary } from "./lib/initialcompare.mjs";
 import { redOff, redNumberTargets, redMissingTargets, applyRedNumberPicks, applyRedMissingAnswers } from "./lib/aired.mjs";
 import { applyImageReadings, markSiblingImageValues, imagesToRescue, mergeImageRescue } from "./lib/aiimages.mjs";
@@ -413,7 +414,11 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   // 담당자가 [AI 확인]을 누른 기사에만 돌린다(POST /api/reviews/:id/ai). 빨강은 원래 규칙이 정하므로 그대로이고, AI 초록만 나중에 붙는다.
   // 최초 공표 기사와 비교(2026-12-16) 1단계는 규칙만 검토에서도 한다(무료).
   const initialLeft = compareInitialRules(findings, article.text, initial);
-  if (!useAi) return { article, findings, ai: { state: "skipped", reason: "rules_only", model: null, suggestions: [] }, initialArticle: finishInitial(findings, initial, initialLeft, null) };
+  // 회색 원인 이름표(2026-12-17, lib/graycause.mjs): 판정은 바꾸지 않고, 회색 숫자마다 막힌 단계·이유만 붙인다.
+  if (!useAi) {
+    labelGrayCauses(findings, { statistics: pdfs.statistics, articleText: article.text, aiUsed: false });
+    return { article, findings, ai: { state: "skipped", reason: "rules_only", model: null, suggestions: [] }, initialArticle: finishInitial(findings, initial, initialLeft, null) };
+  }
   // 근거 찾기 AI(질문지·등록현황 구절)는 숫자 판정이나 AI 쪽 읽기 결과를 쓰지 않으므로 쪽 읽기와 동시에 시작한다(2026-11-27 속도).
   // 칸 고르기·그림 숫자 AI는 쪽 읽기로 늘어난 칸을 함께 보므로 쪽 읽기가 끝난 뒤에 시작한다(판정이 바뀌지 않게).
   const evidence = timed("ai_evidence", () => suggestEvidence(aiArticle, pdfs, findings, priorCases));
@@ -499,6 +504,7 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     return suggestion;
   });
   const initialCheck = initial?.text ? await (async () => { try { return pdfs.statistics ? await compareInitialAi(findings, article.text, initial, initialLeft, timed) : await (initialEarlyRef.promise || null); } catch (error) { return { state: "unavailable", reason: String(error.message || error) }; } })() : null;
+  labelGrayCauses(findings, { statistics: pdfs.statistics, articleText: article.text, aiUsed: ai?.numberCheck?.state === "used" });
   return { article, findings, ai, initialArticle: finishInitial(findings, initial, initialLeft, initialCheck) };
 }
 
