@@ -1049,7 +1049,16 @@ def stacked_rows_crosstab(table, grid, words, above, page_number, table_index):
                     parsed["unit"] = "%"
                 values.append({**parsed, "context": f"{title} / {label} / {names[col]}", "table_title": title, "row_label": label,
                                "column_label": names[col], "page": page_number, "rect": w["rect"], "table_index": table_index,
-                               "source": "detected_table", "verified": False})
+                               "source": "detected_table", "verified": False, "_col": col})
+    # 같은 이름의 칸이 두 번 있고('모름' … '긍정(합)·부정(합)·모름') 모든 줄의 값이 앞 칸과 같으면 뒤 칸은 버린다. 두 번 두면
+    # 판정 엔진이 줄마다 '같은 칸이 여러 번'으로 보고 그 칸을 확정하지 못한다(2026-12-17 17409). 값이 하나라도 다르면 둘 다 둔다.
+    for name in {names[c] for c in range(2, table.col_count) if [names[k] for k in range(2, table.col_count)].count(names[c]) > 1}:
+        cols = [c for c in range(2, table.col_count) if names[c] == name]
+        by_col = {c: [(v["row_label"], v["value"]) for v in values if v["_col"] == c] for c in cols}
+        drop = {c for c in cols[1:] if by_col[c] == by_col[cols[0]]}
+        values = [v for v in values if v["_col"] not in drop]
+    for v in values:
+        v.pop("_col", None)
     return values or None
 
 

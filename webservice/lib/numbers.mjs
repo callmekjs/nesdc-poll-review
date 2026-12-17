@@ -299,8 +299,7 @@ function prepareTable(table) {
     byColumn.set(c.column, [...(byColumn.get(c.column) || []), Number(c.value)]);
   }
   const twinRows = new Set([...rowValues].filter(([row, byColumn]) => !TOTAL_ROW_LABELS.includes(row)
-    && [...byColumn.values()].every(v => v.length > 1 && v.every(x => x === v[0]))
-    && new Set([...byColumn.values()].map(v => v.length)).size === 1).map(([row]) => row));
+    && [...byColumn.values()].every(v => v.length > 1 && v.every(x => x === v[0]))).map(([row]) => row));
   if (twinRows.size) {
     const kept = new Set();
     table.cells = table.cells.filter(c => {
@@ -1795,7 +1794,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       if (found) {
         const first = found.cells[0], raw = found.cells.map(c => c.raw.replace(/%$/, "")).join("+");
         sumGreen = { status: "충족·일치", expected: raw, difference: 0, comparisonReason: "sum",
-          pdf: { role: "statistics", page: first.page, rect: first.rect, quote: raw, method: "text", table: found.table.title,
+          pdf: { role: "statistics", page: first.page, rect: first.rect, extraRects: found.cells.slice(1).filter(c => c.page === first.page && c.rect).map(c => c.rect), quote: raw, method: "text", table: found.table.title,
             row: first.row_label || first.row, column: found.cells.map(c => c.column_label || c.column).join("+") },
           detail: `기사 ${number.raw} ↔ 통계표 ${raw} = ${found.sum.toFixed(decimals ?? 1)} (${found.table.title || "표"} / ${first.row_label || first.row}, ${first.page}쪽) — 일치. 기사가 여러 응답을 더한 값으로 적어 문장에 나온 칸들을 더해 비교했습니다.` };
       }
@@ -3063,14 +3062,15 @@ function sumOfMentioned(tables, before, value, decimals) {
   while (k >= 0 && /^\s*(?:에서|,|·|→|->)?\s*$/.test(before.slice(found[k].index + found[k][0].length, pos))) { pos = found[k].index; k--; }
   const near = before.slice(k >= 0 ? found[k].index + found[k][0].length : 0, pos).replace(/\s+/g, "");
   // 바로 앞에 이름이 둘 미만이면("민주당 30%, 국민의힘 20%로 합계 50%") 문장 앞부분 전체의 이름을 모두 더한다(묶음 고르기 없음).
-  for (const text of [near, before.replace(/\s+/g, "")]) {
-    const hit = sumOfNames(tables, text, value, decimals);
+  // 넓혀 볼 때는 이름이 그대로 나온 칸만 센다(글자 순서 짐작 없음: "장래 … 동 … 혁"을 '장동혁'으로 보지 않게, 갤럽 17392 '훈훈석 합계 19%').
+  for (const [text, strict] of [[near, false], [before.replace(/\s+/g, ""), true]]) {
+    const hit = sumOfNames(tables, text, value, decimals, strict);
     if (hit) return hit;
     if (hit === null) return null; // 이름이 둘 이상 나왔는데 합이 다르면 더 넓혀 보지 않는다
   }
   return null;
 }
-function sumOfNames(tables, text, value, decimals) {
+function sumOfNames(tables, text, value, decimals, strict = false) {
   const places = decimals ?? 1;
   let namedTwo = false;
   for (const table of tables) {
@@ -3080,7 +3080,7 @@ function sumOfNames(tables, text, value, decimals) {
     // "조국혁신당"의 '혁신당'처럼 다른 칸의 더 긴 이름 안에만 나온 이름(개혁신당)은 뺀다.
     const spans = c => columnForms(String(c.column_label || c.column).replace(/[\s★()]/g, "")).filter(f => f.length >= 2)
       .flatMap(f => { const out = []; for (let i = text.indexOf(f); i >= 0; i = text.indexOf(f, i + 1)) out.push([i, i + f.length]); return out; });
-    const cells = named.filter(c => { const own = spans(c); if (!own.length) return true;
+    const cells = named.filter(c => { const own = spans(c); if (!own.length) return !strict;
       const others = named.filter(o => o !== c).flatMap(spans);
       return own.some(([a, b]) => !others.some(([x, y]) => x <= a && b <= y && y - x > b - a)); });
     if (cells.length < 2 || cells.length > 5) continue;

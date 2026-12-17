@@ -50,7 +50,7 @@ export function greenGaps(findings, articleText) {
     const [a, b] = pairs[0];
     Object.assign(f, {
       status: "충족·일치", gapCheck: true, expected: `${gap}%p`, difference: 0, comparisonReason: undefined, ruleDetail: f.detail,
-      pdf: { ...a.pdf, quote: `${a.pdf.quote} · ${b.pdf.quote}` },
+      pdf: { ...a.pdf, quote: `${a.pdf.quote} · ${b.pdf.quote}`, extraRects: b.pdf.rect ? [b.pdf.rect] : [] },
       detail: `기사 ${f.article.quote} — 결과표에서 확인한 두 수치 ${a.article.quote}(${a.pdf.row} / ${a.pdf.column})·${b.article.quote}(${b.pdf.row} / ${b.pdf.column})의 차이와 정확히 같습니다(${a.pdf.page}쪽 같은 표).`,
     });
     stats.green++;

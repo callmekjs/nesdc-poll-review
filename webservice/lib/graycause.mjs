@@ -37,6 +37,7 @@ const AI_RESULT_LABELS = {
   several_cells: "AI가 고른 줄·칸 이름의 칸이 표에 여러 개(값이 다름)",
   no_such_cell: "AI가 고른 줄·칸 이름이 표에 없음",
   no_table: "AI가 없는 표를 고름",
+  ai_unsure: "AI가 어느 표인지 모르겠다고 답함",
   no_answer: "AI가 답하지 않음",
   no_answer_or_no_cell: "AI가 답하지 않았거나 없는 칸 이름을 고름(예전 기록이라 구분 못 함)",
 };

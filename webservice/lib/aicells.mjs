@@ -151,7 +151,8 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "", { al
     if (!finding || !eligible.has(finding.id) || resolved.some(r => r.finding === finding)) continue;
     answered.add(finding.id);
     const table = Number.isInteger(pick.table_id) && pick.table_id >= 0 ? tables[pick.table_id] : null;
-    if (!table) { trail(finding, "no_table"); continue; }
+    // 표 번호를 비워 두면(null·-1) AI가 '모르겠다'고 답한 것, 없는 번호면 없는 표를 고른 것이다(5단계 원인 나누기, 2026-12-17).
+    if (!table) { trail(finding, pick.table_id === null || pick.table_id === undefined || pick.table_id === -1 ? "ai_unsure" : "no_table"); continue; }
     const row = clean(pick.row), column = clean(pick.column);
     // 사람 수는 사례수(명) 칸, % 숫자는 % 칸과만 맞춘다.
     const unit = isCountQuote(finding.article.quote) ? "명" : "%";
