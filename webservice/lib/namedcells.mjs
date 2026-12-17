@@ -82,7 +82,7 @@ export function greenNamedCells(findings, statistics, articleText) {
     if (value >= 100) continue;
     const prefix = squeeze(articleText.slice(sentences[at].start, f.article.start));
     const win = squeeze(articleText.slice(sentences[Math.max(0, at - 1)].start, sentences[at].end));
-    const found = [];
+    const found = [], tableOf = new Map();
     for (const t of tables.values()) {
       // 칸 이름으로 쓴 자리에서 끝나는 줄 이름은 줄로 보지 않는다("민주당 46.8%, 국민의힘 34.3%": 정당은 칸, 줄은 '중도층').
       const columnSpans = [];
@@ -109,11 +109,27 @@ export function greenNamedCells(findings, statistics, articleText) {
         if (said.length !== 1) continue;
         column = said[0];
       }
-      for (const c of t.cells) if (rowOk(c) && (c.column_label || c.column) === column) found.push(c);
+      for (const c of t.cells) if (rowOk(c) && (c.column_label || c.column) === column) { found.push(c); tableOf.set(c, t); }
     }
     // ③ 값: 가리킨 칸(여러 표면 표마다 하나)의 값이 모두 같고 기사 값과 정확히 같아야 한다. 같은 줄·칸 이름의 칸이 여러 표에
     //    있고 값이 다르면(문항마다 있는 '40대 / 잘못함') 어느 표인지 모르므로 둔다 — 값이 우연히 맞는 표를 고르지 않는다.
-    const values = new Set(found.map(c => Number(c.value)));
+    let values = new Set(found.map(c => Number(c.value)));
+    // 같은 이름 칸('모름')이 여러 표에 있고 값이 다르면, 이 문장·앞 문장에 그 표의 다른 응답 이름이 나온 표만 남긴다
+    // ("‘적합하다’ 19.7%를 압도했다. ‘모름’ 4.5%다."(2026-12-17 17409) — 적합·부적합이 나온 장관 적합도 표만).
+    // 표마다 고른 칸 이름이 같을 때만 좁힌다(갤럽 17392 "무당(無黨)층(26%:52%) … 중도층도 … (38%:50%)": 표마다 다른 칸 — 정당 표 '무당층' 38%와
+    // 직무 평가 표 '잘못하고있다' 50% — 이 골라져, 좁히면 값이 우연히 같은 정당 표 칸을 고르게 된다).
+    if (values.size > 1 && new Set(found.map(c => bareColumn(c.column_label || c.column))).size === 1) {
+      // 다른 응답 이름이 가장 많이 나온 표(들)만. "부적합 … 반대 의견 … ‘적합하다’"는 적합·부적합 2개(장관 적합도) > 반대 1개(촉법소년 찬반).
+      const otherNamed = c => { const t = tableOf.get(c), own = c.column_label || c.column;
+        return t.columns.filter(col => col !== own && !META_COLUMN.test(bareColumn(col)) && !/^(?:모름|무응답|잘모름|기타|없음)/.test(bareColumn(col))
+          && columnFormsPlus(col).some(form => form.length >= 2 && win.includes(form))).length; };
+      const best = Math.max(...found.map(otherNamed));
+      const narrowed = best > 0 ? found.filter(c => otherNamed(c) === best) : [];
+      if (narrowed.length && new Set(narrowed.map(c => tableOf.get(c))).size < new Set(found.map(c => tableOf.get(c))).size) {
+        found.splice(0, found.length, ...narrowed);
+        values = new Set(found.map(c => Number(c.value)));
+      }
+    }
     if (values.size !== 1 || !matchesDisplayedValue([...values][0], value, null)) continue;
     const cell = found.find(c => c.source !== "ai_page") || found[0];
     if (unsure && !found.some(c => ownGreen.has(`${cellId(c)}|${value}`))) continue;

@@ -765,7 +765,8 @@ function longerOther(compact, start, form, key, { keysOf, byFirst }) {
 
 // 리얼미터 결과표는 전체 줄을 '◈전체◈'로 적는다(2026-12-06 천지일보 17383 "혁신당 8.5%"·"민주당 31.8%"가 전체 줄을 못 찾아 회색).
 // 기호만 떼어 '전체' 줄로 본다. 다른 줄 이름은 그대로 둔다.
-const decoratedTotal = row => { const m = /^[◈■◆□●]+(전체|합계|계|총계)[◈■◆□●]+$/.exec(row); return m ? m[1] : row; };
+// 조원씨앤아이 '▣ 전체 ▣'(2026-12-17 17409 9쪽 정당 지지도: '지지 정당이 없거나 모른다는 응답은 13.2%'가 전체 줄을 못 찾아 회색)도 전체 줄이다.
+const decoratedTotal = row => { const m = /^[◈■◆□●▣◇○▶▷]+(전체|합계|계|총계)[◈■◆□●▣◇○▶▷]+$/.exec(row); return m ? m[1] : row; };
 function normalizeCell(v) {
   if (!Number.isFinite(v?.value)) return null;
   if (v.column_label) {
@@ -811,7 +812,14 @@ function buildTables(statistics, ownDates = null) {
     if (!byId.has(id)) byId.set(id, { title: cell.title, label, key, id, cells: [] });
     byId.get(id).cells.push({ ...cell, tableId: id });
   }
-  const tables = [...byId.values()];
+  // 표본 구성표(사례수·비율 칸뿐, NBS _3 6쪽 2026-12-17): '비율(%)'은 응답자 구성비라 응답 결과가 아니다. '▣ 전체 ▣'를 전체 줄로 알아보자
+  // 기사 "부정평가(60%)"가 이 표의 전체 100%와 비교됐다. 비율 칸은 빼고 사례수 칸만 남긴다.
+  for (const table of byId.values()) {
+    const columns = [...new Set(table.cells.map(c => c.column))];
+    const ratio = c => /^(?:비율|구성비)(?:\(%\))?$/.test(c);
+    if (columns.some(ratio) && columns.every(c => ratio(c) || /사례수/.test(c))) table.cells = table.cells.filter(c => !ratio(c.column));
+  }
+  const tables = [...byId.values()].filter(t => t.cells.length);
   // 리서치뷰 추이표(2026-12-02 17388 7·11·12쪽): '전체' 줄 없이 'YYYY년 M월(m/d~d)' 월별 줄이 있으면, 등록 조사일과 같은 줄이 이번 조사(전체)다.
   if (ownDates?.dates?.length) for (const table of tables) {
     if (table.cells.some(c => TOTAL_ROW_LABELS.includes(c.row))) continue;
