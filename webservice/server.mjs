@@ -10,7 +10,7 @@ import { mkdir, writeFile, readFile, readdir, rm, statfs } from "node:fs/promise
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
-import { NOISE_SELECTORS, readArticleInPage, trimArticleHead, trimArticleTail } from "./lib/articletext.mjs";
+import { NOISE_SELECTORS, bodyLooksWrong, readArticleInPage, trimArticleHead, trimArticleTail } from "./lib/articletext.mjs";
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
 import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, pairInitialWithAi, recheckMissingWithAi, groundedArticleQuote, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
@@ -287,10 +287,22 @@ async function captureUrl(url) {
       const again = await page.evaluate(readArticleInPage, { selectors: ARTICLE_SELECTORS, noise: NOISE_SELECTORS, images: IMAGE_LIMITS });
       if (again.text.trim().length > read.text.trim().length) read = again;
     }
-    const meta = await page.evaluate(() => ({ title: document.title || "",
+    const readMeta = () => page.evaluate(() => ({ title: document.title || "",
       ogTitle: document.querySelector('meta[property="og:title"]')?.content || "",
       outlet: document.querySelector('meta[property="og:site_name"]')?.content || "",
       published_at: document.querySelector('meta[property="article:published_time"]')?.content || "" }));
+    let meta = await readMeta();
+    // 본문 대신 메뉴·기사 목록을 읽었으면(2026-12-18 허프포스트 '인기기사', lib/articletext.mjs bodyLooksWrong) 본문이 그려질 때까지
+    // 잠깐 기다려 한 번 더 읽는다. 그래도 아니면 엉뚱한 글로 검토하지 않고 붙여넣기를 안내한다.
+    const wrongBody = (r, m) => bodyLooksWrong(trimArticleTail(trimArticleHead(r.text, [m.ogTitle, m.title]).text).text, m.ogTitle || m.title, m.outlet);
+    if (wrongBody(read, meta)) {
+      await page.waitForLoadState("networkidle", { timeout: 6000 }).catch(() => {});
+      await page.waitForTimeout(2500);
+      await page.evaluate(loadImagesInPage, 2500).catch(() => {});
+      read = await page.evaluate(readArticleInPage, { selectors: ARTICLE_SELECTORS, noise: NOISE_SELECTORS, images: IMAGE_LIMITS });
+      meta = await readMeta();
+      if (wrongBody(read, meta)) throw new Error("기사 본문 대신 사이트의 메뉴·다른 기사 목록을 읽었습니다(본문이 늦게 뜨는 사이트일 수 있음).");
+    }
     // 기사 제목 위의 메뉴 글은 잘라 내고(2026-11-29 TV조선), 기사 끝 뒤의 AI 해설·추천기사도 잘라 낸다(2026-11-27 매경 17380).
     // 잘린 부분의 그림은 빼고, 남은 그림 위치는 앞에서 자른 만큼 당긴다.
     const head = trimArticleHead(read.text, [meta.ogTitle, meta.title]);

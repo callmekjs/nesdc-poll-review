@@ -134,7 +134,26 @@ export function trimArticleTail(text) {
   const byline = trimAfterByline(marked.text);
   const trimmed = byline.cutAt == null ? marked : byline;
   const comments = trimComments(trimmed.text);
-  return comments.cutAt == null ? trimmed : comments;
+  const kept = comments.cutAt == null ? trimmed : comments;
+  const copyright = trimCopyrightTail(kept.text);
+  return copyright.cutAt == null ? kept : copyright;
+}
+
+// 저작권 줄 뒤의 다른 기사 목록(2026-12-18 이코노미스트 17414: "ⓒ이코노미스트 … 무단 전재 및 재배포 금지" 뒤
+// '브랜드 미디어 모아보기'의 "최대 24명 대상" 제목을 표본 수로 읽어 거짓 빨강). 짧은 저작권 줄에서 자르되,
+// 앞 글이 공백 빼고 300자 이상이고 %가 있으며 뒤에 법정 기재사항이 없을 때만.
+const COPYRIGHT_LINE = /무단\s*전재|재배포\s*금지|All\s*rights\s*reserved/i;
+function trimCopyrightTail(text) {
+  const source = String(text ?? "");
+  for (const m of source.matchAll(/[^\n]+/g)) {
+    const line = m[0].trim();
+    if (line.length > 160 || !COPYRIGHT_LINE.test(line)) continue;
+    const before = source.slice(0, m.index), after = source.slice(m.index + m[0].length);
+    if (before.replace(/\s+/g, "").length < 300 || !before.includes("%") || DISCLOSURE.test(after)) continue;
+    if (!after.trim()) return { text: source, cutAt: null };
+    return { text: before.trimEnd(), cutAt: m.index };
+  }
+  return { text: source, cutAt: null };
 }
 
 // 댓글 칸과 그 아래의 'BEST 클릭 기사'·'주요 기사'(2026-12-01 뷰스앤뉴스 17384·17385). 줄 전체가 이 문구일 때만 본다.
@@ -302,4 +321,20 @@ export function readArticleInPage({ selectors, noise, images }) {
     alt: (img.alt || "").trim().slice(0, 200),
     caption: (img.closest("figure")?.querySelector("figcaption")?.innerText || "").trim().slice(0, 300),
   }] : []) };
+}
+
+// 본문 대신 다른 글을 읽었는지(2026-12-18 로그 점검): 허프포스트는 본문이 늦게 그려져 옆 칸 '인기기사' 목록을, 헤럴드경제·뉴데일리는
+// 다른 기사 목록을, cpbc는 메뉴를 본문으로 읽었다(초록 0, 담당자에겐 '다른 기사'로 보임). 기사 목록·메뉴는 제목들이라 '…다.'로
+// 끝나는 문장이 거의 없다. 문장이 3개 미만이고 기사 제목 낱말도 절반 미만이면(제목이 사이트 이름뿐이면 문장만 보고) 본문이 아니라고 본다.
+const SENTENCE_END = /[다요]\s*[.!?]["'”’)]?(?=\s|$)/g;
+export function bodyLooksWrong(text, title, outlet) {
+  const body = String(text || "");
+  if ((body.match(SENTENCE_END) || []).length >= 3) return false;
+  // 제목 앞뒤의 언론사 이름("cpbc News : …", "… - 헤럴드경제")은 낱말에서 뺀다(옆 칸·메뉴에도 나오므로).
+  const site = String(outlet || "").replace(/\s+/g, "").toLowerCase();
+  const tokens = [...new Set(String(title || "").match(/[가-힣A-Za-z0-9.%]{2,}/g) || [])]
+    .filter(x => !(site && site.includes(x.toLowerCase())) && !/^(?:news|뉴스|기사본문|정치|사회|경제)$/i.test(x)).slice(0, 12);
+  if (tokens.join("").length < 6) return true; // 제목이 사이트 이름뿐(허프포스트 '허프포스트코리아')
+  const flat = body.replace(/\s+/g, "");
+  return tokens.length > 0 && tokens.filter(x => flat.includes(x)).length / tokens.length < 0.5;
 }

@@ -2,7 +2,7 @@ import { checkGroupCounts } from "./groupcounts.mjs";
 import { checkAreaPairs } from "./areapairs.mjs";
 import { checkTrendFigures } from "./trendpages.mjs";
 import { DEFAULT_CHECKLISTS, checkArticleChecklist } from "../../engine/rules.mjs";
-import { compareNumbers, compareSurveyDate, segments } from "./numbers.mjs";
+import { compareNumbers, compareSurveyDate, registrationText, registrationValue, segments } from "./numbers.mjs";
 import { ownPollNames, pollScope } from "./pollscope.mjs";
 import { parseRegistration, checkRegion, checkTarget, checkMethod, checkSampling, checkQuestions } from "./fields.mjs";
 import { surveyProfile, surveySpans } from "./surveys.mjs";
@@ -371,6 +371,22 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
         && !/이달|이번\s*달|금월/.test(dateCheck.quote) && !dateCheck.article.some(day => dateCheck.registered.includes(day))) {
         status = "추가 확인 필요"; dateCheck.prior = true;
       }
+      // 등록 조사일과 하루도 겹치지 않는 날짜(2026-12-18 로그 점검 17414):
+      //  · 둘레(같은 줄 앞뒤 80자)에 조사 낱말이 없으면 조사일이 아니다 — 칼럼의 "9월11일 법무부 장관 후보자"(시사저널).
+      //  · 둘레에 이번 조사와 다른 표본 수가 있으면 같은 기관의 다른(지난) 조사다 — "한국갤럽이 지난 8~10일 … 1003명"(등록 1004명, 미디어워치).
+      if (dateCheck && !dateCheck.ok && !dateCheck.wider && !dateCheck.partial && !dateCheck.prior
+        && !dateCheck.article.some(day => dateCheck.registered.includes(day))) {
+        const line = quoteSource.lastIndexOf("\n", articleEvidence.start) + 1, lineEnd = quoteSource.indexOf("\n", articleEvidence.end);
+        const around = quoteSource.slice(Math.max(line, articleEvidence.start - 80), Math.min(lineEnd < 0 ? quoteSource.length : lineEnd, articleEvidence.end + 80));
+        const registeredSample = registrationValue(registrationText(pdfs), "sample")?.value;
+        const samples = [...around.replace(/(\d),(\d{3})/g, "$1$2").matchAll(/(?<![\d.])(\d{3,5})\s*명/g)].map(m => Number(m[1])).filter(n => n >= 300);
+        // · 두 달 이상 앞선 달로 적은 날짜("9월11일 … 부적합 43% 조사가 나왔다", 등록 12월)는 지난 다른 조사다(한 달 차이는 기자 실수일 수 있어 빨강 유지).
+        const quoteMonth = Number(/(\d{1,2})\s*월/.exec(dateCheck.quote)?.[1]), registeredMonth = Number(/(\d{1,2})\s*월/.exec(dateCheck.registeredLabel)?.[1]);
+        const monthsBack = quoteMonth && registeredMonth ? (registeredMonth - quoteMonth + 12) % 12 : 0;
+        if (monthsBack >= 2 && monthsBack <= 10) { status = "추가 확인 필요"; dateCheck.prior = true; }
+        else if (!/조사|여론|설문|응답|실시|대상|표본|지지율|지지도/.test(around)) { status = "추가 확인 필요"; dateCheck.unrelated = true; }
+        else if (registeredSample && samples.length && !samples.includes(registeredSample)) { status = "추가 확인 필요"; dateCheck.otherSample = samples[0]; }
+      }
     }
     let nameDetail = null, namePdf = null, nameAnchor = null, otherNameAnchor = null;
     if ((item.id === "agency" || item.id === "requester") && status !== "비해당") {
@@ -452,7 +468,9 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
     }
     const dateDetail = dateCheck ? (dateCheck.ok ? `기사 조사일(${dateCheck.articleLabel})이 등록현황 조사일시(${dateCheck.registeredLabel})와 같습니다.`
       : dateCheck.wider ? `기사 조사기간(${dateCheck.articleLabel})이 등록현황 조사일시(${dateCheck.registeredLabel})를 모두 포함하지만 더 깁니다. 여러 지역·여러 등록번호로 나뉜 공동조사의 전체 기간일 수 있습니다. 직접 확인하세요.`
-      : dateCheck.prior ? `기사의 '${dateCheck.quote}'는 등록현황 조사일시(${dateCheck.registeredLabel})와 하루도 겹치지 않는 지난달 날짜라, 같은 기관의 다른(지난) 조사를 인용한 것으로 보입니다. 이번 조사를 인용한 기사인지 직접 확인하세요.`
+      : dateCheck.unrelated ? `기사의 '${dateCheck.quote}'는 등록현황 조사일시(${dateCheck.registeredLabel})와 다르지만, 앞뒤에 조사 이야기가 없어 조사일이 아닌 날짜일 수 있습니다. 기사에 이번 조사 날짜가 적혔는지 직접 확인하세요.`
+      : dateCheck.otherSample ? `기사의 '${dateCheck.quote}'는 등록현황 조사일시(${dateCheck.registeredLabel})와 하루도 겹치지 않고, 함께 적힌 표본 수(${dateCheck.otherSample}명)도 이번 조사와 달라 다른(지난) 조사를 인용한 것으로 보입니다. 이번 조사를 인용한 기사인지 직접 확인하세요.`
+      : dateCheck.prior ? `기사의 '${dateCheck.quote}'는 등록현황 조사일시(${dateCheck.registeredLabel})와 하루도 겹치지 않는 지난 날짜라, 같은 기관의 다른(지난) 조사를 인용한 것으로 보입니다. 이번 조사를 인용한 기사인지 직접 확인하세요.`
       : dateCheck.partial ? `기사에서 찾은 조사일(${dateCheck.articleLabel})은 등록현황 조사일시(${dateCheck.registeredLabel})의 일부입니다. 조사 기간 전체가 적혔는지 직접 확인하세요.`
       // "지난 달 30일에서 이달 4일까지"(2026-12-07 TV조선)처럼 기사에 달이 숫자로 없으면 '4·30일'로 줄이지 않고 기사 표현을 그대로 보인다.
       : `기사 조사일(${/\d\s*월|\d{4}-\d/.test(dateCheck.quote) ? dateCheck.articleLabel : `'${dateCheck.quote}'`})이 등록현황 조사일시(${dateCheck.registeredLabel})와 다릅니다(다른 부분: ${dateCheck.reasons.join("·")}).`) : null;
