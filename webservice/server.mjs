@@ -63,7 +63,9 @@ const store = createStore({ db, dataDir });
 // 무엇보다 먼저 한다. 실패해도 서버는 켠다.
 // 시험(NODE_ENV=test)은 옛 날짜 시험 자료를 쓰므로 따로 정하지 않으면 정리하지 않는다.
 const RETAIN_DAYS = process.env.NESDC_RETAIN_DAYS === undefined || process.env.NESDC_RETAIN_DAYS === "" ? (process.env.NODE_ENV === "test" ? 0 : 7) : Number(process.env.NESDC_RETAIN_DAYS);
-const retain = () => pruneOldReviews({ db, dataDir, days: RETAIN_DAYS, log: message => console.log(message) })
+// 기사 그림은 3일만 둔다(2026-12-18 담당자 결정: 저장 공간이 하루 약 40MB씩 줄어 이틀 안에 꽉 찰 상황). 끄려면 NESDC_IMAGE_RETAIN_DAYS=0.
+const IMAGE_RETAIN_DAYS = process.env.NESDC_IMAGE_RETAIN_DAYS === undefined || process.env.NESDC_IMAGE_RETAIN_DAYS === "" ? (process.env.NODE_ENV === "test" ? 0 : 3) : Number(process.env.NESDC_IMAGE_RETAIN_DAYS);
+const retain = () => pruneOldReviews({ db, dataDir, days: RETAIN_DAYS, imageDays: IMAGE_RETAIN_DAYS, log: message => console.log(message) })
   .catch(error => console.error("[retention]", error.message));
 await retain();
 const activity = createActivityStore(db);
@@ -416,6 +418,8 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   const article = { ...baseArticle, ...(baseArticle.images ? { images: structuredClone(baseArticle.images) } : {}) };
   const spans = surveySpans(article.text, profile, siblings);
   const aiArticle = { ...article, text: spans.ownText };
+  // 숫자 칸 고르기(확인·다시 묻기·빨강 다시 읽기)에는 섞인 문단도 남긴 글을 보낸다(lib/surveys.mjs askText).
+  const askArticle = { ...article, text: spans.askText ?? spans.ownText };
   const surveyInfo = spans.active ? {
     own: { method: profile.modes.join("·"), sample: profile.sample },
     others: spans.others.map(other => ({ method: other.modes.join("·"), sample: other.sample })),
@@ -464,11 +468,11 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     // 빨강 다시 읽기(2026-12-16 담당자, lib/aired.mjs): 규칙이 낸 빨강(숫자·누락 의심)을 AI가 다시 읽는다. 다른 AI 작업과 함께 묻는다.
     // 빨강을 회색으로 낮추기만 한다(초록·빨강을 새로 만들지 않음). 끄려면 NESDC_AI_RED_RECHECK=0.
     const redNumbers = redOff() ? [] : redNumberTargets(findings), redMissing = redOff() ? [] : redMissingTargets(findings);
-    const redNumberAsk = redNumbers.length ? timed("ai_red_numbers", () => confirmNumbersWithAi(aiArticle, findings, pdfs, { targets: redNumbers })) : null;
+    const redNumberAsk = redNumbers.length ? timed("ai_red_numbers", () => confirmNumbersWithAi(askArticle, findings, pdfs, { targets: redNumbers })) : null;
     const redMissingAsk = redMissing.length ? timed("ai_red_missing", () => recheckMissingWithAi(aiArticle, redMissing)) : null;
     const [suggestion, numeric, confirm, imageRead, careerCheck] = await Promise.all([
       evidence, timed("ai_numeric", () => suggestNumericEvidence(aiArticle, findings, numericExamples)),
-      timed("ai_confirm", () => confirmNumbersWithAi(aiArticle, findings, pdfs)), imageReading,
+      timed("ai_confirm", () => confirmNumbersWithAi(askArticle, findings, pdfs)), imageReading,
       careerLines.length ? timed("ai_career", () => checkCareersWithAi(careerLines, careerContext, { loadPage: loadCareerPage })).catch(error => ({ state: "unavailable", items: [], reason: String(error.message || error) })) : null,
     ]);
     if (careerCheck) suggestion.careerCheck = careerCheck;
@@ -504,7 +508,7 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     // 다시 묻기(2026-12-06): mini가 고른 뒤에도 회색인 숫자만 gpt-5에게 한 번 더 묻는다. 초록만 만들고 빨강은 만들지 않는다.
     const rescue = confirm.state === "used" ? rescueModel(confirm.model) : null;
     if (rescue) {
-      const again = await timed("ai_rescue", () => confirmNumbersWithAi(aiArticle, findings, pdfs, { model: rescue }));
+      const again = await timed("ai_rescue", () => confirmNumbersWithAi(askArticle, findings, pdfs, { model: rescue }));
       const rescued = again.state === "used" ? applyAiCellPicks(findings, again.picks, again.tables, article.text, { allowRed: false, rescue }) : null;
       suggestion.numberRescue = { state: again.state, model: rescue, asked: again.asked, failed: again.failed || 0, usage: again.usage, reason: again.reason, ...(rescued || {}) };
     }

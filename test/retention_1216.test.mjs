@@ -72,3 +72,17 @@ console.log("retention_1216 ok");
   assert.equal((await pruneOldReviews({ db: db2, dataDir: dir2, days: 7 })).reviews, 0);
   console.log("retention fresh db ok");
 }
+
+// 기사 그림만 3일 뒤 지우기(2026-12-18 담당자 결정). 판정 기록·PDF는 7일까지 남긴다. 의견 달린 검토의 그림은 남긴다.
+{
+  const mid = await add(20, 4), midNoted = await add(21, 4), young = await add(22, 1);
+  db.prepare("INSERT INTO notes VALUES ('n2', ?, '', '의견')").run(midNoted);
+  const s2 = await pruneOldReviews({ db, dataDir, days: 7, imageDays: 3, now });
+  assert.equal(s2.images, 1);
+  assert.equal(existsSync(join(dataDir, mid, "image-0")), false);
+  assert.ok(existsSync(join(dataDir, mid, "registration")), "PDF는 남김");
+  assert.equal(read(mid).pruned, undefined, "판정 기록은 남김");
+  assert.ok(existsSync(join(dataDir, midNoted, "image-0")), "의견 달린 검토 그림은 남김");
+  assert.ok(existsSync(join(dataDir, young, "image-0")), "3일 안 된 그림은 남김");
+  assert.ok(existsSync(join(dataDir, fresh, "image-0")));
+}

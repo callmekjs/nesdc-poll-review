@@ -34,8 +34,8 @@ export function prunedResult(result, at) {
  * 7일 지난 검토 자료를 정리한다.
  * @param {{db, dataDir:string, days?:number, now?:number, log?:(s:string)=>void}} options
  */
-export async function pruneOldReviews({ db, dataDir, days = 7, now = Date.now(), log = () => {} }) {
-  const stats = { reviews: 0, kept: 0, dirs: 0, blobs: 0, extracts: 0, cacheFiles: 0, freedBytes: 0 };
+export async function pruneOldReviews({ db, dataDir, days = 7, imageDays = 0, now = Date.now(), log = () => {} }) {
+  const stats = { reviews: 0, kept: 0, dirs: 0, blobs: 0, extracts: 0, cacheFiles: 0, images: 0, freedBytes: 0 };
   if (!(days > 0)) return stats;
   const cutoff = new Date(now - days * 86400_000).toISOString();
   const at = new Date(now).toISOString();
@@ -64,6 +64,21 @@ export async function pruneOldReviews({ db, dataDir, days = 7, now = Date.now(),
         await rm(dir, { recursive: true, force: true });
         stats.dirs++;
       } catch { /* 폴더가 없으면 그냥 넘어간다 */ }
+    }
+  }
+  // 기사 그림만 먼저 지우기(2026-12-18 담당자 결정): 저장 공간을 가장 많이 쓰는 기사 그림(검토 1건에 평균 0.3MB)은 imageDays일 지나면
+  // 지운다. 판정 결과·PDF는 days일까지 그대로 둔다. 의견·판정 수정·확인 완료 검토의 그림은 남긴다(의견 꾸러미에 필요).
+  if (imageDays > 0 && imageDays < days) {
+    const imageCutoff = new Date(now - imageDays * 86400_000).toISOString();
+    for (const row of db.prepare("SELECT id FROM reviews WHERE created_at < ? AND created_at >= ?").all(imageCutoff, cutoff)) {
+      if (keep.has(row.id) || !REVIEW_DIR.test(row.id)) continue;
+      const dir = join(dataDir, row.id);
+      for (const name of await readdir(dir).catch(() => [])) {
+        if (!/^image-\d+$/.test(name)) continue;
+        stats.freedBytes += await sizeOf(join(dir, name));
+        await unlink(join(dir, name)).catch(() => {});
+        stats.images++;
+      }
     }
   }
   // 어느 검토 폴더에도 연결되지 않은 보관 파일(blobs/)은 지운다. 방금 만든 파일은 곧 연결될 수 있어 한 시간 지난 것만.
@@ -125,6 +140,6 @@ export async function pruneOldReviews({ db, dataDir, days = 7, now = Date.now(),
       stats.freedBytes += free * page;
     }
   } catch (error) { log(`[retention] 기록 파일 압축 실패: ${error.message}`); }
-  log(`[retention] ${days}일 지난 검토 ${stats.reviews}건 정리(의견·확인 완료로 남긴 ${stats.kept}건), 폴더 ${stats.dirs}·보관 파일 ${stats.blobs}·PDF 읽기 결과 ${stats.extracts}·임시 사본 ${stats.cacheFiles}, 약 ${Math.round(stats.freedBytes / 1e6)}MB 비움`);
+  log(`[retention] ${days}일 지난 검토 ${stats.reviews}건 정리(의견·확인 완료로 남긴 ${stats.kept}건), 폴더 ${stats.dirs}·보관 파일 ${stats.blobs}·PDF 읽기 결과 ${stats.extracts}·임시 사본 ${stats.cacheFiles}·기사 그림 ${stats.images}, 약 ${Math.round(stats.freedBytes / 1e6)}MB 비움`);
   return stats;
 }

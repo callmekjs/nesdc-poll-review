@@ -38,6 +38,16 @@
     $('pasteField').scrollIntoView({block:'center'});$('pasteText').focus();
     $('pasteHelp').innerHTML='<b>자동 모드에서 넘어온 기사입니다.</b> 새 탭에 열린 기사에서 제목부터 본문 끝까지 복사해 여기에 붙여 넣고 검토 단추를 누르세요. 올린 PDF는 그대로 씁니다. 자동 검토 목록은 위의 "자동 모드" 단추를 누르면 다시 보입니다.';
   }
+  const isBreaking=title=>/(?:^|[\[(【<\s])(?:속보|1보|긴급)(?:[\])】>\s]|$)/.test(String(title||''));
+  // 속보 다시 검토: 같은 요청을 다시 보내 기사를 새로 읽는다(그 뒤 결과를 연다).
+  function againButton(tr,cell,body){const box=tr.querySelector('.autoopen');const b=document.createElement('button');b.type='button';b.textContent='다시 검토';b.title='기사 사이트를 다시 읽어 새로 검토합니다';
+    b.onclick=async()=>{b.disabled=true;b.textContent='다시 검토 중…';
+      try{const r=await fetch('/api/reviews',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const data=await r.json();if(!r.ok)throw Error(data.error);
+        const n=(data.article?.text||'').replace(/\s+/g,'').length;const c=await countsOf(data);
+        cell.innerHTML=n<300?`<span class="badge review">아직 본문이 짧음(${n}자)</span><br><span class="muted" style="font-size:11px">조금 더 기다렸다 다시 눌러 주세요</span>`:`${badges(c)}${c.detail}`;
+        b.disabled=false;b.textContent='다시 검토';if(n>=300){b.remove();await showReview(data);$('comparePanel').scrollIntoView({block:'start'});}}
+      catch(error){b.disabled=false;b.textContent='다시 검토';alert('다시 검토 실패: '+error.message);}};
+    box.append(' ',b);}
   function semiButton(tr,a){if(!tr)return;const box=tr.querySelector('.autoopen');const b=document.createElement('button');b.type='button';b.textContent='반자동으로 검토';b.title='기사 본문을 직접 붙여 넣어 검토합니다';b.onclick=()=>semiFor(a);box.append(' ',b);}
   // 비용 줄이기(2026-12-13): 자동 검토는 규칙만(AI 없음)으로 하고, AI는 담당자가 이 단추를 누른 기사에만 돌린다.
   // 저장된 PDF·본문·그림으로 다시 판정하므로 기사 사이트에 다시 접속하지 않는다. AI는 회색을 초록으로만 바꾸고(칸 확인), 끝나면 결과를 연다.
@@ -120,7 +130,13 @@
         const data=await r.json();if(!r.ok)throw Error(data.error);
         for(const s of a.which)surveys[s].before[key]={id:data.id,created_at:data.created_at};
         // 본문이 거의 없으면(예: '본문 하단 첨부 파일 참조' 게시글) 빨강은 믿을 수 없다 — 판정 대신 직접 확인으로.
-        if((data.article?.text||'').replace(/\s+/g,'').length<300){cell.innerHTML=`<span class="badge review">본문 거의 없음(${(data.article?.text||'').replace(/\s+/g,'').length}자)</span><br><span class="muted" style="font-size:11px">내용이 첨부 파일에 있는 글일 수 있습니다 — 직접 확인</span>`;tr.querySelector('.autoopen').innerHTML=`<button type="button">결과 열기</button>`;tr.querySelector('.autoopen button').onclick=async()=>{const x=await fetch('/api/reviews/'+data.id);await showReview(await x.json());};semiButton(tr,a);done++;continue;}
+        // 속보 첫 판(2026-12-18 로그: 발표 직후 서울경제·한국일보 속보가 제목과 한두 줄뿐일 때 검토돼 초록 3~5개, 기사가 완성된 뒤엔 36~39개):
+        // 몇 분 뒤 [다시 검토]를 누르면 기사 사이트를 다시 읽어 새로 검토한다.
+        const shortLen=(data.article?.text||'').replace(/\s+/g,'').length;
+        if(shortLen<300||(shortLen<600&&(isBreaking(a.title||data.article?.title)||isBreaking((data.article?.text||'').slice(0,200))))){const breaking=isBreaking(a.title||data.article?.title)||isBreaking((data.article?.text||'').slice(0,200));
+          cell.innerHTML=`<span class="badge review">${breaking?'속보 첫 판':'본문 거의 없음'}(${shortLen}자)</span><br><span class="muted" style="font-size:11px">${breaking?'기사가 아직 다 쓰이지 않았을 수 있습니다 — 몇 분 뒤 [다시 검토]':'내용이 첨부 파일에 있는 글일 수 있습니다 — 직접 확인'}</span>`;
+          tr.querySelector('.autoopen').innerHTML=`<button type="button">결과 열기</button>`;tr.querySelector('.autoopen button').onclick=async()=>{const x=await fetch('/api/reviews/'+data.id);await showReview(await x.json());};
+          againButton(tr,cell,body);semiButton(tr,a);done++;continue;}
         const c=await countsOf(data);
         // 기사에 조사기관 이름·표본 수가 있는지: 함께 검토한 조사 중 하나라도 있으면 있음으로 본다.
         const hints=await Promise.all(a.which.map(s=>fetch('/api/auto/hints',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({facts:surveys[s].f,text:data.article?.text||''})}).then(x=>x.json()).catch(()=>({}))));

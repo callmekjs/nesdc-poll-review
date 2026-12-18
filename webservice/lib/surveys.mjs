@@ -263,5 +263,9 @@ export function surveySpans(text, own, siblings = []) {
   const mayBeOwn = index => { if (respective.has(index)) return respective.get(index) === 0;
     const owners = ranges.find(range => index >= range.start && index < range.end)?.owners; return !owners || owners.has(0); };
   const ownText = ranges.map(({ start, end, owners }) => ownerOf(owners) === "own" ? text.slice(start, end) : blank(text.slice(start, end))).join("");
-  return { active: true, single: null, at, mayBeOwn, ownText, identify, others };
+  // AI 숫자 칸 고르기용 글(2026-12-18 로그: 디지털타임스 17410+17409 함께 검토 때 초록 37→25). '두 조사 공히'처럼 두 조사를
+  // 함께 말한 문단은 ownText에서 지워지는데, 그 문단의 이번 조사 숫자(37.2% 등)를 AI에 물으면 앞뒤 글이 빈칸이라 엉뚱한 표를 고른다.
+  // 그래서 다른 조사로 정해진 구간만 지우고 섞인 구간은 남긴다. 묻는 숫자는 여전히 이번 조사 숫자뿐이고, 값은 프로그램이 이번 PDF에서 다시 확인한다.
+  const askText = ranges.map(({ start, end, owners }) => ownerOf(owners) === "other" ? blank(text.slice(start, end)) : text.slice(start, end)).join("");
+  return { active: true, single: null, at, mayBeOwn, ownText, askText, identify, others };
 }

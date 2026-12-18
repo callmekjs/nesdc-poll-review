@@ -99,6 +99,17 @@ const at = (text, value) => text.indexOf(value);
   assert.ok(!forArs.ownText.includes("44.6%") && forArs.ownText.includes("45.8%"), "AI에는 이 조사 구간만 보낸다");
 }
 
+// AI 숫자 칸 고르기용 글(askText, 2026-12-18): 다른 조사로 정해진 구간만 지우고, 어느 조사인지 섞인 구간은 남긴다.
+{
+  const mixed = `${twoPolls}\n\n두 조사 공히 무당층 응답은 12.3%로 같았다.`;
+  const spans = surveySpans(mixed, arsProfile, [catiProfile]);
+  assert.equal(spans.askText.length, mixed.length);
+  assert.ok(!spans.askText.includes("44.6%"), "다른 조사(CATI) 숫자는 지움");
+  assert.ok(spans.askText.includes("45.8%"), "이번 조사 숫자는 남김");
+  assert.ok(spans.askText.includes("두 조사 공히 무당층 응답은 12.3%"), "섞인 문단은 앞뒤 글까지 남김");
+  assert.ok(!spans.ownText.includes("12.3%"), "다른 판정에 쓰는 ownText는 그대로");
+}
+
 // 두 조사에 함께 적용되는 문장은 양쪽의 근거이고, 번갈아 말한 문단 다음의 표지 없는 문단은 이어받지 않는다
 {
   const shared = `${twoPolls}\n\n한편 이번 CATI 조사와 ARS 조사 모두 표본오차는 95% 신뢰수준에서 ±3.2%p다. 자세한 사항은 홈페이지를 참조하면 된다.\n\n별도 문단의 수치는 12.3%다.`;
