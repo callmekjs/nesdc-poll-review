@@ -365,6 +365,12 @@ export function naverCandidates(items, facts, names, days = 7, { strict = true }
     const sameDay = facts.designated && Number.isFinite(at) && new Date(at + 9 * 3600000).toISOString().slice(0, 10) === facts.designated.slice(0, 10);
     const todayHit = sameDay && /(?:이날|오늘(?:\(\d{1,2}일\))?)\s*(?:발표|공개|공표|나온|나왔)/.test(text);
     const percent = /\d(?:\.\d)?\s*[%％]/.test(text);
+    // 정례 조사의 지난 회차(2026-12-18 17409 뉴스1): 회차마다 기관·의뢰자·표본 수(2001명)가 같아, 요약에 다른 조사 기간
+    // ('지난 11월 28~30일')만 있고 이번 조사 기간이 없으면 표본 수·발표일이 맞아도 다른 회차 조사다.
+    // 이번 조사 기간과 하루라도 겹치는 기간('12~13일')은 기사가 이번 조사 날짜를 잘못 적은 것일 수 있어 그대로 둔다.
+    // 여러 회차를 나열한 개요('2025년 6월24~26일 …, 2026년 12월8~10일 …')는 잘린 요약 뒤에 이번 회차가 있을 수 있어 그대로 둔다.
+    const roundAway = new Set(ranges.map(r => r.join("~"))).size === 1 && ranges.every(([a, b]) => b < d1 || a > d2);
+    if (!dateHit && roundAway && sampleHit) return "other";
     if (dateHit || sampleHit || pubHit) return "strong";
     const near = designatedAt != null && Number.isFinite(at) && at >= designatedAt - 12 * 3600000 && at <= designatedAt + 48 * 3600000;
     if (near && percent && agencyNames.some(n => flat.includes(n)) && requesterNames.some(n => flat.includes(n))) return "strong";
