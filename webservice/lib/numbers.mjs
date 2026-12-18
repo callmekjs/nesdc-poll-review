@@ -3118,7 +3118,8 @@ function isCurrentPeriod(row, own) {
 }
 const PART_DAYS = { 초: [1, 10], 초순: [1, 10], 중: [11, 20], 중순: [11, 20], 말: [21, 31], 하순: [21, 31] };
 // 숫자 바로 앞(사이에 숫자·마침표 없이 8글자 이내)의 시점. "대비·보다"가 끼면 지난 시점과 비교한 이번 값이라 시점으로 보지 않는다.
-const MONTH_NEAR = /(?:(20\d{2})\s*년\s*|(올해|지난해|작년)\s*)?(?:지난\s*)?(\d{1,2})\s*월\s*(초순|중순|하순|초|중|말)?([^.%\d]{0,8})$/;
+// "2024년 12월 10~12일 탄핵 찬성 75%"(2026-12-18 연합인포맥스 갤럽 17414)처럼 달 뒤에 날짜·날짜 범위가 붙어도 시점으로 읽는다.
+const MONTH_NEAR = /(?:(20\d{2})\s*년\s*|(올해|지난해|작년)\s*)?(?:지난\s*)?(\d{1,2})\s*월\s*(초순|중순|하순|초|중|말)?(?:\s*(\d{1,2})\s*일?\s*(?:[~∼～\-–]\s*(\d{1,2}))?\s*일)?([^.%\d]{0,8})$/;
 const RELATIVE_NEAR = /(지난\s*달|전월|전달|직전\s*조사|지난\s*조사|직전)\s*(초순|중순|하순|초|중|말)?([^.%\d]{0,8})$/;
 const NOT_PERIOD_GAP = /대비|보다|비해|비교|이후|부터/;
 // "직전 조사와 같은 50%"는 이번 값이 지난번과 같다는 말이다(2026-12-04 연합인포맥스). 월별 줄이 있는 표는 지난 줄과, 없는 표는 이번 값으로 비교한다.
@@ -3129,14 +3130,14 @@ export function articlePeriod(before, own) {
   const relative = before.match(RELATIVE_NEAR);
   if (relative && !NOT_PERIOD_GAP.test(relative[3])) return { current: false, relative: "previous", sameAsNow: SAME_AS_BEFORE.test(relative[3]), part: relative[2] || null, label: `${relative[1]}${relative[2] ? ` ${relative[2]}` : ""}` };
   const m = before.match(MONTH_NEAR);
-  if (!m || NOT_PERIOD_GAP.test(m[5])) return null;
+  if (!m || NOT_PERIOD_GAP.test(m[7])) return null;
   const month = Number(m[3]);
   if (month < 1 || month > 12) return null;
   const year = m[1] ? Number(m[1]) : m[2] === "올해" ? ownMonth.year : m[2] ? ownMonth.year && ownMonth.year - 1 : null;
   const part = m[4] || null;
-  const [from, to] = part ? PART_DAYS[part] : [1, 31];
+  const [from, to] = m[5] ? [Number(m[5]), Number(m[6] || m[5])] : part ? PART_DAYS[part] : [1, 31];
   const current = own.dates.some(d => d.month === month && (!year || !d.year || d.year === year) && d.day >= from && d.day <= to);
-  return { current, year, month, part, label: m[0].slice(0, m[0].length - m[5].length).trim() };
+  return { current, year, month, part, label: m[0].slice(0, m[0].length - m[7].length).trim() };
 }
 // 그림·표에 적힌 시점 이름("8월", "11월 초", "11월 말")을 결과표 월별 줄 이름으로 바꾼다(2026-12-02 이데일리 그림). 못 정하면 null.
 // table.cells의 row(행 키)와 row_label을 쓴다. 이번 조사 시점이면 이번 조사 월별 줄.

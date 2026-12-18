@@ -47,6 +47,16 @@ export function groupCountRows(statistics) {
     byRow.set(key, row);
   }
   for (const row of byRow.values()) if (Number.isFinite(row.weighted) && row.rect) rows.push(row);
+  // 갤럽 평가 이유 표 제목의 사람 수("12월 15~17일 (부정 평가자 616명)", 가중적용 기준)(2026-12-18 통일뉴스 17414).
+  // 기사가 "부정 평가(616명) 이유로는"처럼 이유를 말할 때 이 제목을 먼저 본다.
+  for (const page of statistics?.pages || []) {
+    if (!page.words?.length || !/이유/.test(page.text || "")) continue;
+    for (const m of String(page.text || "").matchAll(/\(\s*(긍정|부정)\s*평가자\s*([\d,]+)\s*명\s*\)/g)) {
+      const value = toNumber(m[2]);
+      const word = page.words.find(w => toNumber(String(w.text).replace(/[^\d,]/g, "")) === value && /\d/.test(w.text) && w.rect);
+      if (word) rows.push({ label: `${m[1]}평가자`, weighted: value, page: page.number, rect: word.rect, raw: word.text, heading: true });
+    }
+  }
   return rows;
 }
 
@@ -61,7 +71,9 @@ function stemOf(label) {
 const PARTY_SHORT = { 민주당: "더불어민주당", 민주: "더불어민주당", 국힘: "국민의힘", 혁신당: "조국혁신당" };
 const partyName = (label, said) => { const l = squeeze(label); return l === said || l === PARTY_SHORT[said]; };
 const NO_PARTY = /^(?:지지정당없음|지지하는정당없음|지지정당없다|없음|무당층)$/;
-const formsOf = label => [stemOf(label), ...(NO_PARTY.test(label) ? ["무당층", "무당"] : [])];
+// 갤럽 결과표 줄 '부정 평가자'를 기사는 "부정 평가(616명) 이유로는"으로 쓴다(2026-12-18 통일뉴스 17414).
+const formsOf = label => [stemOf(label), ...(NO_PARTY.test(label) ? ["무당층", "무당"] : []),
+  ...(/^(?:긍정|부정)평가자$/.test(squeeze(label)) ? [squeeze(label).slice(0, -1)] : [])];
 // 줄 이름이 끝난 뒤 숫자까지 허용하는 글자 수("고 본 응답층(", "고 답한 응답자는 가중값 적용 기준").
 const GAP = 20;
 
@@ -95,9 +107,13 @@ export function checkGroupCounts(findings, articleText, statistics, sentences) {
     }
     if (!best) continue;
     // 같은 이름(같은 모양)의 줄은 표마다 반복된다. 가중값이 모두 같을 때만 쓴다(다르면 어느 표 집단인지 모른다).
-    const same = rows.filter(row => formsOf(row.label).includes(best.form));
+    let same = rows.filter(row => formsOf(row.label).includes(best.form));
+    // 이유를 말하는 문장이면 평가 이유 표 제목의 사람 수만 본다(다른 표에서 잘못 읽힌 같은 이름 줄이 있어도, 2026-12-18 17414).
+    const heads = same.filter(row => row.heading);
+    if (heads.length && /이유/.test(articleText.slice(sentence.start, sentence.end)) && new Set(heads.map(row => row.weighted)).size === 1) same = heads;
+    else same = same.filter(row => !row.heading);
     const weighted = new Set(same.map(row => row.weighted));
-    if (weighted.size !== 1) continue;
+    if (!same.length || weighted.size !== 1) continue;
     const row = same[0];
     const value = Number(f.article.quote.replace(/[,명]/g, ""));
     const pdf = { role: "statistics", page: row.page, rect: row.rect, quote: row.raw || String(row.weighted), method: "text",
