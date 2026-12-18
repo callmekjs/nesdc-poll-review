@@ -2,6 +2,7 @@
 // API 키는 환경 변수 OPENAI_API_KEY로만 받는다(코드·저장소에 넣지 않는다).
 import { groundCareerAnswer } from "./careers.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import { relevantNumericExamples } from "./numeric_examples.mjs";
 import { aiConfirmTargets, buildAiTables, tablesForPrompt } from "./aicells.mjs";
 import { ownPollNames } from "./pollscope.mjs";
@@ -368,7 +369,15 @@ export function rescueModel(model = currentModel()) {
   return rescue;
 }
 
-export async function confirmNumbersWithAi(article, findings, pdfs, { model: chosen = null, targets: given = null } = {}) {
+// 같은 질문엔 같은 답(2026-12-18 담당자 결정): 같은 기사를 다시 검토하면 AI 답이 흔들려 초록·회색이 바뀌었다(디지털타임스 34↔35 등).
+// 숫자 하나의 질문(모델·지시문·표 목록·앞뒤 글·숫자)이 같으면 저장한 답을 그대로 쓴다. 지시문·표·모델·글 중 하나라도 바뀌면
+// 다른 질문이 되어 새로 묻는다. 답이 없던 숫자나 실패한 묶음은 저장하지 않는다(다음에 다시 묻는다). 저장소는 server.mjs가 넘긴다.
+export function confirmTaskKey(model, promptTables, task) {
+  return createHash("sha256").update(JSON.stringify([CONFIRM_VERSION, model, CONFIRM_SYSTEM, CONFIRM_SCHEMA, promptTables, task.before, task.target, task.after])).digest("hex");
+}
+const CONFIRM_VERSION = 1;
+
+export async function confirmNumbersWithAi(article, findings, pdfs, { model: chosen = null, targets: given = null, cache = null } = {}) {
   const model = chosen || currentModel();
   const apiKey = process.env.OPENAI_API_KEY;
   if (process.env.NESDC_AI_NUMBER_CONFIRM === "0") return { state: "off", model, asked: 0, picks: [], tables: [] };
@@ -379,8 +388,16 @@ export async function confirmNumbersWithAi(article, findings, pdfs, { model: cho
   const promptTables = tablesForPrompt(tables);
   const tasks = targets.map(f => ({ id: f.id, before: article.text.slice(Math.max(0, f.article.start - 200), f.article.start),
     target: f.article.quote, after: article.text.slice(f.article.end, f.article.end + 150) }));
+  const keys = new Map(tasks.map(task => [task.id, confirmTaskKey(model, promptTables, task)]));
+  const remembered = [];
+  if (cache) for (const task of tasks) {
+    const saved = await cache.get(keys.get(task.id)).catch(() => null);
+    if (saved && typeof saved === "object") remembered.push({ ...saved, id: task.id });
+  }
+  const hit = new Set(remembered.map(item => item.id));
+  const toAsk = tasks.filter(task => !hit.has(task.id));
   // 숫자가 많으면 묶음 수를 늘린다(묶음당 약 8개, 묶음은 16개까지) — 한 묶음이 길어지면 그 묶음을 기다리느라 느려진다.
-  const batches = splitIntoLanes(tasks, undefined, Math.min(16, Math.max(8, Math.ceil(tasks.length / 8))));
+  const batches = toAsk.length ? splitIntoLanes(toAsk, undefined, Math.min(16, Math.max(8, Math.ceil(toAsk.length / 8)))) : [];
   const usage = { prompt: 0, completion: 0 };
   let failed = 0, lastError = "";
   const answers = await Promise.all(batches.map(async batch => {
@@ -407,9 +424,11 @@ export async function confirmNumbersWithAi(article, findings, pdfs, { model: cho
       lastError = String(error.message || error); failed++; return [];
     }
   }));
-  const picks = answers.flat();
-  const state = failed === batches.length ? "unavailable" : "used";
-  return { state, model, asked: tasks.length, failed, usage, picks, tables, reason: state === "unavailable" ? lastError : undefined };
+  const fresh = answers.flat();
+  if (cache) for (const { id, ...answer } of fresh) await cache.set(keys.get(id), answer).catch(() => {});
+  const picks = [...remembered, ...fresh];
+  const state = batches.length && failed === batches.length ? "unavailable" : "used";
+  return { state, model, asked: tasks.length, cached: remembered.length, failed, usage, picks, tables, reason: state === "unavailable" ? lastError : undefined };
 }
 
 // 최초 공표 기사와 숫자 짝(2026-12-16, lib/initialcompare.mjs 2단계): 인용 기사 숫자마다 최초 공표 기사의 같은 사실 숫자 후보를 고른다.

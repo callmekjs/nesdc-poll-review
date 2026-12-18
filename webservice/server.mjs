@@ -414,6 +414,13 @@ function aiPageCache(file) {
   return { get: async page => JSON.parse(await readFile(path(page), "utf8")), set: (page, tables) => writeFile(path(page), JSON.stringify(tables)) };
 }
 
+// AI 숫자 칸 고르기 답 저장소(2026-12-18, lib/ai.mjs confirmTaskKey): 같은 질문이면 저장한 답을 다시 쓴다(결과 일정·비용 절약).
+// PDF 읽기 임시 사본과 같은 곳에 두어 7일 동안 쓰지 않으면 정리된다(lib/retention.mjs). 끄려면 NESDC_AI_CONFIRM_CACHE=0.
+const confirmCache = process.env.NESDC_AI_CONFIRM_CACHE === "0" ? null : {
+  get: async key => JSON.parse(await readFile(join(extractCacheDir, `confirm-${key}.json`), "utf8")),
+  set: async (key, answer) => { await mkdir(extractCacheDir, { recursive: true }); await writeFile(join(extractCacheDir, `confirm-${key}.json`), JSON.stringify(answer)); },
+};
+
 async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, profile, siblings, kind, wirelessPercentage, priorCases, timed, onPreview = null, useAi = true, initial = null }) {
   const article = { ...baseArticle, ...(baseArticle.images ? { images: structuredClone(baseArticle.images) } : {}) };
   const spans = surveySpans(article.text, profile, siblings);
@@ -468,11 +475,11 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     // 빨강 다시 읽기(2026-12-16 담당자, lib/aired.mjs): 규칙이 낸 빨강(숫자·누락 의심)을 AI가 다시 읽는다. 다른 AI 작업과 함께 묻는다.
     // 빨강을 회색으로 낮추기만 한다(초록·빨강을 새로 만들지 않음). 끄려면 NESDC_AI_RED_RECHECK=0.
     const redNumbers = redOff() ? [] : redNumberTargets(findings), redMissing = redOff() ? [] : redMissingTargets(findings);
-    const redNumberAsk = redNumbers.length ? timed("ai_red_numbers", () => confirmNumbersWithAi(askArticle, findings, pdfs, { targets: redNumbers })) : null;
+    const redNumberAsk = redNumbers.length ? timed("ai_red_numbers", () => confirmNumbersWithAi(askArticle, findings, pdfs, { targets: redNumbers, cache: confirmCache })) : null;
     const redMissingAsk = redMissing.length ? timed("ai_red_missing", () => recheckMissingWithAi(aiArticle, redMissing)) : null;
     const [suggestion, numeric, confirm, imageRead, careerCheck] = await Promise.all([
       evidence, timed("ai_numeric", () => suggestNumericEvidence(aiArticle, findings, numericExamples)),
-      timed("ai_confirm", () => confirmNumbersWithAi(askArticle, findings, pdfs)), imageReading,
+      timed("ai_confirm", () => confirmNumbersWithAi(askArticle, findings, pdfs, { cache: confirmCache })), imageReading,
       careerLines.length ? timed("ai_career", () => checkCareersWithAi(careerLines, careerContext, { loadPage: loadCareerPage })).catch(error => ({ state: "unavailable", items: [], reason: String(error.message || error) })) : null,
     ]);
     if (careerCheck) suggestion.careerCheck = careerCheck;
@@ -496,7 +503,7 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     }).catch(error => ({ state: "unavailable", model: imageRescueModel, images: rescueImages.size, adopted: 0, reason: String(error.message || error) })) : null;
     // AI가 고른 칸의 값이 기사 숫자와 같으면 초록(AI 확인). 다르면 회색, 단 프로그램이 줄·칸을 직접 확인한 경우만 빨강(D2).
     const checked = applyAiCellPicks(findings, confirm.picks, confirm.tables, article.text);
-    suggestion.numberCheck = { state: confirm.state, model: confirm.model, asked: confirm.asked, failed: confirm.failed || 0,
+    suggestion.numberCheck = { state: confirm.state, model: confirm.model, asked: confirm.asked, cached: confirm.cached || 0, failed: confirm.failed || 0,
       usage: confirm.usage, reason: confirm.reason, ...checked };
     if (redNumberAsk || redMissingAsk) {
       const [rn, rm] = await Promise.all([redNumberAsk?.catch(error => ({ state: "unavailable", reason: String(error.message || error) })), redMissingAsk?.catch(error => ({ state: "unavailable", reason: String(error.message || error) }))]);
@@ -508,9 +515,9 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     // 다시 묻기(2026-12-06): mini가 고른 뒤에도 회색인 숫자만 gpt-5에게 한 번 더 묻는다. 초록만 만들고 빨강은 만들지 않는다.
     const rescue = confirm.state === "used" ? rescueModel(confirm.model) : null;
     if (rescue) {
-      const again = await timed("ai_rescue", () => confirmNumbersWithAi(askArticle, findings, pdfs, { model: rescue }));
+      const again = await timed("ai_rescue", () => confirmNumbersWithAi(askArticle, findings, pdfs, { model: rescue, cache: confirmCache }));
       const rescued = again.state === "used" ? applyAiCellPicks(findings, again.picks, again.tables, article.text, { allowRed: false, rescue }) : null;
-      suggestion.numberRescue = { state: again.state, model: rescue, asked: again.asked, failed: again.failed || 0, usage: again.usage, reason: again.reason, ...(rescued || {}) };
+      suggestion.numberRescue = { state: again.state, model: rescue, asked: again.asked, cached: again.cached || 0, failed: again.failed || 0, usage: again.usage, reason: again.reason, ...(rescued || {}) };
     }
     if (imageRescue) {
       const { rescued, ...info } = await imageRescue;
