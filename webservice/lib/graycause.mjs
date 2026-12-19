@@ -162,9 +162,3 @@ export function labelGrayCauses(findings, { statistics = null, articleText = "",
   }
   return findings;
 }
-
-// 화면에 보일 한 줄: "회색 이유: AI가 맞는 값을 골랐는데 프로그램이 버림 — 가까운 다른 숫자도 같은 칸을 가리켜 버림"
-export function grayCauseLine(cause) {
-  if (!cause) return "";
-  return cause.label && cause.label !== cause.groupLabel ? `${cause.groupLabel} — ${cause.label}` : cause.groupLabel;
-}

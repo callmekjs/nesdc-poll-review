@@ -616,7 +616,7 @@ function phraseFits(phrase, key) {
   return matched >= 3 && matched >= phrase.length * 0.6;
 }
 
-function tableMentions(table, compact, labelForms, globalForms) {
+function tableMentions(table, compact, labelForms) {
   const columnStarts = new Set();
   for (const { form } of table.columnForms) for (const at of findAll(compact, form)) columnStarts.add(at);
   let rows = [];
@@ -729,38 +729,6 @@ function tableMentions(table, compact, labelForms, globalForms) {
     }
   }
   return { rows, columns, looseRows: dropContained(looseRows), partyRows: dropContained(partyRows), titles: titles.sort((a, b) => a - b), meanings: meaningMentions(table, compact) };
-}
-
-// 모든 표의 열·행 표현 → 가리키는 이름들. 짧은 표현이 기사에서 더 긴 '다른 대상' 이름의 일부로 쓰였는지 본다.
-function buildGlobalForms(tables) {
-  const keysOf = new Map();
-  const add = (form, key) => { if (form.length < 2) return; if (!keysOf.has(form)) keysOf.set(form, new Set()); keysOf.get(form).add(key); };
-  for (const t of tables) {
-    for (const f of t.columnForms) add(f.form, f.key);
-    for (const f of t.rowForms) if (f.type !== "supporter") add(f.form, f.key);
-  }
-  const byFirst = new Map();
-  for (const form of keysOf.keys()) { const c = form[0]; if (!byFirst.has(c)) byFirst.set(c, []); byFirst.get(c).push(form); }
-  return { keysOf, byFirst };
-}
-function longerOther(compact, start, form, key, { keysOf, byFirst }) {
-  const mine = keysOf.get(form) || new Set([key]);
-  for (let back = 0; back <= 3 && back <= start; back++) {
-    for (const longer of byFirst.get(compact[start - back]) || []) {
-      if (longer.length <= form.length || longer.length < form.length + back || !compact.startsWith(longer, start - back)) continue;
-      if (start - back + longer.length < start + form.length) continue;
-      const theirs = [...keysOf.get(longer)];
-      if (theirs.some(k => mine.has(k) || k === key)) continue; // 같은 대상(더불어민주당 ↔ 민주당)
-      // "찬성"·"찬성한다"처럼 한 말이 다른 말을 품으면 같은 응답의 다른 표기로 본다. 단 후보 이름이 정당 이름 안에
-      // 들어간 경우("조국" ⊂ "조국혁신당")는 다른 대상이다.
-      // 평가 보기의 어미만 다른 표기("매우잘함" ↔ 다른 표 행 "매우 잘하고 있다")도 같은 응답이다(2026-11-22 에브리뉴스 48877).
-      const stemOf = k => squeeze(k).replace(/(?:하고있(?:다|음)?|함|한다|하다|이다)$/, "");
-      const related = theirs.some(k => [...mine, key].some(m => k.includes(m) || m.includes(k) || (stemOf(k).length >= 2 && stemOf(k) === stemOf(m))));
-      const personInParty = /^[가-힣]{2,4}$/.test(key) && !NOT_PERSON.test(key) && /당$/.test(longer);
-      if (!related || personInParty) return true;
-    }
-  }
-  return false;
 }
 
 // 리얼미터 결과표는 전체 줄을 '◈전체◈'로 적는다(2026-12-06 천지일보 17383 "혁신당 8.5%"·"민주당 31.8%"가 전체 줄을 못 찾아 회색).
@@ -1311,8 +1279,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
   const monthlyPages = new Set((statistics?.pages || []).filter(p => MONTHLY_PAGE.test(p.text || "")).map(p => p.number));
   for (const t of tables) t.monthly = t.cells.length > 0 && t.cells.every(c => monthlyPages.has(c.page));
   const labelForms = new Set(tables.flatMap(t => [...t.columnForms.map(f => f.form), ...t.rowForms.map(f => f.form), ...t.cells.map(c => c.column), ...t.cells.map(c => c.row)]));
-  const globalForms = buildGlobalForms(tables);
-  const mentions = new Map(tables.map(t => [t, tableMentions(t, compact, labelForms, globalForms)]));
+  const mentions = new Map(tables.map(t => [t, tableMentions(t, compact, labelForms)]));
   const questionColumns = new Map(tables.map(table => [table, dropContained([
     ...mentions.get(table).columns,
     ...questionResponseForms(table).flatMap(({ key, form }) => findAll(compact, form).map(start => ({ key, form, start, end: start + form.length }))),
