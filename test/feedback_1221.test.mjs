@@ -13,6 +13,8 @@ import { reviewSources } from "../webservice/lib/review.mjs";
 import { surveyProfile, sharedOverview } from "../webservice/lib/surveys.mjs";
 import { greenNamedCells } from "../webservice/lib/namedcells.mjs";
 import { greenGaps } from "../webservice/lib/gapgreens.mjs";
+import { applyImageReadings } from "../webservice/lib/aiimages.mjs";
+import { surveySpans } from "../webservice/lib/surveys.mjs";
 
 const all = JSON.parse(gunzipSync(readFileSync(join(import.meta.dirname, "fixtures", "feedback-1221", "cases.json.gz"))).toString("utf8"));
 const GREEN = "충족·일치";
@@ -82,5 +84,19 @@ const method = run("ekn", "17412").check("method");
 assert.equal(method.status, "추가 확인 필요");
 assert.match(method.article.quote, /무선 RDD/);
 assert.match(method.detail, /조사방법이 적혀 있지 않습니다/);
+
+// ⑦ 그림 이름표가 '지난 조사'면 지난 시점(연보라). 날짜가 없어도 된다. 이름표 없는 값은 예전대로 회색.
+{
+  const { text, surveys, image } = all.hankyung;
+  const me = surveys.find(s => s.number === "17409");
+  const spans = surveySpans(text, surveyProfile(me.pdfs), surveys.filter(s => s !== me).map(s => surveyProfile(s.pdfs)));
+  const answers = [{ index: image.index, state: "ok", source_text: "스트레이트뉴스·조원씨앤아이 차기 대선 후보 적합도", values: [
+    { raw: "12.7", label: "지난 조사 차기 대선 후보 적합도", poll_name: "", table_id: -1, row: "지난 조사", column: "장동혁" },
+    { raw: "54.0", label: "전체 보수층 직무수행 긍정평가", poll_name: "", table_id: -1, row: "보수층", column: "긍정" }] }];
+  const { findings } = applyImageReadings([{ ...image }], answers, me.pdfs, text, spans);
+  assert.equal(findings[0].changeKind, "prior");
+  assert.equal(findings[0].outsidePdf, true);
+  assert.notEqual(findings[1].changeKind, "prior");
+}
 
 console.log("feedback_1221 ok");

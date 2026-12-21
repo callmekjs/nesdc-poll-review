@@ -5,6 +5,8 @@
 import { buildAiTables } from "./aicells.mjs";
 import { PARTYLESS_NONE, approvalOnlyElsewhere, isCurrentWeek, isPastPoint, partylessOptions, periodRowName, segments } from "./numbers.mjs";
 import { ownPollNames, pollScope } from "./pollscope.mjs";
+// 지난 시점을 낱말로 적은 그림 이름표(날짜 없이). '지난주'·'지난달'도 포함, '이번'은 아님.
+const PAST_LABEL = /(?:지난|직전|이전|앞선)\s*(?:조사|회차|차|번|주|달|달\s*조사)|전\s*회\s*조사/;
 
 const TOTAL_ROW = /^(?:전\s*체|합\s*계|총\s*계)$/;
 // "◈전체◈"(리얼미터)처럼 기호로 둘러싼 이름도 전체 줄이다.
@@ -163,7 +165,10 @@ export function applyImageReadings(images, answers, pdfs, articleText, surveys =
         if (hit) cell = { ...hit, column: hit.column_label || hit.column };
       }
       // 이번 조사보다 앞선 시점 값("11월 3주", "8월")인데 결과표에 그 시점 줄이 없으면 이번 PDF에 원래 없는 정보다(연보라, 판정은 회색 그대로).
-      const past = !cell && (isPastPoint(picked, pdfs) || (!table?.rows.includes(picked) && isPastPoint(item.label, pdfs)));
+      // 그림 이름표가 '지난 조사'·'직전 조사'·'이전 조사'(2026-12-21 한국경제 조원씨앤아이 추이 그림 12.7·13.8·14.3)여도 지난 시점이다.
+      // 이번 칸과 값이 맞은 숫자(cell 있음)는 건드리지 않는다.
+      const past = !cell && (isPastPoint(picked, pdfs) || (!table?.rows.includes(picked) && isPastPoint(item.label, pdfs))
+        || PAST_LABEL.test(String(item.label || "")));
       return [{ item, value, table, row, column: cell?.column ?? column, cell, past }];
     }).slice(0, MAX_VALUES_PER_IMAGE);
     const used = new Map();
