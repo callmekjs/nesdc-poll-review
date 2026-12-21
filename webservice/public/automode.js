@@ -1,3 +1,5 @@
+// 순서를 지키며 한 번에 3개씩 돌린다. 하나가 실패하면 새로 시작하지 않고 그 오류를 낸다.
+async function mapThree(items,work){const out=new Array(items.length);let next=0,failed=null;const run=async()=>{while(!failed&&next<items.length){const k=next++;try{out[k]=await work(items[k],k);}catch(e){failed=failed||e;}}};await Promise.all([run(),run(),run()]);if(failed)throw failed;return out;}
 // 자동·반자동 모드(2026-12-13 시험판, 12-14 웹 배포·기본 켜짐). 끄려면 서버에 NESDC_AUTO_MODE=0.
 // 반자동 = 지금 방식(기사 주소를 직접 붙여 넣음). 자동 = AI가 기사를 찾고, 찾은 기사마다 지금의 검토를 그대로 돌린다.
 (function(){
@@ -197,7 +199,8 @@
       const model=$('aiModel').value||undefined,t0=Date.now();
       const tick=setInterval(()=>{status.textContent=`① 등록현황을 읽고 네이버 뉴스·AI 검색으로 기사를 찾는 중입니다${many?`(조사 ${surveys.length}개)`:''}(1~3분)… ${Math.round((Date.now()-t0)/1000)}초`;},1000);
       let list;
-      try{list=await Promise.all(surveys.map(async(sv,s)=>{const r=await fetch('/api/auto/find',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({registration:sv.item.registration,model})});const found=await r.json();if(!r.ok)throw Error(`${many?`조사 ${s+1}: `:''}${found.error}`);return found;}));}
+      // 조사가 많으면(최대 12개) 네이버 검색이 한꺼번에 몰리지 않게 3개씩 찾는다(2026-12-21).
+      try{list=await mapThree(surveys,async(sv,s)=>{const r=await fetch('/api/auto/find',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({registration:sv.item.registration,model})});const found=await r.json();if(!r.ok)throw Error(`${many?`조사 ${s+1}: `:''}${found.error}`);return found;});}
       finally{clearInterval(tick);}
       list.forEach((found,s)=>{surveys[s].f=found.facts;surveys[s].initialUrl=(found.initial||[]).find(i=>i.url)?.url||null;});
       if(many){const numbers=list.map(x=>x.facts.number).filter(Boolean);if(new Set(numbers).size!==numbers.length)throw Error('같은 등록번호의 조사가 두 번 올라왔습니다. 조사마다 다른 PDF를 올려 주세요.');}

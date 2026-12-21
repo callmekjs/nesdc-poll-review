@@ -800,7 +800,7 @@ app.post("/api/reviews", async (req, res) => {
         ai: { state: "pending", model: aiModel, suggestions: [] }, priorCases, created_at: article.captured_at, timings: {},
         registration_number: profiles[0].number, files: fileMeta(0) };
     };
-    const reviewed = await withModel(aiModel, () => mapLimit(surveyPdfs, 2, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, statisticsFile: surveyFiles[k].statistics, profile: profiles[k],
+    const reviewed = await withModel(aiModel, () => mapLimit(surveyPdfs, 3, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, statisticsFile: surveyFiles[k].statistics, profile: profiles[k],
       siblings: profiles.filter((_, other) => other !== k), kind, wirelessPercentage, priorCases, timed,
       onPreview: k === 0 && progressId ? onPreview : null, useAi, initial: initials[k] })));
     // 같은 그림에서 다른 조사 탭이 일치를 확인한 숫자는 이 탭에서 연보라(함께 실린 다른 조사 값)로 둔다.

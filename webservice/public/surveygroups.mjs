@@ -1,7 +1,7 @@
 // 한 기사에 조사가 여러 개일 때 _1·_2·_3 파일을 조사별로 묶는다(2026-11-23).
 // _2·_3 본문에는 등록번호가 없어서 파일 이름의 번호로 묶고, 번호가 없으면 담당자가 고른다.
 // 화면과 서버가 같은 규칙을 쓴다.
-export const SURVEY_LIMITS = { surveys: 4, totalBytes: 45 * 1024 * 1024 };
+export const SURVEY_LIMITS = { surveys: 12, totalBytes: 45 * 1024 * 1024 };
 
 const NUMBER = /(?:^|\D)(\d{4,6})_([123])(?=\D|$)/;
 const ROLE_NAMES = { registration: "등록현황(_1)", questionnaire: "질문지(_2)", statistics: "결과통계표(_3)" };
