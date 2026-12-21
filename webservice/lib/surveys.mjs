@@ -52,7 +52,9 @@ const looseName = name => [...name].map(ch => ch.replace(/[.*+?^${}()|[\]\\]/g, 
 /** 등록현황에서 이 조사를 구분할 특징을 읽는다. */
 export function surveyProfile(pdfs) {
   const text = registrationText(pdfs);
-  const modes = [...(parseRegistration(pdfs)?.method?.modes || [])];
+  // 조사방법이 둘인 등록현황(2026-12-22 한길리서치 유선 전화면접 2.2%)도 조사 구분에는 첫 칸(주 방법)만 쓴다.
+  const method = parseRegistration(pdfs)?.method;
+  const modes = [...(method?.primaryModes || method?.modes || [])];
   return {
     number: text.match(/등록\s*(?:글)?번호\s*[:：]?\s*(\d{4,6})/)?.[1] || null,
     modes, sample: registrationValue(text, "sample")?.value ?? null, names: ownPollNames(pdfs),

@@ -51,13 +51,18 @@ export function parseRegistration(pdfs) {
   const sizeAt = text.indexOf("표본의 크기");
   const target = section(text, "조사대상", ["표본의 크기", "조사방법", "피조사자", "구분"], 0, 80);
   // "조사방법"이라는 글자는 앞쪽 다른 칸에도 나올 수 있어, 표본의 크기 뒤의 칸을 읽는다.
-  const methodText = section(text, "조사방법", ["피조사자 선정방법", "피조사자 접촉현황"], sizeAt >= 0 ? sizeAt : 0, 300);
+  let methodText = section(text, "조사방법", ["피조사자 선정방법", "피조사자 접촉현황"], sizeAt >= 0 ? sizeAt : 0, 300);
+  const primaryModes = methodText ? parseMethods(methodText).modes : new Set();
+  // 조사방법이 둘 이상이면(2026-12-22 한길리서치 17410: "무선 ARS 조사방법 1 97.8%" … "유선전화면접 조사방법 2 2.2%")
+  // 둘째 칸부터는 방법 이름이 "조사방법 N" 바로 앞에 찍힌다. 그 앞 두 낱말을 함께 읽는다.
+  if (methodText) for (const h of text.matchAll(/(\S+\s+\S+)\s*조사방법\s*([2-9])\s/g)) methodText += ` ${h[1]}`;
   const samplingText = section(text, "피조사자 선정방법", ["피조사자 접촉현황", "접촉현황", "가중"], 0, 500);
   const wireless = text.match(/유선\s*(\d+(?:\.\d+)?)?\s*%\s*무선\s*(\d+(?:\.\d+)?)\s*%/);
   return {
     region: region ? { raw: region, ...parseRegion(region) } : null,
     target: target ? { raw: target, ...parseTarget(target) } : null,
-    method: methodText ? { raw: methodText, ...parseMethods(methodText) } : null,
+    // primaryModes: 첫 조사방법 칸만. 한 기사 여러 조사를 가를 때(surveys.mjs)는 예전처럼 이것만 쓴다.
+    method: methodText ? { raw: methodText, ...parseMethods(methodText), primaryModes } : null,
     sampling: samplingText ? { raw: samplingText, frames: parseFrames(samplingText.replace(/조사대상.*?(?=무선전화번호|유선전화번호|추출틀|$)/, "")) } : null,
     wirelessPercentage: wireless ? Number(wireless[2]) : undefined,
   };
@@ -90,7 +95,8 @@ const MODES = [
   ["ARS", /ARS|자동\s*응답|자동응답/i],
   // "전화조사원 인터뷰(CATI)"(2026-12-04 갤럽 기사 대부분)도 전화면접이다.
   // "가상번호에 전화해 조사원이 인터뷰하는 방식"(2026-12-09 서울경제 갤럽 17392)처럼 '조사원이·조사원과' 뒤 인터뷰도 같다.
-  ["전화면접", /전화\s*면접|면접원|CATI|면접\s*조사원|조사원\s*면접|(?:전화\s*)?조사원\s*(?:이|과|와|이\s*직접|을\s*통한|을\s*통해)?\s*(?:전화\s*)?인터뷰/i],
+  // "휴대전화 100% 면접조사"(2026-12-22 17399)·"전화조사원이 직접 면접하는"(이코노미스트 17414)도 전화면접이다.
+  ["전화면접", /전화\s*면접|면접원|CATI|면접\s*조사원|조사원\s*(?:이|과|와)?\s*(?:직접\s*)?면접|(?:휴대\s*전화|휴대폰|무선|유선)\s*(?:\d+(?:\.\d+)?\s*%\s*)?면접\s*조사|(?:전화\s*)?조사원\s*(?:이|과|와|이\s*직접|을\s*통한|을\s*통해)?\s*(?:전화\s*)?인터뷰/i],
   // "인터넷 홈페이지 참조" 같은 안내 문구를 조사방법으로 읽지 않도록 "조사·패널·설문"이 붙은 경우만.
   ["인터넷", /(?:인터넷|온라인|모바일|웹)\s*(?:조사|패널|설문)|문자\s*(?:메시지\s*)?(?:URL|발송)/i],
   ["대면면접", /대면|가구\s*방문|방문\s*면접|면대면/],
