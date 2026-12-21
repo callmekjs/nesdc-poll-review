@@ -493,7 +493,13 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
           surveyDetail = "기사의 중앙선거여론조사심의위원회 안내 문장은 특정 조사 설명 안이 아니라 기사 속 조사 모두에 해당합니다.";
         } else {
           status = "추가 확인 필요";
-          surveyDetail = surveys.at(surveyAnchor.start) === "other"
+          // "(무선 RDD 100%·응답률 4.2%·…)"(2026-12-21 에너지경제 17412): 이번 조사 설명에 전화 종류·추출 방법만 있고 ARS·전화면접 같은
+          // 조사방법 낱말이 없으면, 다른 조사 문장의 방법을 가리키지 말고 그 사실을 알려 준다(판정은 회색 그대로).
+          const phoneOnly = item.id === "method" && /(?:무선|유선|휴대\s*전화)[^.\n]{0,12}?(?:RDD|가상\s*번호|\d+\s*%)/i.exec(view);
+          if (phoneOnly && !/ARS|자동\s*응답|전화\s*면접|면접원|CATI|인터넷|온라인|모바일\s*조사/i.test(view)) {
+            surveyAnchor = articleAnchor(text, phoneOnly[0]) || surveyAnchor;
+            surveyDetail = `이번 조사 설명에는 '${phoneOnly[0].replace(/\s+/g, " ")}'만 있고 ARS·전화면접 같은 조사방법이 적혀 있지 않습니다(등록현황: ${String(reg?.method?.raw || "").match(/(?:[유무]선\s*)?(?:ARS|전화\s*면접|자동\s*응답|인터넷)/i)?.[0] || [...(reg?.method?.modes || [])].join("·") || "확인 필요"}). 기사의 다른 방법 표현은 함께 나온 다른 조사의 것입니다. 조사방법이 기재됐다고 볼지 직접 판단하세요.`;
+          } else surveyDetail = surveys.at(surveyAnchor.start) === "other"
             ? "이 항목은 기사에서 다른 조사를 설명하는 문장에만 보입니다. 이번 조사에도 해당하는지 직접 확인하세요."
             : "기사에서 관련 표현을 찾았지만 어느 조사에 해당하는지 확정하지 못했습니다. 직접 확인하세요.";
         }

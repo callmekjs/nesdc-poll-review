@@ -31,6 +31,22 @@ const CLAUSE_END = /,(?!\d{3}(?:\D|$))\s*|[，;]\s*|(?:였|이)고\s+|(?:였으|
 const RESULT_NUMBER = /\d\s*(?:%|퍼센트)/;
 const FINISHED_CLAUSE = /(?:[였았었했났됐왔졌섰겼갔랐렸]고|이고|[였았었했났됐왔졌섰겼갔랐렸]으며|이며)[,，]?\s*$/;
 
+// 여러 조사를 함께 설명하는 개요 문장(2026-12-21 담당자 의견: 아시아경제 "두 조사는 무선전화 ARS 방식으로 진행됐으며 …",
+// 미디어워치 "두 여론조사에 대한 자세한 내용은 …", 전북중앙 "(기사에 인용된 여론조사들의 상세한 내용은 …)", 한국경제 "기사에서 인용한
+// 여론조사는 … 표본오차는 모두 …"). 이런 문장은 기사 속 조사 모두(두 조사면 그 둘)의 설명이다. 결과 숫자(%)가 끼면 어느 조사 값인지
+// 갈라야 하므로 쓰지 않는다: 문장 속 %는 모두 신뢰수준·표본오차·응답률 숫자여야 하고, 사람 수(○명)가 있으면 안 된다.
+const COMMON_POLLS = /(?:두|세|네|양|모든|각)\s*(?:여론\s*)?조사(?!\s*(?:기관|업체|회사))|(?:여론\s*)?조사들|(?:인용|소개|언급|보도)(?:한|된|하는)\s*(?:각\s*)?(?:여론\s*)?조사(?!\s*(?:기관|업체|회사))/;
+const PAIR_POLLS = /(?:두|양)\s*(?:여론\s*)?조사/;
+const OVERVIEW_CUE = /신뢰\s*수준|표본\s*오차|응답률|±|플러스\s*마이너스/;
+export function sharedOverview(body) {
+  if (!COMMON_POLLS.test(body) || /\d\s*(?:여\s*)?명/.test(body)) return null;
+  for (const m of body.matchAll(/\d+(?:\.\d+)?\s*(?:%|퍼센트)/g)) {
+    const before = body.slice(Math.max(0, m.index - 20), m.index), after = body.slice(m.index + m[0].length, m.index + m[0].length + 8);
+    if (!OVERVIEW_CUE.test(before) && !/^\s*(?:의\s*)?신뢰\s*수준/.test(after)) return null;
+  }
+  return PAIR_POLLS.test(body) ? "pair" : "all";
+}
+
 const looseName = name => [...name].map(ch => ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s*");
 
 /** 등록현황에서 이 조사를 구분할 특징을 읽는다. */
@@ -139,6 +155,21 @@ function sentenceMarkers(text, sentence, markers, previousOwners) {
       return [{ at: listed[0].at, owners }, ...inside.filter(m => m.at >= at)];
     }
   }
+  // "뉴스토마토·천지일보 의뢰 여론조사에서"(2026-12-21 아시아경제): 조사마다 다른 이름을 ·/와로 나란히 적고 바로 '의뢰'가 오면
+  // 그 의뢰자 표기는 나열된 조사 모두의 것이다. '의뢰' 뒤부터는 예전처럼 어느 조사인지 모름이다(숫자는 '각각' 규칙이 나눈다).
+  const singles = inside.filter(m => m.owners?.size === 1);
+  for (let i = 0; i < singles.length - 1; i++) {
+    let j = i;
+    while (j + 1 < singles.length && /^\s*(?:[·ㆍ,]|와|과|및)\s*$/.test(text.slice(singles[j].end, singles[j + 1].at))) j++;
+    const tail = /^\s*(?:공동\s*)?의뢰/.exec(text.slice(singles[j].end));
+    const listed = singles.slice(i, j + 1);
+    if (j > i && tail && new Set(listed.map(m => [...m.owners][0])).size === listed.length) {
+      const owners = shared(listed.map(m => [...m.owners][0]));
+      const after = singles[j].end + tail[0].length;
+      return [...inside.filter(m => m.at < listed[0].at), { at: listed[0].at, owners }, { at: after, owners: null }, ...inside.filter(m => m.at >= after)].sort((a, b) => a.at - b.at);
+    }
+    i = j;
+  }
   for (const m of body.matchAll(SHARED_WORDS)) {
     const end = m.index + m[0].length;
     const owners = previousOwners.size === 2 && SHARED_AFTER.test(body.slice(end)) ? shared(previousOwners) : null;
@@ -147,7 +178,7 @@ function sentenceMarkers(text, sentence, markers, previousOwners) {
   return inside.sort((a, b) => a.at - b.at);
 }
 
-function buildRanges(text, sentences, markers) {
+function buildRanges(text, sentences, markers, appearing = new Set(), everyone = appearing) {
   const ranges = [];
   const push = (start, end, owners) => { if (end > start) ranges.push({ start, end, owners }); };
   let owners = null, cursor = 0, paragraph = null;
@@ -161,6 +192,16 @@ function buildRanges(text, sentences, markers) {
       paragraphOwners = new Set();
     }
     push(cursor, sentence.start, owners);
+    const overview = sharedOverview(text.slice(sentence.start, sentence.end));
+    const pool = overview === "pair" ? [appearing, paragraphOwners, previousParagraphOwners].find(set => set.size === 2)
+      : overview === "all" && everyone.size >= 2 ? everyone : null;
+    if (pool) {
+      // 개요 문장은 그 조사들 모두의 것이다. 다음 문장은 예전처럼 어느 조사인지 모름에서 시작한다.
+      ranges.push({ start: sentence.start, end: sentence.end, owners: shared(pool), overview: true });
+      owners = null;
+      cursor = sentence.end;
+      continue;
+    }
     const previousOwners = owners?.size > 1 && owners.shared ? owners : paragraphOwners.size >= 2 ? paragraphOwners : previousParagraphOwners;
     const inside = sentenceMarkers(text, sentence, markers, previousOwners);
     let from = sentence.start;
@@ -254,7 +295,8 @@ export function surveySpans(text, own, siblings = []) {
     return { active: true, single, at: () => single, mayBeOwn: () => single === "own", ownText: single === "own" ? text : blank(text), identify, others };
   }
   if (!appearing.size) return { active: true, single: null, at: () => "unclear", mayBeOwn: () => true, ownText: blank(text), identify, others };
-  const ranges = buildRanges(text, sentences, markers);
+  // '인용된 여론조사들'·'각 여론조사'는 함께 넣은 조사 모두에 해당한다(기사에 이름이 그림에만 나온 조사 포함).
+  const ranges = buildRanges(text, sentences, markers, appearing, new Set(surveys.map((_, k) => k)));
   const respective = respectiveOwners(text, sentences, markers);
   const at = index => respective.has(index) ? (respective.get(index) === 0 ? "own" : "other")
     : ownerOf(ranges.find(range => index >= range.start && index < range.end)?.owners);
@@ -267,5 +309,7 @@ export function surveySpans(text, own, siblings = []) {
   // 함께 말한 문단은 ownText에서 지워지는데, 그 문단의 이번 조사 숫자(37.2% 등)를 AI에 물으면 앞뒤 글이 빈칸이라 엉뚱한 표를 고른다.
   // 그래서 다른 조사로 정해진 구간만 지우고 섞인 구간은 남긴다. 묻는 숫자는 여전히 이번 조사 숫자뿐이고, 값은 프로그램이 이번 PDF에서 다시 확인한다.
   const askText = ranges.map(({ start, end, owners }) => ownerOf(owners) === "other" ? blank(text.slice(start, end)) : text.slice(start, end)).join("");
-  return { active: true, single: null, at, mayBeOwn, ownText, askText, identify, others };
+  // 여러 조사 공통 개요 문장 안인가(숫자 대조에서 '바로 앞 다른 조사' 판단을 건너뛰고, 값이 다르면 빨강 대신 회색).
+  const sharedAt = index => Boolean(ranges.find(range => index >= range.start && index < range.end)?.overview);
+  return { active: true, single: null, at, mayBeOwn, ownText, askText, identify, others, sharedAt, respectiveAt: index => respective.has(index) };
 }

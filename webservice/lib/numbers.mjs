@@ -851,6 +851,8 @@ function methodologyField(text, sentence, number, numbers, multiSurvey = false) 
     // "부정평가자 540명을 대상으로 이유를 물은 결과"(2026-12-13 톱스타뉴스 17400)도 같다.
     if (/(?:지지층|지지자|성향층|무당층|평가자|응답자\s*중)\s*(?:의|에서|에서는)?\s*$/.test(near)) return null;
     if (/전국\s*$/.test(near) && /^\s*[/|·]\s*(?:표본\s*오차|오차\s*범위|응답률|접촉률)/.test(after)) return "sample";
+    // "리얼미터(10~11일, 1012명, 무선 ARS, 응답률 2.8%)"(2026-12-21 한국경제): 조사 개요 괄호 속 '날짜, ○명, 방법·응답률'의 ○명은 표본 수다.
+    if (/\(\s*[^()]{0,12}\d{1,2}\s*[~～∼〜\-–]\s*\d{1,2}\s*일\s*[,·]\s*$/.test(tail) && /^\s*[,·][^()]{0,30}(?:ARS|자동\s*응답|전화|면접|응답률)/i.test(after)) return "sample";
     // 여러 조사 기사의 "같은 기간 1007명에게 물은 ARS 조사"(2026-11-23). 조사 1개 기사의 판정은 바꾸지 않는다.
     if (multiSurvey && /^\s*에게\s*(?:물|질문|조사)/.test(after)) return "sample";
     // "전국 만 18세 이상 1천7명에게"(2026-12-07 청년일보 17393): 성인 전체를 뜻하는 '만 18세 이상'도 표본 수 표지다.
@@ -1454,6 +1456,10 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // "국민 10명 중 6명"은 비율을 풀어 쓴 표현이라 결과표 칸과 대조할 수치가 아니다(표시하지 않음).
     if (number.unit === "명" && (/^\s*(?:중|가운데)/.test(articleText.slice(number.index + number.raw.length, number.index + number.raw.length + 4))
       || /\d\s*명\s*(?:중|가운데)\s*$/.test(articleText.slice(Math.max(0, number.index - 12), number.index)))) return;
+    // "원외 당협위원장 81명도 … 기자회견을 열고"(2026-12-21 한국경제): 직함 바로 뒤 사람 수는 여론조사 응답자가 아니다.
+    // 조사 대상일 수 있는 낱말(당원·주민·학생 등)은 넣지 않고, 문장에 조사·응답·대상 이야기가 있으면 그대로 둔다.
+    if (number.unit === "명" && /(?:위원장|위원|의원|장관|단체장|교수|변호사|기자|관계자|선수|직원)들?\s*(?:등\s*)?$/.test(articleText.slice(sentence.start, number.index))
+      && !/조사|응답|대상|표본|설문/.test(articleText.slice(sentence.start, sentence.end))) return;
     const surveyScope = surveys?.at(number.index) || "own";
     if (surveyScope === "other") return push({}); // 조사 범위에 따라 비해당으로 표시되며 대조 근거로도 쓰지 않는다.
     let field = methodologyField(articleText, sentence, number, numbers, Boolean(surveys?.active));
@@ -1522,7 +1528,9 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const methodSurvey = field && field !== "sample" && field !== "confidence" ? surveyOfMethodNumber(articleText, sentences, sentenceIndex, number, registration) : null;
     // 바로 앞에 나온 표본 수가 기간이 다른 조사의 표본(2026-12-05 QA 민주신문 17383: "23~27일 … 2504명" 문단 뒤
     // "(… 95% 신뢰수준에 ±2.0%p. 응답률 2.9%.)")이면, 그 뒤 조사 설명 수치는 그 조사 것이다. 값이 우연히 같아도 초록 금지.
-    if (field && field !== "sample" && otherSurveyCited && methodSurvey !== "own") {
+    // 여러 조사 공통 개요 문장("기사에서 인용한 여론조사는 … 표본오차는 모두 ±3.1%포인트", 2026-12-21)은 앞 조사 것이 아니라 모두의 것이다.
+    const sharedLine = Boolean(surveys?.sharedAt?.(number.index));
+    if (field && field !== "sample" && otherSurveyCited && methodSurvey !== "own" && !sharedLine) {
       const lastSample = numbers.filter(n => n.unit === "명" && n.value >= 100 && n.index < number.index).at(-1);
       // 그 사이에 이번 조사 이름이 다시 나오면("리서치뷰 조사는 … 응답률은 2.1%") 이번 조사 설명이다.
       const between = lastSample && squeeze(articleText.slice(sentences[sentenceAt(lastSample.index)].end, number.index));
@@ -1533,13 +1541,13 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       }
     }
     // "두 조사 모두 … ±3.1%p다"(2026-12-02 17385)처럼 두 조사에 공통인 문장은 이번 조사 설명이기도 하다.
-    const otherBlock = field && field !== "confidence" && !(sentenceIndex >= 0 && COMMON_SURVEYS.test(sentenceText))
+    const otherBlock = field && field !== "confidence" && !sharedLine && !(sentenceIndex >= 0 && COMMON_SURVEYS.test(sentenceText))
       && otherSampleBlocks.find(b => number.index >= b.start && number.index < b.end);
     if (otherBlock) {
       return push({ item: `기사 수치(${REGISTRATION_FIELDS[field].label})`, registrationField: field, comparisonReason: "other_survey",
         detail: `표본 ${otherBlock.sample.raw.replace(/\s+/g, "")}인 다른 조사의 설명에 나온 ${REGISTRATION_FIELDS[field].label}입니다(이번 조사는 ${registeredSample}명). 이번 조사 PDF에는 원래 없는 값이라 대조하지 않았습니다.` });
     }
-    if (field && methodSurvey === "other") {
+    if (field && methodSurvey === "other" && !sharedLine) {
       return push({ item: `기사 수치(${REGISTRATION_FIELDS[field].label})`, comparisonReason: "other_survey",
         detail: `기사에 함께 나온 다른 조사의 ${REGISTRATION_FIELDS[field].label}입니다(문장 속 조사 이름으로 판단). 이번 조사 PDF에는 원래 없는 값이라 대조하지 않았습니다.` });
     }
@@ -1570,6 +1578,10 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       const diff = Math.abs(number.value - found.value);
       const pdf = locate(found.raw, "registration");
       const unit = field === "sample" ? "명" : "%";
+      if (diff > tol && sharedLine) {
+        return push({ item: `기사 수치(${label})`, registrationField: field, pdf, expected: `${found.value}${unit}`, difference: diff,
+          detail: `기사가 여러 조사를 함께 '${number.raw.replace(/\s+/g, "")}'로 적었지만 이번 조사 등록현황 ${label}은 ${found.value}${unit}입니다. 기사가 조사마다 다른 값을 하나로 적은 것인지 직접 확인하세요.` });
+      }
       // "지난 조사는 … 500명을 대상으로"처럼 다른 조사의 방법을 설명한 문장이면 빨강 금지(2026-11-21).
       if (diff > tol && field !== "sample" && otherSurveyCited && methodSurvey !== "own") {
         return push({ item: `기사 수치(${label})`, registrationField: field, pdf, expected: `${found.value}${unit}`, difference: diff,
@@ -1799,9 +1811,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       const { rows, columns, titles } = mentions.get(table);
       const rowsBefore = rows.filter(r => r.start >= sStart && r.end <= nPos);
       let row = rowsBefore.at(-1);
-      const ordered = dashRows(articleText, compact, map, sentence, numbers, mentions.get(table), number)
+      let ordered = dashRows(articleText, compact, map, sentence, numbers, mentions.get(table), number)
         || respectiveRows(articleText, compact, map, sentence, numbers, mentions.get(table), number)
         || pairedColumns(articleText, compact, map, sentence, numbers, mentions.get(table), number, table);
+      // "뉴스토마토·천지일보 의뢰 여론조사에서 국민의힘 지지율은 각각 44.1%, 50.1%"(2026-12-21 아시아경제): '각각'이 조사를 나눈 것이면
+      // (조사 구간이 이미 숫자마다 조사를 정함) 집단 수와 맞출 필요가 없다.
+      if (ordered?.ambiguous && surveys?.respectiveAt?.(number.index)) ordered = null;
       if (ordered?.ambiguous) { ambiguousList = true; continue; }
       if (ordered && !ordered.keepRow) row = ordered.row;
       // "서울에서 민주당 지지율이 전국 평균(34%)보다 8%포인트 낮았다"(2026-12-13 시사위크 17400): '전국 평균' 바로 뒤 숫자는 앞에
@@ -2562,6 +2577,11 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       if (!f.article || !f.id?.startsWith("number-") || f.comparisonReason === "other_survey" || f.status === "충족·일치" || f.status === NOT_COMPARABLE) return;
       const at = sentenceAt(f.article.start);
       if (at < 0 || paraState.get(sentences[at].paragraph) !== "other") return;
+      // 한 문단에 여러 조사를 "여론조사공정(13~14일, 1003명 …) … 리얼미터(10~11일, 1012명 …) 조사에서는 45.0%"처럼 이어 적으면
+      // 문단 첫 조사가 아니라 숫자 앞 조사 이름이 정한다(2026-12-21 한국경제 10개 조사). 조사 구간이 이번 조사로 정한 숫자는 두고 간다.
+      // 같은 문장에서 숫자 앞에 마지막으로 나온 표본 수가 이번 조사 표본이면(다른 조사 표본은 그 앞) 이번 조사 숫자로 본다.
+      const lastCount = numbers.filter(n => n.unit === "명" && n.value >= 100 && n.index <= f.article.start && n.index >= sentences[at].start).at(-1);
+      if (surveys?.active && lastCount && lastCount.value === registeredSample && surveys.at(f.article.start) === "own") return;
       const lead = squeeze(articleText.slice(sentences[at].start, f.article.start));
       if (ownForms.some(form => lead.includes(form))) return;
       // "혁신당 지지도는 최근 리얼미터 조사에서 8.5%"처럼 문장이 이번 조사 기관·의뢰자를 직접 말하고 다른 날짜가 없으면 이번 조사 숫자일 수 있다.
@@ -2827,6 +2847,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // 한 문장에 두 조사가 나란히 나와도("혁신당 지지도는 최근 리얼미터 조사에서 8.5%, 코리아정보리서치 조사에서 6.5%",
     // 2026-12-06 천지일보) 조사별 구간(lib/surveys.mjs)이 숫자 바로 앞 표지로 이번 조사라고 정했으면 그 판단을 따른다.
     if (where === "mixed" && f.scope === "own" && surveys?.active) return f;
+    // 여러 조사 공통 개요 문장(2026-12-21)은 앞 문장의 기관 이름을 이어받지 않는다. 값이 다르면 이미 회색이다.
+    if (surveys?.sharedAt?.(f.article.start)) return { ...f, scope: "own" };
     const label = where === "other" ? "다른 조사를 설명하는 문장" : "어느 조사 수치인지 분명하지 않은 문장";
     if (f.status === "수치 불일치" || (f.status === "충족·일치" && where === "other")) {
       return { ...f, scope: where, status: "추가 확인 필요", comparisonReason: "poll_scope_uncertain",
