@@ -136,7 +136,27 @@ export function trimArticleTail(text) {
   const comments = trimComments(trimmed.text);
   const kept = comments.cutAt == null ? trimmed : comments;
   const copyright = trimCopyrightTail(kept.text);
-  return copyright.cutAt == null ? kept : copyright;
+  const done = copyright.cutAt == null ? kept : copyright;
+  const related = trimRelatedTail(done.text);
+  return related.cutAt == null ? done : related;
+}
+
+// 기사 아래 다른 기사 목록의 제목 줄(2026-12-22 뉴시스 17399: "◎공감언론 뉴시스 ijoinon@newsis.com" 뒤 "관련기사 /
+// 민주당 35%, 국민의힘 26%…[NBS]"). 줄 전체가 이 제목일 때만, 앞 글이 공백 빼고 300자 이상이고 %가 있으며
+// 그 줄부터 끝까지 법정 기재사항이 없을 때 자른다(본문 앞·중간 옆 칸의 관련기사는 뒤에 법정 기재사항이 이어져 남는다).
+const RELATED_LINE = /^(?:관련\s*기사|관련\s*뉴스|추천\s*(?:기사|뉴스)|주요\s*(?:기사|뉴스)|인기\s*(?:기사|뉴스)|많이\s*본\s*(?:기사|뉴스)|이\s*시각\s*(?:주요|많이\s*본|인기)\s*(?:기사|뉴스)|함께\s*(?:보면\s*좋은|볼만한|읽으면\s*좋은)\s*(?:기사|뉴스)|최신\s*(?:기사|뉴스))$/;
+function trimRelatedTail(text) {
+  const source = String(text ?? "");
+  for (const m of source.matchAll(/[^\n]+/g)) {
+    if (!RELATED_LINE.test(m[0].trim())) continue;
+    const before = source.slice(0, m.index);
+    if (before.replace(/\s+/g, "").length < 300 || !before.includes("%") || DISCLOSURE.test(source.slice(m.index))) continue;
+    // 바로 아래 줄이 기사 문장('…다.')이면 제목 목록이 아니라 본문이다(2026-12-01 뷰스앤뉴스 시험과 같은 기준).
+    const next = source.slice(m.index + m[0].length).split("\n").map(line => line.trim()).find(Boolean) || "";
+    if (isProse(next)) continue;
+    return { text: before.trimEnd(), cutAt: m.index };
+  }
+  return { text: source, cutAt: null };
 }
 
 // 저작권 줄 뒤의 다른 기사 목록(2026-12-18 이코노미스트 17414: "ⓒ이코노미스트 … 무단 전재 및 재배포 금지" 뒤
