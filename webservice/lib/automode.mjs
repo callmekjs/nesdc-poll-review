@@ -163,6 +163,21 @@ export function cleanArticles(list, limit = AUTO_LIMIT) {
   return out;
 }
 
+/**
+ * 기사 게재 시각(밀리초). 못 읽으면 Infinity(2026-12-22: 최초 공표 글 날짜 확인에 씀).
+ * '2026-10-27 09:00'·'2026.10.27'·RFC 날짜 외에 '2026년 10월 27일'과, 시각이 없을 때 주소 속 날짜('/2026/10/27/'·'202612212808H'처럼 날짜로 시작하는 12자리 이상 숫자)도 읽는다(짧은 기사 번호는 날짜로 보지 않음).
+ */
+export function articleTime(a) {
+  const raw = String(a?.published || "").trim();
+  const direct = Date.parse(raw);
+  if (Number.isFinite(direct)) return direct;
+  const k = /(20\d{2})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일/.exec(raw);
+  if (k) return Date.parse(`${k[1]}-${k[2].padStart(2, "0")}-${k[3].padStart(2, "0")}T12:00:00+09:00`);
+  const u = /\/(20\d{2})\/(\d{2})\/(\d{2})\//.exec(String(a?.url || "")) || /(?<!\d)(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{4,}/.exec(String(a?.url || "").replace(/^[^?]*\/\/[^/]+/, ""));
+  if (u) return Date.parse(`${u[1]}-${u[2]}-${u[3]}T12:00:00+09:00`);
+  return Infinity;
+}
+
 /** _1 매체명과 기사 언론사가 같으면 최초 공표(12개), 아니면 인용(5개). 매체명이 기관 홈페이지면 언론 기사는 모두 인용. */
 const hostOfUrl = u => { try { return new URL(u).hostname.replace(/^(?:www|m|mobile|news)\./, ""); } catch { return null; } };
 

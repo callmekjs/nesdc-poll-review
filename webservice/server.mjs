@@ -15,7 +15,7 @@ import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
 import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, pairInitialWithAi, recheckMissingWithAi, groundedArticleQuote, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
   MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel, fetchResponses } from "./lib/ai.mjs";
-import { articleKey, registrationFacts, findArticlesWithAi, findInitialWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, topicsOf, articleType, autoStrict, inArea, AUTO_LIMIT } from "./lib/automode.mjs";
+import { articleKey, articleTime, registrationFacts, findArticlesWithAi, findInitialWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, topicsOf, articleType, autoStrict, inArea, AUTO_LIMIT } from "./lib/automode.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
 import { labelGrayCauses } from "./lib/graycause.mjs";
@@ -585,19 +585,32 @@ app.post("/api/auto/find", async (req, res) => {
     // 순서(2026-12-15 담당자: "_1의 최초 공표 시점부터 찾아 줘"): 최초 공표 글 → 이번 조사 근거가 분명한 기사를 지정일시부터 게재 시각 순
     // → 근거 약한 기사(해설·칼럼 등) → 지정일시보다 먼저 실린 기사(다른 조사·사전 공표일 수 있어 자동 검토 않고 '사람 확인'). 시각 모르는 AI 후보는 각 무리의 뒤.
     // 전에는 제목에 기관 이름이 있는 기사를 먼저 놓았는데, 네이버가 제목을 잘라('[아경-리…') 최초 기사가 뒤로 밀려 쓰지 않는다.
-    const time = a => Date.parse(a.published) || Infinity;
+    const time = articleTime;
     const designated = facts.designated ? Date.parse(`${facts.designated.replace(" ", "T")}:00+09:00`) : null;
     // 주제가 다른 기사(정당 지지도·차기 대선 후보·차기 총선이 제목·요약에 없음, 2026-12-16 담당자 결정)는 맨 뒤.
     // 결과 보도(공표 항목 보임) → 그 밖 → 사설·칼럼 순(2026-12-16). 근거 약한 기사도 공표 항목이 보이면 약한 기사 중 앞쪽.
     const rank = a => (a.offTopic ? 8 : 0) + (designated && time(a) < designated ? 4 : 0) + (a.weak ? (a.type === "report" ? 2 : 3) : 0) + (a.type === "opinion" ? 0.5 : a.type === "report" ? 0 : 0.25);
     // _1 매체명에 적힌 매체가 최초 공표, 나머지는 인용(담당자 기준). 매체 주소는 _1에 적힌 주소 + AI가 찾은 공식 주소.
     const mediaHosts = initial.map(i => i.domain).filter(Boolean);
+    // 최초 공표 글 날짜 확인(2026-12-22 담당자: 폴리뉴스 조사에서 10월 27일 글이 최초로 나옴): AI가 찾은 글이나 최초 매체의 기사라도
+    // 게재 시각이 지정일시보다 하루 넘게 앞서거나 30일 넘게 뒤면 지난(또는 다른) 회차 글이다 — 최초로 쓰지 않는다.
+    const DAY = 86_400_000;
+    const offWindow = a => Boolean(designated && Number.isFinite(time(a)) && (time(a) < designated - DAY || time(a) > designated + 30 * DAY));
+    // AI가 말한 날짜보다 그 글 화면의 게재 시각(meta article:published_time·datePublished)을 믿는다(AI 토큰 없음, 매체마다 한 번).
+    // AI가 날짜를 안 주거나 잘못 줘도 지난 회차 글을 걸러 낸다. 화면에 시각이 없으면 AI 날짜·주소 속 날짜를 쓴다.
+    await Promise.all(initial.map(async i => { if (i.article) { const at = await pagePublished(i.article.url); if (at && Number.isFinite(Date.parse(at))) i.article.published = at; } }));
+    for (const i of initial) if (i.article && offWindow(i.article)) {
+      i.error = `AI가 찾은 최초 공표 글(${String(i.article.published).slice(0, 10)})이 지정일시(${facts.designated})와 맞지 않아 뺐습니다: ${i.article.url}`;
+      i.article = null;
+    }
     const initialArticles = initial.map(i => i.article).filter(Boolean);
     // 지역 조사(2026-12-16 17406)면 AI가 찾은 인용 기사도 제목·근거에 지역 이름이 있어야 한다(최초 공표 글은 그대로).
     const merged = mergeArticles(initialArticles, naver.articles, ai.articles.filter(a => inArea(facts, `${a.title || ""} ${a.evidence || ""}`, a.title || "")));
     const articles = merged.filter(a => !reviewedKeys.has(sameUrl(a.url)))
       .map(a => ({ ...a, kind: guessKind(facts, a, mediaHosts) }))
       .map(a => ({ ...a, early: Boolean(designated && a.source !== "ai" && a.source !== "initial" && time(a) < designated) }))
+      // 최초 매체의 기사라도 날짜가 지정일시와 멀면(지난 회차) 최초 공표로 앞에 두지 않고 인용 후보로 돌린다(지정일시 전이면 위 '지정일시 전' 표시).
+      .map(a => a.kind === "initial" && offWindow(a) ? { ...a, kind: "citation", pastInitial: true } : a)
       // 최초 공표 글은 등록된 조사 그 자체라 주제로 거르지 않는다.
       .map(a => { const topics = a.kind === "initial" ? [] : topicsOf(a.title, a.evidence); return { ...a, topics, type: a.kind === "initial" ? "" : articleType(a.title, a.evidence), ...(strict && a.kind !== "initial" && !topics.length ? { offTopic: true } : {}) }; })
       .sort((a, b) => (a.kind === "initial" ? 0 : 1) - (b.kind === "initial" ? 0 : 1) || rank(a) - rank(b) || time(a) - time(b));
@@ -620,6 +633,22 @@ async function downloadPdf(url) {
     return { name: decodeURIComponent(new URL(current).pathname.split("/").pop() || "initial.pdf").slice(0, 120), raw };
   }
   throw new Error("주소 이동이 너무 많습니다.");
+}
+// 글 화면의 게재 시각(2026-12-22 최초 공표 글 날짜 확인). 공개 주소만(리다이렉트도 단계마다 검사), 앞부분 300KB만 읽는다. 못 읽으면 "".
+async function pagePublished(url) {
+  try {
+    let current = await assertPublicUrl(url), response = null;
+    for (let hop = 0; hop <= 5; hop++) {
+      response = await fetch(current, { redirect: "manual", signal: AbortSignal.timeout(15000), headers: { "user-agent": "Mozilla/5.0 (compatible; poll-review)" } });
+      if (response.status >= 300 && response.status < 400 && response.headers.get("location")) { current = await assertPublicUrl(new URL(response.headers.get("location"), current).href); response = null; continue; }
+      break;
+    }
+    if (!response?.ok) return "";
+    const html = (await response.text()).slice(0, 300_000);
+    return (/<meta[^>]+property=["']article:published_time["'][^>]*content=["']([^"']+)["']/i.exec(html)
+      || /<meta[^>]+content=["']([^"']+)["'][^>]*property=["']article:published_time["']/i.exec(html)
+      || /"datePublished"\s*:\s*"([^"]+)"/.exec(html))?.[1]?.slice(0, 40) || "";
+  } catch { return ""; }
 }
 // 최초 공표 기사 읽기(2026-12-16, lib/initialcompare.mjs): 기사 주소와 같은 방법으로 본문을 읽고, 같은 주소는 1시간 재사용한다
 // (자동 모드에서 수십 건이 같은 최초 공표 기사를 기준으로 쓴다). 못 읽으면 { url, error }.
