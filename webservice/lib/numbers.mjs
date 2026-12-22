@@ -3111,6 +3111,9 @@ const PART_DAYS = { 초: [1, 10], 초순: [1, 10], 중: [11, 20], 중순: [11, 2
 const MONTH_NEAR = /(?:(20\d{2})\s*년\s*|(올해|지난해|작년)\s*)?(?:지난\s*)?(\d{1,2})\s*월\s*(초순|중순|하순|초|중|말)?(?:\s*(\d{1,2})\s*일?\s*(?:[~∼～\-–]\s*(\d{1,2}))?\s*일)?([^.%\d]{0,8})$/;
 // "한달 전 조사에서는 찬성 35%"(2026-12-18 폴리뉴스 17414)·"(11월20일 당론 뒤) 나흘 후 조사에서 반대 42%"(시사저널)도 지난 조사다.
 const RELATIVE_NEAR = /(지난\s*달|전월|전달|직전\s*조사|지난\s*조사|직전|(?:한|두|세|네|\d+)\s*(?:달|개월|주|주일|해)\s*전\s*(?:의\s*)?조사|(?:일주일|보름)\s*전\s*(?:의\s*)?조사|(?:하루|이틀|사흘|나흘|닷새|엿새|\d+\s*일)\s*(?:후|뒤)\s*(?:의\s*)?조사)\s*(초순|중순|하순|초|중|말)?([^.%\d]{0,8})$/;
+// "전주(42.1%)"·"지난주 35%"·"전주 41.7%에서"(2026-12-22 담당자 결정: 지난주 값은 연보라). '전주'는 지명(전북 전주)과 겹쳐
+// 숫자 바로 앞에 괄호·'에는·엔·는·은' 정도만 낄 때만 본다("전주보다·전주 대비"는 지난주와 견준 이번 값이라 아니다).
+const WEEK_NEAR = /(?:^|[^가-힣])(전주|지난\s*주)\s*(?:\(|에는|엔|에|는|은)?\s*$/;
 const NOT_PERIOD_GAP = /대비|보다|비해|비교|이후|부터/;
 // "직전 조사와 같은 50%"는 이번 값이 지난번과 같다는 말이다(2026-12-04 연합인포맥스). 월별 줄이 있는 표는 지난 줄과, 없는 표는 이번 값으로 비교한다.
 const SAME_AS_BEFORE = /같은|동일한|똑같은/;
@@ -3118,6 +3121,8 @@ export function articlePeriod(before, own) {
   const ownMonth = own?.dates?.find(d => d.month);
   if (!ownMonth) return null;
   const relative = before.match(RELATIVE_NEAR);
+  const week = before.match(WEEK_NEAR);
+  if (week) return { current: false, relative: "previous", sameAsNow: false, part: null, label: week[1] };
   if (relative && !NOT_PERIOD_GAP.test(relative[3])) return { current: false, relative: "previous", sameAsNow: SAME_AS_BEFORE.test(relative[3]), part: relative[2] || null, label: `${relative[1]}${relative[2] ? ` ${relative[2]}` : ""}` };
   const m = before.match(MONTH_NEAR);
   if (!m || NOT_PERIOD_GAP.test(m[7])) return null;
