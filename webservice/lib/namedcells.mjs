@@ -157,6 +157,9 @@ export function greenNamedCells(findings, statistics, articleText) {
 // "무당층(26%:52%)", "30대(21%·30%)"처럼 이름 없이 짝으로 붙은 숫자는, 바로 옆 숫자가 이미 초록으로 확인한 칸과 같은 표·같은 줄에서
 // 기사 값과 정확히 같은 칸이 딱 하나일 때만 초록으로 한다(옆 칸 자신은 제외). 빨강은 만들지 않는다.
 // 저장 기사 점검에서 같은 문장 안 초록·회색 섞인 회색 276개 가운데 가장 많은 모양이었다.
+// 짝 사이에 뒤 칸 이름이 끼는 꼴("지원론 3.5% vs 심판론 90.3%"): 짝 표시 + 한글 낱말 하나(6글자까지). 짝 줄 확인(②)에서만 쓴다 —
+// 두 값이 한 줄에 함께 있고 그 줄 이름·칸 이름이 문장에 나와야 하므로 낱말 하나 끼는 것은 위험하지 않다.
+const PAIR_NAMED_GAP = /^[\s)）\]’”'"]*(?:vs\.?|대|:|：|·|ㆍ|,|-|–|\/)\s*[‘“'"]?[가-힣]{1,6}[’”'"]?\s*(?:은|는|이|가)?[\s(（\[‘“'"]*$/i;
 const NEIGHBOR_GAP = /^[\s)）\]’”'"]*(?:vs\.?|대|:|：|·|ㆍ|,|-|–|\/|와|과|및|그리고|,\s*부정|,\s*긍정)?[\s(（\[‘“'"]*$/i;
 function greenNeighbors(findings, cells, sentences, cellId) {
   let n = 0;
@@ -192,7 +195,7 @@ function greenNeighbors(findings, cells, sentences, cellId) {
     }
     // ③ 나열(2026-12-22): "조국 9.9%, 국민의힘 이진숙 의원 5.8%, 정청래 5.7%"처럼 같은 문장의 다른 항목들이 이미 한 표의 한 줄로 확인됐으면,
     //    그 줄에서 이 숫자 바로 앞(앞 숫자 뒤부터)에 이름이 나온 칸의 값이 기사 값과 정확히 같을 때만 초록. ('국민의힘'을 집단 줄로 잘못 읽던 경우)
-    const listCell = listRowCell(f, s) || listTableCell(f, s);
+    const listCell = listRowCell(f, s) || listTableCell(f, s) || listColumnCell(f, s);
     if (listCell) { greenAt(f, listCell.cell, listCell.why || `같은 문장의 다른 항목(${listCell.peers})이 확인된 같은 표 '${listCell.cell.row_label || listCell.cell.row}' 줄에서, 숫자 바로 앞 이름의 칸 값이 같습니다.`); n++; continue; }
     if (!nc) continue;
     const value = parseFloat(f.article.quote);
@@ -217,9 +220,15 @@ function greenNeighbors(findings, cells, sentences, cellId) {
   // f와 짝으로 붙은 숫자(앞이나 뒤, 사이에 짝 표시만) 하나를 찾아, 두 값이 모두 있는 (표, 줄)을 고른다.
   function pairRowCell(f, s) {
     const all = findings.filter(g => g !== f && g.article && /^\d+(?:\.\d+)?%$/.test(g.article.quote || "") && g.article.start >= s.start && g.article.start < s.end && !g.outsidePdf && (!g.scope || g.scope === "own"));
-    const mate = all.find(g => { const [a, b] = g.article.start < f.article.start ? [g.article.end, f.article.start] : [f.article.end, g.article.start];
-      return b > a - 1 && b - a <= 14 && NEIGHBOR_GAP.test(text(findings, a, b)); });
+    const gapOf = g => g.article.start < f.article.start ? [g.article.end, f.article.start] : [f.article.end, g.article.start];
+    const mate = all.find(g => { const [a, b] = gapOf(g);
+      return b > a - 1 && b - a <= 16 && (NEIGHBOR_GAP.test(text(findings, a, b)) || PAIR_NAMED_GAP.test(text(findings, a, b))); });
     if (!mate) return null;
+    // 짝 사이에 낱말이 끼었으면(PAIR_NAMED_GAP) 그 낱말은 뒤 숫자의 칸 이름이어야 한다("지원론 3.5% vs 심판론 90.3%").
+    // 다른 낱말이 끼면 짝이 아닐 수 있다(12-22 '기타 2.6%'→추미애 칸, '중도보수(13%)'→한동훈 칸 틀린 초록).
+    const gapText = text(findings, ...gapOf(mate));
+    const gapWord = NEIGHBOR_GAP.test(gapText) ? "" : bare((gapText.match(/[가-힣]{1,6}/) || [""])[0]);
+    const laterIsF = f.article.start > mate.article.start;
     const v = parseFloat(f.article.quote), w = parseFloat(mate.article.quote);
     // "무당(無黨)층"처럼 한자를 괄호로 덧붙인 이름은 한자를 떼고 본다.
     const prefix = squeeze(text(findings, s.start, Math.min(f.article.start, mate.article.start)).replace(/\([\u4e00-\u9fff]+\)/g, ""));
@@ -236,11 +245,37 @@ function greenNeighbors(findings, cells, sentences, cellId) {
       // 두 칸 가운데 하나의 응답 이름(같은 뜻 '긍정·부정' 포함)이 이 문장이나 앞 문장에 나와야 한다("정당 지지율이 각각 35%, 26%"가
       // 경제 전망 표 '서울' 줄의 '대체로 나쁘다 35·좋다 26'에 우연히 맞던 것 막기).
       const other = theirs.find(c => c !== mine[0]);
+      if (gapWord) {
+        const later = laterIsF ? mine[0] : (theirs.length === 1 ? theirs[0] : null);
+        const col = later ? bare(String(later.column_label || later.column || "")) : "";
+        if (!col || !(col === gapWord || (gapWord.length >= 2 && col.includes(gapWord)) || (col.length >= 2 && gapWord.includes(col)))) continue;
+      }
       if (![mine[0], other].some(c => c && columnSaid(win, mine[0].table_title || "", c.column_label || c.column, bare(row)))) continue;
       if (lastAt(prefix, [...rowForms(bare(row)).forms]) < 0) continue;
       hits.set(key, { cell: mine[0], mate, mateCell: theirs.length === 1 && theirs[0] !== mine[0] ? theirs[0] : null });
     }
     return hits.size === 1 ? [...hits.values()][0] : null;
+  }
+  // ㉡ 칸 하나에 집단만 바꿔 나열("긍정 평가는 40대(63%), 50대(54%), … 조국혁신당(76%)"): 같은 문장의 확인된 숫자들이 한 표의 한 열이면,
+  //    그 열에서 이 숫자 바로 앞에 이름이 나온 줄의 칸 값이 정확히 같을 때만.
+  function listColumnCell(f, s) {
+    const peers = greens.filter(g => g !== f && g.article.start >= s.start && g.article.start < s.end && byId.get(cellId(g.pdf)));
+    if (peers.length < 2) return null; // 두 개 이상 확인돼야 '한 열 나열'로 본다
+    const colKeys = new Set(peers.map(g => { const c = byId.get(cellId(g.pdf)); return `${keyOf(c)}|${c.column_label || c.column}`; }));
+    if (colKeys.size !== 1) return null;
+    const [tkey, column] = [...colKeys][0].split(/\|(?=[^|]*$)/);
+    const prior = findings.filter(g => g.article && g.article.end <= f.article.start && g.article.start >= s.start);
+    const from = prior.reduce((m, g) => Math.max(m, g.article.end), s.start);
+    const seg = squeeze(text(findings, from, f.article.start)).replace(/[‘’'“”"]/g, "");
+    if (seg.length < 2) return null;
+    const value = parseFloat(f.article.quote);
+    const colCells = cells.filter(c => keyOf(c) === tkey && (c.column_label || c.column) === column);
+    const named = colCells.filter(c => { const row = bare(String(c.row_label || c.row || "")); return !TOTAL.test(row) && [...rowForms(row).forms].some(form => form.length >= 2 && seg.includes(form)); });
+    const rowsNamed = new Set(named.map(c => c.row_label || c.row));
+    if (rowsNamed.size !== 1) return null;
+    const exact = named.filter(c => matchesDisplayedValue(Number(c.value), value, null));
+    if (exact.length !== 1) return null;
+    return { cell: exact[0], why: `같은 문장의 다른 숫자(${peers.map(g => g.article.quote).slice(0, 3).join("·")})가 확인된 같은 표 '${column}' 열에서, 숫자 바로 앞 줄 이름('${exact[0].row_label || exact[0].row}')의 칸 값이 같습니다.` };
   }
   function listRowCell(f, s) {
     const peers = greens.filter(g => g !== f && g.article.start >= s.start && g.article.start < s.end && byId.get(cellId(g.pdf)));
