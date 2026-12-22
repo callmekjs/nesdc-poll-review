@@ -40,3 +40,22 @@ const c = run("이어 조국 원장 9.9%, 국민의힘 이진숙 의원 5.8%, �
 for (const q of ["9.9%", "5.8%", "5.7%"]) assert.equal(at(c, q)[0].status, "충족·일치", `${q} ${at(c, q)[0].detail}`);
 assert.equal(at(c, "5.8%")[0].pdf.row, "합계");
 console.log("pairs_1222 ok");
+
+// ③ 표가 분야마다 나뉜 나열(갤럽 '분야별 평가 [k/7] 공직인사'): 확인된 '경제 정책' 칸과 같은 칸을, 이름이 나온 분야 표에서 찾는다.
+//    기사 "공직자 인사(人事)" ↔ 표 "공직인사"(한자 풀이·'자' 한 글자 차이), 짝의 뒤 숫자는 앞 숫자의 이름을 쓴다.
+const areaTables = []; let k = 0;
+[["경제 정책", 35, 48], ["대북 정책", 25, 50], ["부동산", 24, 57], ["공직인사", 21, 53]].forEach(([a, good, bad], t) => {
+  for (const [col, v] of [["잘하고있다ⓐ", good], ["잘못하고있다ⓑ", bad], ["의견유보", 100 - good - bad]])
+    areaTables.push({ ...cell(`분야별 평가 [${t + 1}/7] ${a}`, "전체", col, v, 17 + t, k++), table_id: `${17 + t}:0` });
+});
+const ar = run("그 결과 경제 정책은 35%가 '잘하고 있다', 48%가 '잘못하고 있다'라고 답했고, 대북 25%:50%, 부동산 24%:57%, 공직자 인사(人事) 21%:53%로 나타났다.", { table_values: areaTables });
+for (const [q, title] of [["25%", "대북"], ["50%", "대북"], ["24%", "부동산"], ["57%", "부동산"], ["21%", "공직인사"], ["53%", "공직인사"]]) {
+  const f = at(ar, q)[0];
+  assert.equal(f.status, "충족·일치", `${q} ${f.detail}`);
+  assert.ok(f.pdf.table.includes(title), `${q} ${f.pdf.table}`);
+}
+// 이름 표기: 표 '경제/민생' ↔ 기사 "경제와 민생", 표 '이외인물모름' ↔ 기사 "이외 인물 및 모름".
+const reason = { table_values: [cell("긍정 평가 이유", "전체", "외교", 29, 11, 1), cell("긍정 평가 이유", "전체", "경제/민생", 10, 11, 2), cell("긍정 평가 이유", "전체", "전반적으로잘한다", 7, 11, 3)] };
+const rs = run("긍정 평가 이유는 외교(29%), 경제와 민생(10%), 전반적으로 잘한다(7%) 순으로 나타났다.", reason);
+assert.equal(at(rs, "10%")[0].status, "충족·일치", at(rs, "10%")[0].detail);
+console.log("pairs_1222 area ok");

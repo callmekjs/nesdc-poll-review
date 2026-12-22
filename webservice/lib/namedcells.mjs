@@ -8,7 +8,7 @@
 // 예: "권역별 긍정·부정평가는 서울 31.6%·67.9%, 인천·경기 36.5%·62.9%", "중도층에서는 민주당 46.8%, 국민의힘 34.3%".
 // 집계(scripts/gray-causes.mjs)에서 이런 숫자가 'AI가 다른 칸을 고름·못 고름'에 132개 있었다. AI보다 먼저 돌려 AI에게 묻는 숫자도 줄인다.
 import { matchesDisplayedValue } from "../../engine/rules.mjs";
-import { cellNamedIn, columnForms, rowForms, segments, squeeze } from "./numbers.mjs";
+import { cellNamedIn, columnForms, joinForms, rowForms, segments, squeeze } from "./numbers.mjs";
 
 const ELIGIBLE = new Set(["unresolved_cell", "ambiguous_cell", "ambiguous_group_list", "ambiguous_question",
   "unresolved_response", "cell_location_unverified", "cell_connection_uncertain",
@@ -189,8 +189,8 @@ function greenNeighbors(findings, cells, sentences, cellId) {
     }
     // ③ 나열(2026-12-22): "조국 9.9%, 국민의힘 이진숙 의원 5.8%, 정청래 5.7%"처럼 같은 문장의 다른 항목들이 이미 한 표의 한 줄로 확인됐으면,
     //    그 줄에서 이 숫자 바로 앞(앞 숫자 뒤부터)에 이름이 나온 칸의 값이 기사 값과 정확히 같을 때만 초록. ('국민의힘'을 집단 줄로 잘못 읽던 경우)
-    const listCell = !nc || true ? listRowCell(f, s) : null;
-    if (listCell) { greenAt(f, listCell.cell, `같은 문장의 다른 항목(${listCell.peers})이 확인된 같은 표 '${listCell.cell.row_label || listCell.cell.row}' 줄에서, 숫자 바로 앞 이름의 칸 값이 같습니다.`); n++; continue; }
+    const listCell = listRowCell(f, s) || listTableCell(f, s);
+    if (listCell) { greenAt(f, listCell.cell, listCell.why || `같은 문장의 다른 항목(${listCell.peers})이 확인된 같은 표 '${listCell.cell.row_label || listCell.cell.row}' 줄에서, 숫자 바로 앞 이름의 칸 값이 같습니다.`); n++; continue; }
     if (!nc) continue;
     const value = parseFloat(f.article.quote);
     const same = cells.filter(c => keyOf(c) === keyOf(nc) && (c.row_label || c.row) === (nc.row_label || nc.row) && cellId(c) !== cellId(nc)
@@ -255,6 +255,35 @@ function greenNeighbors(findings, cells, sentences, cellId) {
     const distinct = new Map(exact.map(c => [`${c.column_label || c.column}|${c.value}`, c]));
     if (distinct.size !== 1 || new Set(named.map(c => c.column_label || c.column)).size !== 1) return null; // 이름이 칸 하나만 가리킬 때
     return { cell: [...distinct.values()][0], peers: peers.map(g => g.article.quote).slice(0, 3).join("·") };
+  }
+  // ④ 표가 항목마다 나뉜 나열(갤럽 '분야별 평가 [k/7] 공직인사'·기관별 신뢰도 표): 같은 문장에서 확인된 숫자들의 표와 같은 칸 이름(줄·열)을
+  //    가진 다른 표 가운데, 제목의 항목 이름이 이 숫자 바로 앞에 나온 표가 하나뿐이고, 그 표의 같은 줄·같은 열 칸 값이 정확히 같을 때만.
+  function listTableCell(f, s) {
+    const peers = greens.filter(g => g !== f && g.article.start >= s.start && g.article.start < s.end && byId.get(cellId(g.pdf)));
+    if (!peers.length) return null;
+    const peerCells = peers.map(g => byId.get(cellId(g.pdf)));
+    const slots = new Set(peerCells.map(c => `${c.row_label || c.row}|${c.column_label || c.column}`));
+    const peerTables = new Set(peerCells.map(keyOf));
+    // 짝의 뒤 숫자("대북 25%:50%"의 50%)는 앞 숫자 앞의 이름을 함께 쓴다.
+    const prior = findings.filter(g => g.article && g.article.end <= f.article.start && g.article.start >= s.start).sort((a, b) => a.article.end - b.article.end);
+    let from = prior.length ? prior[prior.length - 1].article.end : s.start;
+    if (prior.length && NEIGHBOR_GAP.test(text(findings, from, f.article.start))) from = prior.length > 1 ? prior[prior.length - 2].article.end : s.start;
+    const seg = squeeze(text(findings, from, f.article.start)).replace(/[‘’'“”"]/g, "");
+    if (seg.length < 2) return null;
+    const value = parseFloat(f.article.quote);
+    const byTable = new Map();
+    for (const c of cells) { if (peerTables.has(keyOf(c))) continue; const k = keyOf(c); if (!byTable.has(k)) byTable.set(k, []); byTable.get(k).push(c); }
+    const named = [];
+    for (const [, list] of byTable) {
+      const subject = squeeze(String(list[0].table_title || "").replace(/^.*\]\s*/, "")).replace(/(?:정책|신뢰도|평가)$/, "");
+      if (subject.length < 2 || subject === squeeze(list[0].table_title || "")) continue; // '[k/n] 항목' 꼴 제목만
+      if (![subject, ...joinForms(subject)].some(form => seg.includes(form))) continue;
+      named.push(list);
+    }
+    if (named.length !== 1) return null;
+    const hit = named[0].filter(c => slots.has(`${c.row_label || c.row}|${c.column_label || c.column}`) && matchesDisplayedValue(Number(c.value), value, null));
+    const distinct = new Map(hit.map(c => [`${c.column_label || c.column}|${c.value}`, c]));
+    return distinct.size === 1 ? { cell: [...distinct.values()][0], why: `같은 문장의 다른 항목(${peers.map(g => g.article.quote).slice(0, 3).join("·")})이 확인된 표와 같은 칸 구성의 표 가운데, 숫자 바로 앞에 이름이 나온 표의 같은 칸 값이 같습니다.` } : null;
   }
   function rowsOf() {
     if (rowsOf.cache) return rowsOf.cache;

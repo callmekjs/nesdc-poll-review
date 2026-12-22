@@ -21,10 +21,22 @@ export const TOTAL_ROW_LABELS = ["전체", "합계", "계", "총계", "Total", "
 const SKIP_CHAR = /[\s·・ㆍ/]/;
 const DASH_CHAR = /[～∼〜–—\-]/; // "18∼29세"(연합뉴스)처럼 물결표 모양이 다른 글자도 같은 범위 표시다
 
+// "공직자 인사(人事)"·"무당(無黨)층"처럼 한글 낱말 뒤에 괄호로 덧붙인 한자 풀이는 이름 비교 때 없는 글자로 본다(2026-12-22 담당자:
+// 한 문장에서 '대북 25%:50%'는 맞는데 '공직자 인사(人事) 21%:53%'만 못 읽던 원인).
+const HANJA_GLOSS = /(?<=[가-힣])\([\u4e00-\u9fff]{1,6}\)/g;
+function glossMask(text) {
+  const mask = new Uint8Array(text.length);
+  for (const m of text.matchAll(HANJA_GLOSS)) mask.fill(1, m.index, m.index + m[0].length);
+  return mask;
+}
+
 export function squeeze(value) {
+  const text = String(value ?? "");
+  const mask = text.includes("(") ? glossMask(text) : null;
   let out = "";
-  for (const ch of String(value ?? "")) {
-    if (SKIP_CHAR.test(ch)) continue;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (SKIP_CHAR.test(ch) || mask?.[i]) continue;
     out += DASH_CHAR.test(ch) ? "~" : ch;
   }
   return out;
@@ -33,9 +45,10 @@ export function squeeze(value) {
 function compactMap(text) {
   let str = "";
   const map = [];
+  const mask = glossMask(text);
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
-    if (SKIP_CHAR.test(ch)) continue;
+    if (SKIP_CHAR.test(ch) || mask[i]) continue;
     str += DASH_CHAR.test(ch) ? "~" : ch;
     map.push(i);
   }
@@ -108,6 +121,18 @@ export function partylessOptions(rowCells) {
   return options;
 }
 
+// 두 낱말을 이은 이름의 다른 표기(2026-12-22 담당자 "한 문장에 하나는 읽고 하나는 못 읽어"): 표 '경제/민생' ↔ 기사 "경제와 민생",
+// 표 '공직인사' ↔ 기사 "공직자 인사". 빗금으로 나눈 두 낱말은 와·과·및으로 이은 말, 빗금 없는 4~8글자 이름은 가운데(앞뒤 2글자 이상)에
+// '자·와·과·및·의' 한 글자가 끼어든 말까지 같은 이름으로 본다. 이름 전체가 그대로 나와야 하므로 낱말 하나만 맞는 일은 없다.
+export function joinForms(name) {
+  const out = new Set();
+  const plain = String(name || "").replace(/\s+/g, "");
+  const parts = plain.split("/");
+  if (parts.length === 2 && parts.every(p => /^[가-힣]{2,6}$/.test(p))) for (const glue of ["", "와", "과", "및"]) out.add(parts[0] + glue + parts[1]);
+  if (/^[가-힣]{4,8}$/.test(plain)) for (let i = 2; i <= plain.length - 2; i++) for (const glue of ["자", "와", "과", "및", "의"]) out.add(plain.slice(0, i) + glue + plain.slice(i));
+  return [...out];
+}
+
 export function columnForms(column) {
   const base = column.replace(/\(.*?\)/g, "").replace(/[+]/g, "");
   const forms = new Set([column, base]);
@@ -125,6 +150,7 @@ export function columnForms(column) {
   // 이유 표 '도덕성문제/본인재판회피' ↔ 기사 "도덕성 문제(16%)": 빗금으로 나눈 부분(4글자 이상)도 그 칸 이름이다.
   if (column.includes("/")) for (const part of column.split("/")) if (part.length >= 4) forms.add(part);
   if (base === "무당층") forms.add("무당(無黨)층");
+  for (const form of joinForms(base)) forms.add(form);
   // 조원씨앤아이 '비적합(합)' ↔ 기사 "부적합 75.8%"(2026-12-17 17409): 부정 접두어(비·부·불)만 다른 같은 말.
   const negated = base.match(/^[비부불](적합|적절|타당|공정|호감)$/)?.[1];
   if (negated) ["비", "부", "불"].forEach(p => forms.add(p + negated));
@@ -2249,7 +2275,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // 갤럽 분야별 평가 표(제목 속 분야 이름)는 문장·앞 문장에 그 분야 이름이 없으면 이 숫자의 표가 아니다(2026-12-04).
     const areaOf = c => String(c.table.title || "").match(/^분야별\s*평가\s*\[\s*\d+\s*\/\s*\d+\s*\]\s*(.+)$/)?.[1];
     const areaText = squeeze(articleText.slice(previousSentence ? previousSentence.start : sentence.start, sentence.end));
-    const unnamedArea = c => { const a = areaOf(c); if (!a) return false; const name = squeeze(a).replace(/정책$/, ""); return !areaText.includes(name) && !(/인사$/.test(name) && areaText.includes("인사")); };
+    const unnamedArea = c => { const a = areaOf(c); if (!a) return false; const name = squeeze(a).replace(/정책$/, ""); return !areaText.includes(name) && !joinForms(name).some(form => areaText.includes(form)) && !(/인사$/.test(name) && areaText.includes("인사")); };
     // "직전 조사와 같은 34.0%": 월별 줄이 있는 표(지난 줄과 비교)가 있으면 그것을 쓴다(2026-12-03 리서치뷰 17388 초록 유지).
     if (pastPeriod?.sameAsNow && chosen.some(c => c.rowSource === "period")) chosen = chosen.filter(c => c.rowSource === "period");
     const orderedCandidates = chosen.filter(c => c.columnVia === "ordered");
