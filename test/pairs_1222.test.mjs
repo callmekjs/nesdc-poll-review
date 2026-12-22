@@ -59,3 +59,17 @@ const reason = { table_values: [cell("긍정 평가 이유", "전체", "외교",
 const rs = run("긍정 평가 이유는 외교(29%), 경제와 민생(10%), 전반적으로 잘한다(7%) 순으로 나타났다.", reason);
 assert.equal(at(rs, "10%")[0].status, "충족·일치", at(rs, "10%")[0].detail);
 console.log("pairs_1222 area ok");
+
+// ④ "李대통령 지지율 43%…부정평가 48%": 대통령 국정 평가 표 / 전체 / 긍정·부정 칸(같은 값이 정책 평가 표에도 있어 회색이던 것).
+const nbs = { table_values: [cell("국정운영 평가", "전체", "잘하고있다", 43, 8, 1), cell("국정운영 평가", "전체", "잘못하고있다", 48, 8, 2),
+  cell("주요 정책 과제 평가 - 대북 정책", "전체", "잘하고있다", 43, 9, 3), cell("주요 정책 과제 평가 - 대북 정책", "전체", "잘못하고있다", 48, 9, 4),
+  cell("정당 지지도", "전체", "더불어민주당", 35, 10, 5), cell("정당 지지도", "전체", "국민의힘", 26, 10, 6)] };
+const nb = run("李대통령 지지율 43%…부정평가 2주전보다 3%p 오른 48%[NBS]", nbs);
+assert.equal(at(nb, "43%")[0].status, "충족·일치", at(nb, "43%")[0].detail);
+assert.equal(at(nb, "43%")[0].pdf.table, "국정운영 평가");
+assert.equal(at(nb, "48%")[0].pdf?.column, "잘못하고있다", at(nb, "48%")[0].detail);
+// 어림 표현("40%선 붕괴")은 칸 값과 맞춰 보지 않는다.
+const edge = run("이재명 대통령 국정지지율 40%선이 10주 만에 다시 붕괴됐다.", { table_values: [cell("국정운영 평가", "전체", "잘하고있다", 40, 8, 1)] });
+assert.notEqual(at(edge, "40%")[0].approvalCell, true);
+assert.ok(!/국정 평가 표 전체 줄/.test(at(edge, "40%")[0].detail || ""));
+console.log("pairs_1222 approval ok");

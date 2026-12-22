@@ -176,6 +176,9 @@ function greenNeighbors(findings, cells, sentences, cellId) {
     const nc = near && byId.get(cellId(near.pdf));
     // ② 짝 두 값이 한 줄에 함께 있는 표 줄(줄 이름이 이 문장의 숫자 앞에 나옴)이 딱 하나면 그 줄. "무당층은 긍·부정이 26% 대 52%"의 26%가
     //    값이 우연히 같은 정당 지지도 표(전체/무당층 26%)로 초록이 되어 ①로는 52%를 못 찾던 경우(17392 갤럽).
+    // ⓪ "李 지지율 35.3%"·"이 대통령 국정지지도 43%"·"(대통령 …) 부정평가 61.5%": 대통령 국정 평가 표 / 전체 / 긍정·부정 칸.
+    const approval = approvalCell(f, s);
+    if (approval) { greenAt(f, approval.cell, approval.why); n++; continue; }
     const pairCell = pairRowCell(f, s);
     if (pairCell) {
       const { cell, mate, mateCell } = pairCell;
@@ -284,6 +287,42 @@ function greenNeighbors(findings, cells, sentences, cellId) {
     const hit = named[0].filter(c => slots.has(`${c.row_label || c.row}|${c.column_label || c.column}`) && matchesDisplayedValue(Number(c.value), value, null));
     const distinct = new Map(hit.map(c => [`${c.column_label || c.column}|${c.value}`, c]));
     return distinct.size === 1 ? { cell: [...distinct.values()][0], why: `같은 문장의 다른 항목(${peers.map(g => g.article.quote).slice(0, 3).join("·")})이 확인된 표와 같은 칸 구성의 표 가운데, 숫자 바로 앞에 이름이 나온 표의 같은 칸 값이 같습니다.` } : null;
+  }
+  function approvalCell(f, s) {
+    // 숫자 바로 앞 구간(앞 숫자 끝부터). 앞 숫자가 변화폭(%p·포인트)이면 그 앞까지 본다("지지율이 1.0%p 하락해 35.3%").
+    const prior = findings.filter(g => g.article && g.article.end <= f.article.start && g.article.start >= s.start).sort((a, b) => a.article.end - b.article.end);
+    let i = prior.length - 1;
+    while (i >= 0 && /(?:%p|%포인트|포인트|p)$/i.test(prior[i].article.quote || "") ) i--;
+    const from = i >= 0 ? prior[i].article.end : s.start;
+    const seg = squeeze(text(findings, from, f.article.start)).replace(/[‘’'“”"\[\]]/g, "");
+    // 어림 표현("40%선 붕괴"·"30%대")은 칸 값과 맞춰 보지 않는다.
+    if (/^\s*(?:선|대|안팎|가량|정도|내외|이상|이하|미만|초과|넘|초반|중반|후반|붕괴|아래|위|까지)/.test(text(findings, f.article.end, f.article.end + 6))) return null;
+    const POS = /(?:(?:李|이재명|이)?대통령(?:의)?(?:국정)?(?:수행)?(?:지지율|지지도|긍정평가|긍정률)|李(?:국정)?(?:지지율|지지도)|국정(?:수행|운영)?(?:지지율|지지도|긍정평가|긍정률))/;
+    const NEG = /(?:부정평가|부정률|부정적평가)/;
+    const posAt = seg.search(POS), negAt = seg.search(NEG);
+    let side = null;
+    if (posAt >= 0 && negAt < 0) side = "pos";
+    else if (negAt >= 0 && posAt < 0) side = "neg";
+    if (!side) return null;
+    // 부정평가는 이 문장이나 앞 문장(제목 포함)에 대통령·국정 말이 있을 때만(정책·인물 평가의 '부정평가'와 구분).
+    if (side === "neg") {
+      const at = sentences.indexOf(s);
+      const win = squeeze(text(findings, sentences[Math.max(0, at - 1)].start, s.end));
+      if (!/李|대통령|국정/.test(win)) return null;
+    }
+    const value = parseFloat(f.article.quote);
+    const colRe = side === "pos" ? /^(?:잘하고있다|잘하고있음|잘함|잘한다|긍정평가|긍정)$/ : /^(?:잘못하고있다|잘못하고있음|잘못함|잘못한다|부정평가|부정)$/;
+    const hits = cells.filter(c => {
+      const title = squeeze(c.table_title || "");
+      if (!/(?:국정|직무)(?:수행|운영)?(?:평가|수행)|국정수행|국정운영평가|직무수행평가/.test(title) || /이유|신뢰|분야|과제|정책|추이|기대|전망/.test(title)) return false;
+      if (!TOTAL.test(bare(String(c.row_label || c.row || "")))) return false;
+      const col = squeeze(c.column_label || c.column || "").replace(/[ⓐⓑ()+＋%]|합/g, "");
+      return colRe.test(col) && matchesDisplayedValue(Number(c.value), value, null);
+    });
+    const distinct = new Map(hits.map(c => [`${keyOf(c)}|${c.column_label || c.column}`, c]));
+    if (distinct.size !== 1) return null;
+    const cell = [...distinct.values()][0];
+    return { cell, why: `숫자 바로 앞의 '${side === "pos" ? "대통령 지지율" : "부정평가"}'는 대통령 국정 평가 표 전체 줄의 '${cell.column_label || cell.column}' 칸이고, 값이 정확히 같은 칸은 이것 하나뿐입니다.` };
   }
   function rowsOf() {
     if (rowsOf.cache) return rowsOf.cache;
