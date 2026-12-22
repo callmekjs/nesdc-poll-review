@@ -43,8 +43,7 @@ async function loadSheetQueue() {
     queue = data.items || [];
     renderQueue();
     renderAlerts(data.alerts || []);
-    $('sheetQueueState').innerHTML = (data.auto ? okText(`자동 기록 켜짐 · 최근 하루 ${data.writtenToday || 0}건 기록`) + ' · ' : '')
-      + (queue.length ? `${data.auto ? '자동으로 못 쓴 기사(본문 못 읽음·연결 실패 등) ' : '기록 대기 '}${queue.length}건` : '기록할 기사가 없습니다.')
+    $('sheetQueueState').innerHTML = (queue.length ? `작성 대기 ${queue.length}건` : '작성할 기사가 없습니다.') + (data.writtenToday ? ` · 최근 하루 ${data.writtenToday}건 작성함` : '')
       + (data.checkError ? ` · ${red('시트에 이미 있는지 확인하지 못했습니다: ' + data.checkError)}` : '');
   } catch (error) { $('sheetQueueState').innerHTML = red('목록을 불러오지 못했습니다: ' + error.message); }
   finally { queueLoading = false; }
@@ -80,7 +79,7 @@ function renderQueue() {
   pickSheetCount();
 }
 const sheetPicks = () => [...$('sheetQueueRows').querySelectorAll('.sheetpick')].filter(b => !b.disabled && b.checked);
-function pickSheetCount() { const n = sheetPicks().length; $('sheetQueueWrite').textContent = `선택한 ${n}건 시트에 기록`; $('sheetQueueWrite').disabled = !n; }
+function pickSheetCount() { const n = sheetPicks().length; $('sheetQueueWrite').textContent = `선택한 ${n}건 시트에 작성`; $('sheetQueueWrite').disabled = !n; }
 $('sheetQueueRows').addEventListener('change', e => {
   if (e.target.classList.contains('sheetpick')) return pickSheetCount();
   const k = e.target.dataset.k, key = e.target.dataset.key;

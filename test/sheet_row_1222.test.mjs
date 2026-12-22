@@ -85,13 +85,13 @@ console.log("sheet_row_1222 ok");
 }
 console.log("sheet_row_1222 golden ok");
 
-// 자동 기록(2026-12-22 담당자 결정): 검토 저장 뒤 autoSheetWrite, 본문 못 읽은 기사는 대기 목록에, 끄기 NESDC_SHEET_AUTO=0
+// 담당자 결정(2026-12-22 최종): 검토가 끝나도 저절로 쓰지 않는다. [작성] 단추 + 확인 창(confirmed:true)을 거친 요청만 쓴다.
 {
   const server2 = readFileSync(new URL("../webservice/server.mjs", import.meta.url), "utf8");
-  assert.match(server2, /res\.json\(results\[0\]\);\s*autoSheetWrite\(results\[0\]\.id\);/);
-  const auto = server2.slice(server2.indexOf("function autoSheetWrite("), server2.indexOf("const humanOnly"));
-  assert.ok(auto.includes('process.env.NESDC_SHEET_AUTO !== "0"') || server2.includes('process.env.NESDC_SHEET_AUTO !== "0"'));
-  assert.ok(auto.includes("sheetLogged(key)") && auto.includes("< 300") && auto.includes("check.found"));
-  assert.doesNotMatch(auto, /action: "remove"/, "자동으로는 절대 지우지 않음");
+  assert.doesNotMatch(server2, /autoSheetWrite|NESDC_SHEET_AUTO/);
+  const appendCalls = [...server2.matchAll(/action: "append"/g)].length;
+  assert.equal(appendCalls, 1, "시트에 쓰는 곳은 writeSheetRow 한 곳뿐");
+  const callers = [...server2.matchAll(/writeSheetRow\(/g)].length;
+  assert.equal(callers, 3, "정의 1 + 단추 경로 2(/api/sheet/write, /api/reviews/:id/sheet-row)");
 }
-console.log("sheet_row_1222 auto ok");
+console.log("sheet_row_1222 button-only ok");

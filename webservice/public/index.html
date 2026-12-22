@@ -60,9 +60,9 @@ button.armed{color:#fff!important;background:#c62828!important;border-radius:4px
 <section class="panel" id="autoPanel" hidden><h2>자동 모드 결과 <small class="muted">자동 검토 · 사람 확인 전</small></h2><div id="autoFacts" class="summary"></div><div class="actions" id="autoPick" hidden style="margin:8px 0"><button type="button" id="autoPickRun" class="primary">고른 기사 검토</button> <button type="button" id="autoPickAll">모두 고르기</button> <button type="button" id="autoPickNone">모두 풀기</button> <span id="autoPickCount" class="muted"></span><br><small class="muted">검토할 기사 왼쪽 칸에 체크한 뒤 [고른 기사 검토]를 누르세요. 고른 기사만 검토하고(AI 비용도 고른 기사만), 다 끝나면 다른 기사를 더 골라 검토할 수 있습니다.</small></div><table><thead><tr><th>고르기</th><th>#</th><th>언론사·기사</th><th>구분</th><th>판정</th><th></th></tr></thead><tbody id="autoRows"></tbody></table></section>
 <section class="panel" id="sheetQueuePanel" hidden><h2>구글 시트 기록 대기 <small class="muted">'공표' 탭 · 최근 3일 검토한 기사</small></h2>
   <div class="actions" style="margin-top:0;flex-wrap:wrap"><button id="sheetQueueLoad">목록 새로 보기</button><button id="sheetQueueAll">모두 고르기</button><button id="sheetQueueNone">모두 풀기</button>
-    <button id="sheetQueueWrite" class="primary" disabled>선택한 0건 시트에 기록</button><span id="sheetQueueState" class="muted"></span></div>
+    <button id="sheetQueueWrite" class="primary" disabled>선택한 0건 시트에 작성</button><span id="sheetQueueState" class="muted"></span></div>
   <div id="sheetAlerts" hidden style="margin:8px 0;padding:8px 10px;border:1px solid #e3c9c9;border-radius:6px;background:#fffafa;font-size:13px"></div>
-  <div class="muted" style="font-size:12px;margin:6px 0">검토가 끝나면 자동으로 기록합니다. 아래는 자동으로 쓰지 못한 기사입니다(직접 확인 뒤 기록). 칸은 직접 고칠 수 있습니다. 동료가 쓰고 있는 줄 아래 빈 줄에 차례로 씁니다. H열(등록번호)은 비워 둡니다. 미비사항에는 누락·불일치·숫자 빨강만 코드로 넣었고, 회색(확인 필요)은 넣지 않았습니다.</div>
+  <div class="muted" style="font-size:12px;margin:6px 0">검토가 끝난 기사가 여기 쌓입니다. 담당자가 고르고 [작성]을 눌러 허락해야만 시트에 적습니다. 칸은 직접 고칠 수 있습니다. 동료가 쓰고 있는 줄 아래 빈 줄에 차례로 씁니다. H열(등록번호)은 비워 둡니다. 미비사항에는 누락·불일치·숫자 빨강만 코드로 넣었고, 회색(확인 필요)은 넣지 않았습니다.</div>
   <div style="overflow:auto"><table id="sheetQueueTable"><thead><tr><th></th><th>B 기사 제목</th><th>E 언론사</th><th>F 공표일</th><th>I 미비사항</th><th>J 비고</th><th>검토 결과</th><th></th></tr></thead><tbody id="sheetQueueRows"></tbody></table></div>
 </section>
 <section class="panel admin-only" id="resultPanel" hidden>
@@ -78,7 +78,7 @@ button.armed{color:#fff!important;background:#c62828!important;border-radius:4px
         <label>I 미비사항</label><input id="sheetCodes" placeholder="예: W, P (없으면 빈칸)"><label>J 비고</label><input id="sheetNote" placeholder="최초 공표면 최초">
       </div>
       <div class="muted" style="margin-top:6px">미비사항은 누락·불일치·숫자 빨강만 코드로 채웠습니다. 회색(확인 필요)은 넣지 않았으니 직접 확인해 고쳐 주세요. 코드: 최초 A의뢰자 B기관 C지역 D일시 E대상 F방법 G표본크기 H선정방법 I응답률 K표본오차 L질문 V무선권고 · 인용 M의뢰자 N기관 O일시 W방법 P여심위참조 · Q기타(사실과 다른 보도 등)</div>
-      <div class="actions" style="margin-top:8px"><button id="sheetWrite" class="primary">시트에 기록</button><span id="sheetResult"></span></div>
+      <div class="actions" style="margin-top:8px"><button id="sheetWrite" class="primary">시트에 작성</button><span id="sheetResult"></span></div>
     </div>
   </div>
   <h2 style="margin-top:15px">검토 결과</h2>
