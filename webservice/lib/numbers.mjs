@@ -833,9 +833,13 @@ const SUBGROUP_SIZE_GAP = /^(?:의|에서|에서는|에서의)?(?:실제)?(?:응
 // 숫자 앞뒤 글자로 조사방법 수치인지 판단한다.
 function methodologyField(text, sentence, number, numbers, multiSurvey = false) {
   const after = text.slice(number.index + number.raw.length, sentence.end);
-  if (/^\s*신뢰\s*수준/.test(after) && number.unit === "%") return "confidence";
+  // "표본오차 95%에 신뢰수준 ±3.1%p"·"표본오차 95%·신뢰수준 ±3.1%p"(2026-12-22 담당자 요청: 낱말 순서를 섞어 쓴 기사)와
+  // "95% 신뢰구간"(갤럽·NBS 설명)도 신뢰수준이다.
+  if (number.unit === "%" && /^\s*(?:에|의|[·,])?\s*신뢰\s*(?:수준|구간)/.test(after)) return "confidence";
   const previousEnd = Math.max(sentence.start, ...numbers.filter(n => n.index < number.index && n.index >= sentence.start).map(n => n.index + n.raw.length));
   const tail = text.slice(previousEnd, number.index).slice(-30);
+  // "신뢰수준 95%에 표본오차는"·"신뢰수준은 95%"처럼 낱말이 숫자 바로 앞에 오는 경우.
+  if (number.unit === "%" && /신뢰\s*수준\s*(?:은|는|이|이며)?\s*$/.test(tail)) return "confidence";
   // "오차범위 밖 26.9%p 앞서"의 %p는 표본오차가 아니라 두 응답의 격차(2026-11-21 에브리뉴스 48877)
   if (number.unit === "%p" && (/±\s*$/.test(tail) || (/오차/.test(tail) && !/오차\s*범위\s*(?:밖|내|안|이내|를|에서)/.test(tail)))) return "margin";
   if (number.unit === "명") {
@@ -2850,6 +2854,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // 여러 조사 공통 개요 문장(2026-12-21)은 앞 문장의 기관 이름을 이어받지 않는다. 값이 다르면 이미 회색이다.
     if (surveys?.sharedAt?.(f.article.start)) return { ...f, scope: "own" };
     const label = where === "other" ? "다른 조사를 설명하는 문장" : "어느 조사 수치인지 분명하지 않은 문장";
+    // 다른 조사 설명 문장의 "95% 신뢰수준"(2026-12-22 담당자 요청): 신뢰수준은 조사마다 95%로 같아서 우연히 초록이 됐다가
+    // 아래에서 회색으로 내려갔다. 값이 다를 때처럼 다른 조사의 값(연보라)으로 둔다.
+    if (where === "other" && f.registrationField === "confidence" && f.status === "충족·일치") {
+      return { ...f, scope: where, status: "추가 확인 필요", comparisonReason: "other_survey", pdf: null, outsidePdf: true,
+        detail: `여러 조사(${scope.others.slice(0, 4).join("·")} 등)를 함께 다룬 기사에서 다른 조사를 설명하는 문장의 신뢰수준입니다. 이번 조사 값이 아니라 대조하지 않았습니다.` };
+    }
     if (f.status === "수치 불일치" || (f.status === "충족·일치" && where === "other")) {
       return { ...f, scope: where, status: "추가 확인 필요", comparisonReason: "poll_scope_uncertain",
         detail: `${f.detail} — 여러 조사(${scope.others.slice(0, 4).join("·")} 등)를 함께 다룬 기사이고 ${label}이라 단정하지 않습니다.` };
