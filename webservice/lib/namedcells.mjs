@@ -149,8 +149,104 @@ export function greenNamedCells(findings, statistics, articleText) {
     stats.green++;
   }
   }
+  stats.joint = greenJointLists(findings, [...tables.values()], sentences, articleText);
   stats.neighbor = greenNeighbors(findings, cells, sentences, cellId);
   return stats;
+}
+
+// 함께 맞는 나열(2026-12-22 밤 실제 검토 12-21~22, "한 문장에 하나는 읽고 하나는 못 읽어" 2단계).
+//  ▲ 나열: "권역별 ▲서울 잘함 33.1%(-3.4%p) 못함 62.7%(+3.7%p) ▲경기인천 잘함 30.1%(…) 못함 66.7%(…)" — ▲ 한 토막마다 줄 이름 하나와
+//          응답 이름·숫자 짝 둘 이상. 규칙은 하나도 못 읽고 AI가 일부만 맞혀 섞였다.
+//  이름 나열: "오세훈21%·한동훈15.3%·장동혁12.9%·김민석10%" — 같은 이름이 여러 표에 있어 표를 못 정했지만 넷이 모두 맞는 표는 하나.
+// 한 토막(▲ 없으면 한 문장)의 '응답 이름 + 숫자' 짝이 한 표 한 줄에서 모두 정확히 맞고(이름이 나온 칸의 값이 다르면 그 줄은 탈락),
+// 그런 (표, 줄)이 딱 하나일 때만 맞은 회색 숫자를 초록으로 한다. ▲ 토막은 둘 이상, 이름 나열은 셋 이상 맞아야 한다. 빨강은 만들지 않는다.
+const POSITIVE_WORD = /잘함|잘한다|잘하고\s*있|긍정/, NEGATIVE_WORD = /못함|잘못한다|잘못하고\s*있|부정/;
+const isPositiveColumn = col => /^(?:긍정(?:평가)?|잘함|잘한다|잘하고있다|잘하는편)(?:\(.*\))?$/.test(bareColumn(col).replace(/\(\d\+\d\)$/, ""));
+const isNegativeColumn = col => /^(?:부정(?:평가)?|못함|잘못함|잘못한다|잘못하고있다|잘못하는편)(?:\(.*\))?$/.test(bareColumn(col).replace(/\(\d\+\d\)$/, ""));
+// 지역 줄 '인천/경기' ↔ 기사 '경기인천'·'경기·인천'처럼 빗금으로 나눈 두 이름의 순서를 바꾼 말도 같은 줄로 본다.
+function rowFormsPlus(row) {
+  const forms = [...rowForms(row).forms];
+  const parts = row.split(/[\/·ㆍ,]/).map(s => s.trim()).filter(Boolean);
+  if (parts.length === 2) for (const sep of ["", "·", "/"]) forms.push(parts[1] + sep + parts[0], parts[0] + sep + parts[1]);
+  return forms;
+}
+function greenJointLists(findings, tables, sentences, articleText) {
+  let n = 0;
+  const pct = f => f.id?.startsWith("number-") && f.article && /^\d+(?:\.\d+)?%$/.test(f.article.quote || "") && !f.outsidePdf && !f.changeKind
+    && (!f.scope || f.scope === "own") && f.status !== "비해당";
+  for (const s of sentences) {
+    const items = findings.filter(f => pct(f) && f.article.start >= s.start && f.article.start < s.end).sort((a, b) => a.article.start - b.article.start);
+    if (items.length < 2 || !items.some(f => f.status === "추가 확인 필요" && ELIGIBLE.has(f.comparisonReason))) continue;
+    const text = articleText.slice(s.start, s.end);
+    const marks = [...text.matchAll(/▲/g)].map(m => s.start + m.index);
+    const units = marks.length >= 2 ? marks.map((m, i) => [m, marks[i + 1] ?? s.end]) : [[s.start, s.end]];
+    for (const [from, to] of units) {
+      const its = items.filter(f => f.article.start >= from && f.article.start < to);
+      const triangle = marks.length >= 2;
+      if (its.length < (triangle ? 2 : 3)) continue;
+      // 숫자마다 이름 글자: 앞 숫자(또는 토막 처음) 뒤부터 이 숫자 앞까지, 괄호 속(증감·사람 수)과 따옴표는 뺀다.
+      const labels = its.map((f, i) => squeeze(articleText.slice(i ? its[i - 1].article.end : from, f.article.start)
+        .replace(/\([^()]*\)/g, " ").replace(/[‘’'“”"▲]/g, "")));
+      const head = triangle ? labels[0] : squeeze(articleText.slice(s.start, its[0].article.start).replace(/[‘’'“”"]/g, ""));
+      const fits = [];
+      for (const t of tables) {
+        // 줄: 토막 머리(첫 숫자 앞)에 나온 이 표의 줄 이름. ▲ 토막은 꼭 있어야 하고, 이름 나열은 없으면 전체 줄.
+        let row = null, rowEnd = -1;
+        for (const r of t.rows) {
+          if (TOTAL.test(bare(r))) continue;
+          const forms = rowFormsPlus(String(r).replace(/[▣◈■□◆◇●○※*]/g, "").trim()).filter(form => form.length >= 2);
+          // ▲ 토막의 줄 이름은 ▲ 바로 뒤에 온다("▲서울 잘함 33.1%": 결과표에 '잘함' 줄(국정 긍정 응답자)이 따로 있어도 줄은 '서울').
+          const end = triangle ? Math.max(-1, ...forms.filter(form => head.startsWith(form)).map(form => form.length)) : lastAt(head, forms);
+          if (end > rowEnd) { row = r; rowEnd = end; }
+        }
+        if (triangle && !row) continue;
+        if (!triangle && row) continue; // 이름 나열은 집단 줄 이름이 끼면 보지 않는다(줄 이름·칸 이름 헷갈림 막기)
+        const rowCells = t.cells.filter(c => row ? (c.row_label || c.row) === row : TOTAL.test(bare(c.row_label || c.row)));
+        if (!rowCells.length) continue;
+        const columns = [...new Set(rowCells.map(c => c.column_label || c.column))].filter(col => !META_COLUMN.test(bareColumn(col)));
+        let ok = true; const hits = [];
+        its.forEach((f, i) => {
+          if (!ok) return;
+          const label = triangle && i === 0 ? labels[0].slice(Math.max(0, rowEnd)) : labels[i];
+          // 이 숫자의 칸: 이름 글자 끝에 가장 가까이 나온 이 줄의 응답 이름(잘함·못함은 긍정·부정 칸).
+          let column = null, end = -1;
+          for (const col of columns) {
+            const forms = columnFormsPlus(col).filter(form => form.length >= 2);
+            let e = lastAt(label, forms);
+            if (e < 0 && isPositiveColumn(col) && POSITIVE_WORD.test(label)) e = label.search(POSITIVE_WORD) + 2;
+            if (e < 0 && isNegativeColumn(col) && NEGATIVE_WORD.test(label)) e = label.search(NEGATIVE_WORD) + 2;
+            if (e > end) { column = col; end = e; }
+          }
+          if (!column) return;
+          const cs = rowCells.filter(c => (c.column_label || c.column) === column);
+          const v = parseFloat(f.article.quote);
+          const same = cs.filter(c => matchesDisplayedValue(Number(c.value), v, null));
+          if (!same.length) { ok = false; return; } // 이름이 나온 칸 값이 다르면 이 줄이 아니다
+          if (new Set(same.map(c => Number(c.value))).size !== 1) { ok = false; return; }
+          hits.push({ f, cell: same[0] });
+        });
+        if (ok && hits.length >= (triangle ? 2 : 3) && hits.length >= its.length - (triangle ? 0 : 1)) {
+          fits.push({ t, row, hits, sig: hits.map(h => `${h.f.article.start}:${h.cell.value}`).join("|") });
+        }
+      }
+      // 같은 값으로 다시 찍힌 표(쪽 넘어 반복)는 하나로 본다.
+      const sigs = new Set(fits.map(x => `${x.row || "전체"}|${x.sig}`));
+      if (sigs.size !== 1) continue;
+      const fit = fits[0];
+      for (const { f, cell } of fit.hits) {
+        if (f.status !== "추가 확인 필요" || !ELIGIBLE.has(f.comparisonReason)) continue;
+        const row = cell.row_label || cell.row, column = cell.column_label || cell.column;
+        Object.assign(f, {
+          status: "충족·일치", namedCell: true, jointList: true, expected: cell.raw, difference: 0, comparisonReason: undefined, ruleDetail: f.detail,
+          pdf: { role: "statistics", page: cell.page, rect: cell.rect, quote: cell.raw, method: "text", table: cell.table_title, tableId: cell.table_id, row, column },
+          detail: `기사 ${f.article.quote} ↔ 결과통계표 ${cell.table_title || "표"} / ${row} / ${column}, ${cell.page}쪽 ${cell.raw} — 일치. `
+            + `같은 ${triangle ? "▲ 토막" : "문장"}의 이름·숫자 ${fit.hits.length}개가 이 표 '${row}' 줄에서 모두 정확히 맞고, 그런 줄은 이 줄 하나뿐입니다.`,
+        });
+        n++;
+      }
+    }
+  }
+  return n;
 }
 
 // 짝 숫자(2026-12-22 담당자 "한 문장에 하나는 제대로 읽고 하나는 못 읽어"): "서울(긍정 32.7% vs 부정 65.7%)과 경기·인천(30.7% vs 65.9%)",
