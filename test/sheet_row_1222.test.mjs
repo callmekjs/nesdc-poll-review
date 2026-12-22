@@ -46,9 +46,6 @@ assert.equal(checkSheetRow({ title: "a\nb", url: "https://a.kr" }).row.title, "a
 
 // 서버: 담당자 확인(confirmed) 없이는 쓰지 않고, 자동 도구(열쇠)로는 쓸 수 없다. 시트 쪽 코드에는 지우기·고치기가 없다.
 const server = readFileSync(new URL("../webservice/server.mjs", import.meta.url), "utf8");
-const route = server.slice(server.indexOf('app.post("/api/reviews/:id/sheet-row"'));
-assert.match(route.slice(0, 400), /req\.feedbackAgent\) return res\.sendStatus\(403\)/);
-assert.match(route.slice(0, 600), /confirmed !== true/);
 assert.ok(server.includes("if (answer.outlet) row.outlet = answer.outlet"));
 const script = readFileSync(new URL("../docs/sheet-apps-script.gs", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, "");
 assert.doesNotMatch(script, /deleteRows|clear\(|clearContent|deleteColumn|insertRow|getRange\([^)]*\)\.setValue\(/);
@@ -56,8 +53,12 @@ assert.doesNotMatch(script, /deleteRows|clear\(|clearContent|deleteColumn|insert
 assert.equal(script.match(/deleteRow\(/g).length, 1);
 const removeFn = script.slice(script.indexOf("function remove("), script.indexOf("function lastDataRow("));
 assert.ok(removeFn.includes("deleteRow(row)") && removeFn.indexOf("A열에 이름이 없어") < removeFn.indexOf("deleteRow(row)") && removeFn.indexOf("방금 쓴 내용과 달라") < removeFn.indexOf("deleteRow(row)"));
-const removeRoute = server.slice(server.indexOf('app.post("/api/reviews/:id/sheet-row/remove"'));
-assert.match(removeRoute.slice(0, 700), /req\.feedbackAgent\) return res\.sendStatus\(403\)[\s\S]*confirmed !== true[\s\S]*sheetWritten\.get/);
+for (const path of ['app.post("/api/sheet/write"', 'app.post("/api/sheet/remove"', 'app.post("/api/reviews/:id/sheet-row"'])
+  assert.match(server.slice(server.indexOf(path), server.indexOf(path) + 200), /if \(!humanOnly\(req, res\)\) return;/, path);
+const human = server.slice(server.indexOf("const humanOnly"), server.indexOf("const humanOnly") + 500);
+assert.ok(human.includes("req.feedbackAgent") && human.includes("confirmed !== true"));
+const removeRoute = server.slice(server.indexOf('app.post("/api/sheet/remove"'));
+assert.match(removeRoute.slice(0, 500), /status='written'[\s\S]*!mine\.already/, "이 서버가 쓴 줄 + A열 이름 있을 때만");
 assert.match(script, /current\.some\(v => String\(v\)\.trim\(\) !== ""\)/);
 console.log("sheet_row_1222 ok");
 

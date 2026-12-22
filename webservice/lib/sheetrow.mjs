@@ -81,3 +81,23 @@ export function checkSheetRow(input) {
   for (const key of Object.keys(row)) if (/^[=+\-@]/.test(row[key])) row[key] = `'${row[key]}`;
   return { row };
 }
+
+// 같은 기사 주소 비교(Apps Script normal()과 같은 규칙): http/https, www.·m.(모바일), 끝의 / 와 # 뒤 무시, 사이트 이름만 대소문자 무시
+export function sheetUrlKey(url) {
+  const text = String(url || "").trim().replace(/#.*$/, "").replace(/\/+$/, "");
+  const m = text.match(/^https?:\/\/(?:www\.|m\.|mobile\.)?([^/?]+)(.*)$/i);
+  return m ? `https://${m[1].toLowerCase()}${m[2]}` : "";
+}
+
+// 대기 목록에 보여 줄 개수: 빨강(숫자)·누락/불일치(항목)·확인 필요(회색, 다른 조사 연보라 제외)
+export function sheetCounts(results) {
+  const counts = { red: 0, missing: 0, gray: 0, green: 0 };
+  for (const result of results) for (const f of result.findings || []) {
+    if (f.outsidePdf || f.scope === "other") continue;
+    if (f.status === "수치 불일치") counts.red++;
+    else if (f.id?.startsWith("check-") && MISSING.has(f.status)) counts.missing++;
+    else if (f.status === "추가 확인 필요") counts.gray++;
+    else if (f.status === "충족·일치") counts.green++;
+  }
+  return counts;
+}

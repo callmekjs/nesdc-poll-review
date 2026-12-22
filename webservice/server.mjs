@@ -37,7 +37,7 @@ import { makeZip } from "./lib/zip.mjs";
 import { createStore } from "./lib/storage.mjs";
 import { pruneOldReviews } from "./lib/retention.mjs";
 import { pastedArticle, PASTE_HINT } from "./lib/pastedarticle.mjs";
-import { sheetRow, checkSheetRow } from "./lib/sheetrow.mjs";
+import { sheetRow, checkSheetRow, sheetCounts, sheetUrlKey } from "./lib/sheetrow.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const dataDir = process.env.NESDC_DATA_DIR || join(root, "data");
@@ -1101,14 +1101,19 @@ app.post("/api/feedback-bundle", async (req, res) => {
   } catch (error) { console.error("[feedback-bundle]", error); res.status(500).json({ error: "꾸러미를 만들지 못했습니다." }); }
 });
 // 행동 기록(2026-12-08): 화면이 쓰고(로그인), Claude가 의견 전용 열쇠로 읽는다. 검토 꾸러미는 의견 없이도 받는다(최대 10건).
-// 구글 시트 '공표' 탭 기록(2026-12-22). 동료와 함께 쓰는 실무 시트라 담당자가 미리보기를 보고 [기록]을 눌렀을 때만 쓴다.
-// 시트 쪽 Apps Script(docs/sheet-apps-script.gs)는 '같은 URL 찾기'와 '맨 아래 빈 줄에 추가'만 할 수 있다(지우기·고치기 없음).
-// 이 서버가 쓴 줄만 기억한다. A열에 '먼저 검토한 사람 이름'이 뜬 줄을 담당자가 지우기로 할 때, 이 목록에 있는 줄만 지울 수 있다.
-const sheetWritten = new Map();
+// 구글 시트 '공표' 탭 기록(2026-12-22). 동료와 함께 쓰는 실무 시트라 담당자가 내용을 보고 단추를 눌렀을 때만 쓴다.
+// - 자동·반자동 모드에서 검토가 끝난 기사는 '시트 기록 대기 목록'에 쌓이고, 담당자가 고른 것을 [선택한 N건 시트에 기록] 한 번으로 쓴다.
+// - 시트 쪽 Apps Script(docs/sheet-apps-script.gs): 같은 URL 찾기, 동료가 쓰는 줄 아래 빈 줄에 추가(골든룰),
+//   A열에 '먼저 검토한 사람 이름'이 뜬 '이 서버가 쓴 줄'만 담당자 단추로 지우기.
+db.exec(`CREATE TABLE IF NOT EXISTS sheet_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, url_key TEXT NOT NULL, review_id TEXT, status TEXT NOT NULL,
+    sheet_row INTEGER, row_json TEXT, already TEXT
+  ); CREATE INDEX IF NOT EXISTS sheet_log_key ON sheet_log(url_key);`);
+const SHEET_PENDING_DAYS = 3;
 const sheetReady = () => Boolean(process.env.NESDC_SHEET_URL && process.env.NESDC_SHEET_KEY);
 async function callSheet(body) {
   const response = await fetch(process.env.NESDC_SHEET_URL, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
-    body: JSON.stringify({ ...body, key: process.env.NESDC_SHEET_KEY }), redirect: "follow", signal: AbortSignal.timeout(30000) });
+    body: JSON.stringify({ ...body, key: process.env.NESDC_SHEET_KEY }), redirect: "follow", signal: AbortSignal.timeout(60000) });
   const text = await response.text();
   try { return JSON.parse(text); } catch { throw new Error(`시트 응답을 읽지 못했습니다(${response.status}).`); }
 }
@@ -1121,7 +1126,95 @@ function sheetResults(id) {
     .map(r => store.readResult(r.result_json, { withPdfs: false }));
   return [result, ...others];
 }
+const sheetLogged = key => db.prepare("SELECT status, sheet_row, already, review_id FROM sheet_log WHERE url_key=? ORDER BY id DESC LIMIT 1").get(key);
+function sheetLog(entry) {
+  db.prepare("INSERT INTO sheet_log (at, url_key, review_id, status, sheet_row, row_json, already) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run(new Date().toISOString(), entry.key, entry.review_id || null, entry.status, entry.sheet_row ?? null, entry.row ? JSON.stringify(entry.row) : null, entry.already || null);
+}
+// 한 줄 쓰기(담당자 승인 뒤에만 불림). 결과: { ok, sheetRow, already } 또는 { ok:false, error, duplicate }
+async function writeSheetRow(reviewId, input) {
+  if (!sheetResults(reviewId)) return { ok: false, error: "검토 이력이 없습니다." };
+  const { row, error } = checkSheetRow(input);
+  if (error) return { ok: false, error };
+  const answer = await callSheet({ action: "append", row });
+  const key = sheetUrlKey(row.url);
+  if (!answer.ok) {
+    if (answer.duplicate) sheetLog({ key, review_id: reviewId, status: "duplicate", sheet_row: answer.duplicate.row });
+    return { ok: false, error: answer.error || "시트에 쓰지 못했습니다.", duplicate: answer.duplicate || null };
+  }
+  sheetLog({ key, review_id: reviewId, status: "written", sheet_row: answer.row, row, already: answer.already || null });
+  activity.add("server", [{ type: "sheet_row", review_id: reviewId, detail: { row: answer.row, codes: row.codes, already: answer.already || null } }]);
+  return { ok: true, sheetRow: answer.row, already: answer.already || null };
+}
+const humanOnly = (req, res) => {
+  if (req.feedbackAgent) { res.sendStatus(403); return false; } // 자동 도구(의견 열쇠)는 쓰지도 지우지도 못함
+  if (!sheetReady()) { res.status(400).json({ error: "시트 기록이 아직 설정되지 않았습니다." }); return false; }
+  if (req.body?.confirmed !== true) { res.status(400).json({ error: "담당자 확인 없이 시트를 바꾸지 않습니다." }); return false; }
+  return true;
+};
 app.get("/api/sheet/available", (_req, res) => res.json({ on: sheetReady() }));
+// 시트 기록 대기 목록: 최근 3일 검토 중 URL이 있고 아직 기록·'기록 안 함'·중복 처리하지 않은 기사(여러 조사 기사는 한 줄)
+app.get("/api/sheet/pending", async (_req, res) => {
+  const since = new Date(Date.now() - SHEET_PENDING_DAYS * 86400e3).toISOString();
+  const rows = db.prepare("SELECT id, created_at, article_url FROM reviews WHERE created_at >= ? AND article_url IS NOT NULL AND article_url <> '' ORDER BY created_at DESC LIMIT 400").all(since);
+  const seen = new Set(), items = [];
+  for (const r of rows) {
+    const key = sheetUrlKey(r.article_url);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    if (sheetLogged(key)) continue; // 기록함·기록 안 함·이미 시트에 있음·중복이라 지움 → 다시 안 보임
+    try {
+      const results = sheetResults(r.id);
+      if (!results?.[0]?.findings) continue; // 정리된(7일 지난) 검토
+      items.push({ review_id: r.id, created_at: r.created_at, key, row: sheetRow(results), counts: sheetCounts(results), registration: results.map(x => x.registration_number).filter(Boolean) });
+    } catch (error) { console.error("[sheet-pending]", error.message); }
+    if (items.length >= 100) break;
+  }
+  let checkError = null;
+  if (sheetReady() && items.length) {
+    try {
+      const answer = await callSheet({ action: "checkMany", urls: items.map(i => i.row.url) });
+      if (!answer.ok) checkError = answer.error;
+      else items.forEach((item, k) => { item.found = answer.found?.[k] || null; if (answer.outlets?.[k]) item.row.outlet = answer.outlets[k]; });
+    } catch (error) { checkError = error.message; }
+  }
+  res.json({ on: sheetReady(), days: SHEET_PENDING_DAYS, items, checkError });
+});
+// 담당자가 고른 여러 건을 한 번에 기록(차례대로 하나씩, 골든룰은 Apps Script가 매번 확인)
+app.post("/api/sheet/write", async (req, res) => {
+  if (!humanOnly(req, res)) return;
+  const list = Array.isArray(req.body.items) ? req.body.items.slice(0, 100) : [];
+  if (!list.length) return res.status(400).json({ error: "기록할 기사를 고르지 않았습니다." });
+  const results = [];
+  for (const item of list) {
+    try { results.push({ review_id: item.review_id, ...(await writeSheetRow(String(item.review_id || ""), item.row)) }); }
+    catch (error) { results.push({ review_id: item.review_id, ok: false, error: `시트에 쓰지 못했습니다: ${error.message}` }); break; }
+  }
+  res.json({ results });
+});
+// '기록 안 함': 대기 목록에서 뺀다(시트는 건드리지 않음)
+app.post("/api/sheet/skip", (req, res) => {
+  if (req.feedbackAgent) return res.sendStatus(403);
+  const key = sheetUrlKey(req.body?.url);
+  if (!key) return res.status(400).json({ error: "기사 URL이 없습니다." });
+  sheetLog({ key, review_id: req.body?.review_id || null, status: "skipped" });
+  res.json({ ok: true });
+});
+// A열에 이름이 뜬 줄(이미 다른 사람이 검토한 공표) 지우기: 담당자 단추 + 확인 창 뒤에만, 이 서버가 쓴 그 줄만.
+app.post("/api/sheet/remove", async (req, res) => {
+  if (!humanOnly(req, res)) return;
+  const mine = db.prepare("SELECT * FROM sheet_log WHERE review_id=? AND status='written' ORDER BY id DESC LIMIT 1").get(String(req.body.review_id || ""));
+  if (!mine || Number(req.body.row) !== mine.sheet_row || !mine.already) return res.status(400).json({ error: "이 프로그램이 쓴 줄 중 A열에 이름이 뜬 줄만 지울 수 있습니다. 시트에서 직접 확인해 주세요." });
+  const row = JSON.parse(mine.row_json || "{}");
+  try {
+    const answer = await callSheet({ action: "remove", row: mine.sheet_row, url: row.url, checker: row.checker, title: row.title });
+    if (!answer.ok) return res.status(409).json({ error: answer.error || "지우지 못했습니다." });
+    sheetLog({ key: mine.url_key, review_id: mine.review_id, status: "removed_duplicate", sheet_row: mine.sheet_row, already: answer.already || mine.already });
+    activity.add("server", [{ type: "sheet_row_removed", review_id: mine.review_id, detail: { row: mine.sheet_row, already: answer.already || null } }]);
+    res.json({ ok: true, removed: answer.removed, already: answer.already || mine.already });
+  } catch (err) { res.status(502).json({ error: `시트에서 지우지 못했습니다: ${err.message}` }); }
+});
+// 검토 화면 한 건 미리보기·기록(같은 안전장치)
 app.get("/api/reviews/:id/sheet-row", async (req, res) => {
   const results = sheetResults(req.params.id);
   if (!results) return res.status(404).json({ error: "검토 이력이 없습니다." });
@@ -1132,40 +1225,16 @@ app.get("/api/reviews/:id/sheet-row", async (req, res) => {
       const answer = await callSheet({ action: "check", url: row.url });
       if (answer.ok) { found = answer.found || null; if (answer.outlet) row.outlet = answer.outlet; } // 시트에서 동료들이 쓰는 언론사 이름
       else checkError = answer.error;
-    }
-    catch (error) { checkError = error.message; }
+    } catch (error) { checkError = error.message; }
   }
-  res.json({ on: sheetReady(), row, found, checkError });
+  res.json({ on: sheetReady(), row, found, checkError, logged: row.url ? sheetLogged(sheetUrlKey(row.url)) || null : null });
 });
 app.post("/api/reviews/:id/sheet-row", async (req, res) => {
-  if (req.feedbackAgent) return res.sendStatus(403); // 자동 도구는 쓰지 못함: 담당자 단추로만
-  if (!sheetReady()) return res.status(400).json({ error: "시트 기록이 아직 설정되지 않았습니다." });
-  if (req.body?.confirmed !== true) return res.status(400).json({ error: "담당자 확인 없이 기록하지 않습니다." });
-  if (!sheetResults(req.params.id)) return res.status(404).json({ error: "검토 이력이 없습니다." });
-  const { row, error } = checkSheetRow(req.body.row);
-  if (error) return res.status(400).json({ error });
+  if (!humanOnly(req, res)) return;
   try {
-    const answer = await callSheet({ action: "append", row });
-    if (!answer.ok) return res.status(409).json({ error: answer.error || "시트에 쓰지 못했습니다.", duplicate: answer.duplicate || null });
-    activity.add("server", [{ type: "sheet_row", review_id: req.params.id, detail: { row: answer.row, codes: row.codes, already: answer.already || null } }]);
-    sheetWritten.set(req.params.id, { row: answer.row, url: row.url, checker: row.checker, title: row.title, already: answer.already || null });
-    res.json({ ok: true, sheetRow: answer.row, already: answer.already || null });
+    const out = await writeSheetRow(req.params.id, req.body.row);
+    res.status(out.ok ? 200 : 409).json(out);
   } catch (err) { res.status(502).json({ error: `시트에 쓰지 못했습니다: ${err.message}` }); }
-});
-// A열에 이름이 뜬 줄(이미 다른 사람이 검토한 공표) 지우기: 담당자 단추 + 확인 창 뒤에만, 이 서버가 방금 쓴 그 줄만.
-app.post("/api/reviews/:id/sheet-row/remove", async (req, res) => {
-  if (req.feedbackAgent) return res.sendStatus(403);
-  if (!sheetReady()) return res.status(400).json({ error: "시트 기록이 아직 설정되지 않았습니다." });
-  if (req.body?.confirmed !== true) return res.status(400).json({ error: "담당자 확인 없이 지우지 않습니다." });
-  const mine = sheetWritten.get(req.params.id);
-  if (!mine || Number(req.body?.row) !== mine.row) return res.status(400).json({ error: "이 화면에서 방금 쓴 줄만 지울 수 있습니다. 시트에서 직접 지워 주세요." });
-  try {
-    const answer = await callSheet({ action: "remove", row: mine.row, url: mine.url, checker: mine.checker, title: mine.title });
-    if (!answer.ok) return res.status(409).json({ error: answer.error || "지우지 못했습니다." });
-    sheetWritten.delete(req.params.id);
-    activity.add("server", [{ type: "sheet_row_removed", review_id: req.params.id, detail: { row: mine.row, already: answer.already || null } }]);
-    res.json({ ok: true, removed: answer.removed, already: answer.already || null });
-  } catch (err) { res.status(502).json({ error: `시트에서 지우지 못했습니다: ${err.message}` }); }
 });
 app.post("/api/activity", (req, res) => {
   if (req.feedbackAgent) return res.sendStatus(403);

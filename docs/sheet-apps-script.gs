@@ -1,7 +1,7 @@
 // NESDC 검토 → 구글 시트 '공표' 탭 기록용 Apps Script (2026-12-22)
 //
 // 이 프로그램이 할 수 있는 일은 세 가지뿐입니다.
-//   1) check  : 같은 기사 URL이 이미 C열에 있는지 찾아보기 (읽기만)
+//   1) check·checkMany : 같은 기사 URL이 이미 C열에 있는지, 그 사이트에 동료들이 쓰는 언론사 이름 찾아보기 (읽기만)
 //   2) append : 어느 열이든 글자가 있는 마지막 줄(동료가 쓰는 중인 줄 포함) 바로 아래 빈 줄에 한 줄 추가 (A열·H열은 건드리지 않음)
 //   3) remove : 방금 이 프로그램이 쓴 줄인데 A열에 '먼저 검토한 사람 이름'이 뜬 경우에만, 담당자가 단추를 눌러 그 줄 하나 지우기
 //               지우기 직전에 그 줄의 URL·확인자·A열 이름을 다시 맞춰 보고 하나라도 다르면 지우지 않습니다.
@@ -22,6 +22,7 @@ function doPost(e) {
   if (!sheet) return reply({ ok: false, error: `'${TAB}' 탭을 찾지 못했습니다.` });
 
   if (body.action === "check") return reply({ ok: true, found: findUrl(sheet, body.url), outlet: outletOf(sheet, body.url) });
+  if (body.action === "checkMany") return reply(checkMany(sheet, Array.isArray(body.urls) ? body.urls.slice(0, 200) : []));
   if (body.action !== "append" && body.action !== "remove") return reply({ ok: false, error: "할 수 없는 일입니다." });
 
   const lock = LockService.getDocumentLock();   // 동료와 같은 순간에 써도 서로 덮어쓰지 않게
@@ -73,6 +74,20 @@ function findUrl(sheet, url) {
   const values = sheet.getRange(2, 3, last - 1, 2).getValues(); // C URL, D 확인자
   for (let i = values.length - 1; i >= 0; i--) if (normal(values[i][0]) === want) return { row: i + 2, checker: String(values[i][1] || "") };
   return null;
+}
+// 대기 목록 여러 건을 한 번에 확인(시트를 한 번만 읽음). 읽기만 함.
+function checkMany(sheet, urls) {
+  const last = sheet.getLastRow();
+  const values = last < 2 ? [] : sheet.getRange(2, 3, last - 1, 3).getValues(); // C URL, D 확인자, E 언론사
+  const byUrl = {}, byHost = {};
+  values.forEach((v, i) => {
+    const key = normal(v[0]);
+    if (key) byUrl[key] = { row: i + 2, checker: String(v[1] || "") };
+    const host = hostOf(v[0]), name = String(v[2] || "").trim();
+    if (host && name) { byHost[host] = byHost[host] || {}; byHost[host][name] = (byHost[host][name] || 0) + 1; }
+  });
+  const best = host => { const c = byHost[host] || {}; return Object.keys(c).sort((a, b) => c[b] - c[a])[0] || ""; };
+  return { ok: true, found: urls.map(u => byUrl[normal(u)] || null), outlets: urls.map(u => best(hostOf(u))) };
 }
 // 같은 사이트 기사에 동료들이 가장 많이 적은 언론사 이름(예: newsis.com → 뉴시스). 읽기만 함.
 function outletOf(sheet, url) {

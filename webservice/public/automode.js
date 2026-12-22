@@ -157,7 +157,7 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
     // 멈춰서 검토 안 한 기사는 다시 고를 수 있게 한다.
     for(const k of pending){const box=rowOf(k)?.querySelector('.autopick');if(box)box.disabled=false;}
     pickCount();
-    if(typeof loadHistory==='function')loadHistory();
+    if(typeof loadHistory==='function')loadHistory();window.loadSheetQueue?.();
   }
   // 기사 골라 검토(2026-12-16 담당자 요청): 찾은 뒤 바로 검토하지 않고, 담당자가 체크한 기사만 목록 순서대로 검토한다.
   const pickBoxes=()=>[...$('autoRows').querySelectorAll('.autopick')].filter(b=>!b.disabled);
