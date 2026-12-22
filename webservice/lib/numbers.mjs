@@ -844,6 +844,9 @@ const REGISTRATION_FIELDS = {
   confidence: { label: "신뢰수준", patterns: [/(\d+(?:\.\d+)?)\s*%\s*신뢰\s*수준/] },
   wireless: { label: "무선 비율", patterns: [/무선\s*(\d+(?:\.\d+)?)\s*%/] },
   wired: { label: "유선 비율", patterns: [/유선\s*(\d+(?:\.\d+)?)\s*%/] },
+  // 조사방법별 비율(2026-12-22 실제 검토 17412 "무선전화 100% 자동응답 방식 100%로 실시됐다"): 등록현황 "무선 ARS 조사방법 1 100 %".
+  ars: { label: "ARS(자동응답) 비율", patterns: [/ARS\s*조사방법\s*\d\s*(\d+(?:\.\d+)?)\s*%/] },
+  interview: { label: "전화면접 비율", patterns: [/전화\s*면접\s*조사방법\s*\d\s*(\d+(?:\.\d+)?)\s*%/] },
   sample: { label: "표본의 크기(전체)", patterns: [/표본의\s*크기[\s\S]{0,200}?전체\s*([\d,]+)/, /응답완료\s*사례수\s*\(I\)\s*(?:합계\s*)?([\d,]+)/] },
 };
 
@@ -898,6 +901,12 @@ function methodologyField(text, sentence, number, numbers, multiSurvey = false) 
     return null;
   }
   if (number.unit !== "%") return null;
+  // "자동응답 방식 100%로 실시됐다"·"전화면접 100%로 진행"(2026-12-22): 방법 이름 바로 뒤 숫자이고 뒤에 '실시·진행'이 올 때만 조사방법 비율이다.
+  // "전화면접 55.4%, ARS 59.0%로 집계됐다"(방법별 결과)는 뒤에 '실시·진행'이 없어 해당하지 않는다.
+  if (/^\s*(?:로|으로)?\s*(?:실시|진행|시행|이뤄|이루어)/.test(after)) {
+    if (/(?:ARS|자동\s*응답)\s*(?:\(\s*ARS\s*\)\s*)?(?:전화\s*)?(?:방식|조사)?\s*(?:이|가|은|는)?\s*$/i.test(tail)) return "ars";
+    if (/전화\s*면접\s*(?:방식|조사)?\s*(?:이|가|은|는)?\s*$/.test(tail)) return "interview";
+  }
   // "휴대전화 100%에서 무작위로 추출"(2026-11-22 올리서치)
   if (/휴대\s*전화\s*$/.test(tail) && /^\s*(?:에서\s*)?(?:무작위|자동\s*응답|ARS)/i.test(after)) return "wireless";
   const keywords = [["응답률", "response_rate"], ["접촉률", "contact_rate"], ["무선", "wireless"], ["유선", "wired"]];
@@ -1619,6 +1628,11 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       const diff = Math.abs(number.value - found.value);
       const pdf = locate(found.raw, "registration");
       const unit = field === "sample" ? "명" : "%";
+      // 조사방법별 비율은 값이 다르면 단정하지 않는다(방법이 여럿인 조사·다른 조사 설명일 수 있음). 같을 때만 초록.
+      if (diff > tol && (field === "ars" || field === "interview")) {
+        return push({ item: `기사 수치(${label})`, registrationField: field, pdf, expected: `${found.value}${unit}`, difference: diff,
+          detail: `기사 ${number.raw} ↔ 등록현황 ${label} ${found.value}${unit} — 값이 다릅니다. 조사방법이 여럿이거나 다른 조사 설명일 수 있어 단정하지 않습니다.` });
+      }
       if (diff > tol && sharedLine) {
         return push({ item: `기사 수치(${label})`, registrationField: field, pdf, expected: `${found.value}${unit}`, difference: diff,
           detail: `기사가 여러 조사를 함께 '${number.raw.replace(/\s+/g, "")}'로 적었지만 이번 조사 등록현황 ${label}은 ${found.value}${unit}입니다. 기사가 조사마다 다른 값을 하나로 적은 것인지 직접 확인하세요.` });
@@ -2725,7 +2739,9 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const si = sentences.findIndex(x => f.article.start >= x.start && f.article.start < x.end);
     if (si < 0) return f;
     const here = sentences[si];
-    if (NOW_CUE.test(articleText.slice(here.start, here.end))) return f;
+    // '이번·현재'는 이 숫자 앞에 나올 때만 끊는다(2026-12-22 실제 검토 17412 "직전 조사에서는 긍정 평가 48.9%, 부정 평가 48.8%로
+    // 비슷했지만 이번 주엔 긍정 평가 45.2%…": 뒤쪽 '이번 주엔' 때문에 앞 두 숫자까지 지난 시점에서 빠지던 것). 뒤 숫자는 '이번'이 앞에 있어 그대로.
+    if (NOW_CUE.test(articleText.slice(here.start, f.article.start))) return f;
     for (let back = 0; back <= 2; back++) {
       const p = sentences[si - back];
       if (!p || p.paragraph !== here.paragraph) break;
@@ -2757,7 +2773,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const approvalAfter = firstAt(APPROVAL_WORD) < Math.min(40, firstAt(PARTY_WORD));
     if ((a < 0 || a < b) && !approvalAfter) return f;
     return { ...f, status: "추가 확인 필요", comparisonReason: "other_survey",
-      detail: "대통령 국정 평가 숫자로 보입니다. 이번 조사 결과표에는 이 문항이 없고, 기사에 따로 적힌 다른 조사(표본 수가 다름)의 결과라 이번 PDF로 확인할 수 없습니다." };
+      detail: "국정·직무 평가 숫자로 보입니다. 이번 조사 결과표(등록현황: 정당 지지도)에는 이 문항이 없어, 함께 발표된 다른 조사의 결과라 이번 PDF로 확인할 수 없습니다." };
   };
   // (2026-12-09 파이낸셜뉴스·중앙이뉴스 리얼미터 17393) "대통령 국정수행 조사의 표본오차는 … ±2.0%p, 응답률은 2.5%다. 정당 지지도 조사의
   // 표본오차는 … ±3.1%p, 응답률은 2.7%다": 함께 발표된 국정수행 조사의 조사 설명 수치는 이번(정당 지지도) 등록현황과 비교하지 않는다.
@@ -2948,11 +2964,18 @@ export function approvalOnlyElsewhere(articleText, pdfs, tables = null, sentence
   if (tables.some(t => /국정|직무|대통령|긍정|부정|잘하고|잘못하고|잘함|잘못함/.test(`${t.title || ""} ${[...new Set(t.cells.map(c => c.column))].join(" ")}`))) return false;
   const ownSample = Number(registrationValue(registrationText(pdfs), "sample")?.value) || 0;
   if (!ownSample) return false;
-  return (sentences || segments(articleText)).some(x => {
-    const t = articleText.slice(x.start, x.end);
-    if (!/국정|대통령/.test(t)) return false;
+  // 표본 수를 적지 않은 기사("李대통령 지지율 29.3%…호남서 14.2%p 빠져 [리얼미터]", 2026-12-22 실제 검토 17416 뉴스핌·뉴스토마토·데일리안)도
+  // 등록현황이 정당 지지도만 말하고 결과표에 국정 평가 표가 없으면 국정 평가 숫자는 함께 발표된 다른 조사의 것이다.
+  // 단 국정 평가 문장에 이번 표본 수가 적혀 있으면(이번 조사의 국정 평가라는 뜻) 쓰지 않는다.
+  const said = (sentences || segments(articleText)).map(x => articleText.slice(x.start, x.end)).filter(t => /국정|대통령/.test(t));
+  if (said.some(t => SAMPLE_OF(t) === ownSample)) return false;
+  // 표본 수 없이 쓰는 것은 더 조심한다: 등록 이름에 '사회 현안 등'이 붙은 조사(NBS 17399 — 국정 평가도 같은 조사에 있음)나
+  // 결과표 제목을 제대로 못 읽은 경우(국정 평가 표를 못 알아봤을 수 있음)에는 쓰지 않는다.
+  const titled = tables.filter(t => String(t.title || "").trim()).length;
+  const bareOk = !/현안|이슈|등\s*\)/.test(name) && titled >= 2 && tables.length - titled <= 1;
+  return said.some(t => {
     const n = SAMPLE_OF(t);
-    return n && n !== ownSample && n >= 100;
+    return (n && n !== ownSample && n >= 100) || (!n && bareOk && /국정\s*(?:수행|운영)|직무\s*(?:수행|평가)|긍정\s*평가|부정\s*평가|(?:대통령|李)[^.%\d]{0,12}지지(?:율|도)/.test(t));
   });
 }
 

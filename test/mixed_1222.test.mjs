@@ -1,0 +1,62 @@
+// 2026-12-22 밤 실제 검토(12-21~22) 분석 1단계 — 한 문장에 초록과 회색이 섞이던 숫자 가운데 연보라·조사방법으로 풀 것.
+import assert from "node:assert/strict";
+import { compareNumbers } from "../webservice/lib/numbers.mjs";
+import { applyAiCellPicks, buildAiTables } from "../webservice/lib/aicells.mjs";
+
+const cell = (title, row, column, value, page, i) => ({ value, unit: "%", raw: `${value}%`, table_title: title, row_label: row, column_label: column,
+  context: `${title} / ${row} / ${column}`, page, rect: [10 * i, page, 10 * i + 5, page + 1], source: "detected_table", table_id: `${page}:0` });
+const at = (fs, q) => fs.filter(x => x.article?.quote === q);
+const reg = extra => ({ pages: [{ text: `선거명 정기(정례)조사,정당지지도, (전국 정기(정례)조사 정당지지도 12월 3주차 ${extra} ) 조사의뢰자 아시아경제 조사기관명 (주)리얼미터 `
+  + "조사일시 2026-12-17 11 시 00 분 ~ 17 시 00 분 표본의 크기 구분 조사완료 사례수(명) 전체 1000 1000 조사방법 무선 ARS 조사방법 1 100 % 피조사자 선정방법 "
+  + "유선 0 % 무선 100 % 응답률 3.8 % 95% 신뢰수준 ±3.1 %p", page: 1 }] });
+
+// ④ "직전 조사에서는 X, Y로 비슷했지만 이번 주엔 Z, W": 앞 두 숫자는 지난 시점(연보라), 뒤 두 숫자는 이번 값.
+{
+  const stats = { table_values: [cell("국정수행 평가", "전체", "긍정평가", 45.2, 3, 1), cell("국정수행 평가", "전체", "부정평가", 54.8, 3, 2),
+    cell("국정수행 평가", "서울", "긍정평가", 40.1, 3, 3), cell("국정수행 평가", "서울", "부정평가", 59.9, 3, 4)] };
+  const f = compareNumbers("직전 조사에서는 긍정 평가 48.9%, 부정 평가 48.8%로 비슷했지만 이번 주엔 긍정 평가 45.2%, 부정 평가 54.8%로 부정 평가가 9.6%p 앞섰다.", { statistics: stats });
+  for (const q of ["48.9%", "48.8%"]) assert.ok(at(f, q)[0].outsidePdf && at(f, q)[0].status === "추가 확인 필요", `${q} 연보라: ${at(f, q)[0].status} ${at(f, q)[0].detail}`);
+  for (const q of ["45.2%", "54.8%"]) assert.equal(at(f, q)[0].status, "충족·일치", `${q}: ${at(f, q)[0].detail}`);
+}
+
+// ⑤ "자동응답 방식 100%로 실시됐다" → 등록현황 '무선 ARS 조사방법 1 100 %'와 대조. 방법별 결과("ARS 59.0%로 집계")는 아님. 값이 다르면 빨강 아님.
+{
+  const stats = { table_values: [cell("정당 지지도", "전체", "국민의힘", 44.7, 5, 1), cell("응답자 특성", "전체", "남", 49.6, 1, 2)] };
+  const f = compareNumbers("이번 조사는 무선전화 100% 자동응답 방식 100%로 실시됐다. 응답률은 3.8%다.", { registration: reg(""), statistics: stats });
+  const shares = at(f, "100%");
+  assert.equal(shares.length, 2);
+  assert.ok(shares.every(x => x.status === "충족·일치"), JSON.stringify(shares.map(x => [x.registrationField, x.status, x.detail])));
+  assert.equal(shares[1].registrationField, "ars");
+  const g = compareNumbers("탄핵 반대는 전화면접 55.4%, ARS 59.0%로 집계됐다.", { registration: reg(""), statistics: stats });
+  assert.ok(at(g, "59.0%").every(x => x.registrationField !== "ars"));
+  const h = compareNumbers("이번 조사는 무선전화 자동응답 방식 90%로 실시됐다.", { registration: reg(""), statistics: stats });
+  assert.ok(at(h, "90%").every(x => x.status !== "수치 불일치"), at(h, "90%")[0]?.detail);
+}
+
+// ⑥ 등록현황이 정당 지지도만이고 결과표에 국정 평가 표가 없으면, 표본 수를 적지 않은 기사의 대통령 지지율도 다른 조사(연보라).
+{
+  const stats = { table_values: [cell("응답자 특성", "전체", "남", 49.6, 1, 1), cell("응답자 특성", "전체", "여", 50.4, 1, 2),
+    cell("정당 지지도", "전체", "국민의힘", 44.7, 5, 3), cell("정당 지지도", "전체", "더불어민주당", 31.3, 5, 4)] };
+  const text = "李대통령 지지율 29.3%…호남서 14.2%p 빠져. 이 대통령의 국정수행 긍정평가는 29.3%로 집계됐다. 정당 지지율은 국민의힘 44.7%, 민주당 31.3%였다.";
+  const f = compareNumbers(text, { registration: reg(""), statistics: stats });
+  assert.ok(at(f, "29.3%").every(x => x.outsidePdf), JSON.stringify(at(f, "29.3%").map(x => x.detail)));
+  assert.equal(at(f, "44.7%")[0].status, "충족·일치");
+  // 등록 이름에 '사회 현안 등'이 붙으면(NBS — 국정 평가도 같은 조사) 쓰지 않는다.
+  const n = compareNumbers(text, { registration: reg("(사회 현안 등)"), statistics: stats });
+  assert.ok(at(n, "29.3%").every(x => !x.outsidePdf), "NBS 같은 조사는 연보라 아님");
+}
+
+// ⑥ AI가 '다른 조사'라고 답한 숫자: 숫자 바로 뒤 "를 기록한 리얼미터"도 기관 단서다. 이번 기관 이름 뒤 숫자는 그대로.
+{
+  const tables = buildAiTables({ statistics: { table_values: [cell("대통령 직무 평가", "전체", "잘함", 31.2, 3, 1)] } });
+  const text = "자체 기관인 '여론조사꽃' 자동응답 조사에서 이 대통령 지지율이 31.2%로, 29.3%를 기록한 리얼미터와 비슷하다며 내다봤습니다.";
+  const run = quote => {
+    const start = text.indexOf(quote);
+    const f = { id: "number-0", item: "기사 수치", status: "추가 확인 필요", article: { start, end: start + quote.length, quote }, pdf: null, detail: "", comparisonReason: "unresolved_cell" };
+    applyAiCellPicks([f], [{ id: "number-0", kind: "other_survey", table_id: -1, row: "", column: "" }], tables, text, { ownNames: ["여론조사꽃"] });
+    return f;
+  };
+  assert.ok(run("29.3%").outsidePdf, "29.3% 연보라");
+  assert.ok(!run("31.2%").outsidePdf, "31.2%는 이번 기관 값");
+}
+console.log("mixed_1222 ok");

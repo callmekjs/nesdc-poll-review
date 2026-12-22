@@ -39,6 +39,11 @@ function lavenderCue(kind, finding, sentences, text, ownNames) {
   const own = (ownNames || []).map(squeeze).filter(name => name.length >= 2);
   if (!own.length) return null;
   const isOwn = name => own.some(o => o.includes(name) || name.includes(o));
+  // "31.2%로, 29.3%를 기록한 리얼미터와 비슷하다"(2026-12-22 실제 검토 17418): 숫자 바로 뒤 꾸밈말(를 기록한·로 나온) 다음에
+  // 다른 기관 이름이 바로 오면 그 기관의 숫자다. 숫자 앞 기관 이름(이번 기관일 수 있음)보다 먼저 본다.
+  const after = squeeze(text.slice(finding.article.end, Math.min(sentences[at].end, finding.article.end + 16)));
+  const lead = after.match(/^(?:를|을|로|의|가|이)?(?:기록한|나온|나타난|보인|얻은|집계된|조사된)?/)?.[0] || "";
+  if (lead) for (const name of POLLSTERS) if (after.slice(lead.length).startsWith(name) && !isOwn(name)) return name;
   for (const from of [sentences[at].start, at > 0 ? sentences[at - 1].start : null]) {
     if (from === null) continue;
     const win = squeeze(text.slice(from, finding.article.start));
