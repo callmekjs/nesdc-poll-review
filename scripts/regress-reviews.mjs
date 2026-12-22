@@ -2,6 +2,9 @@
 //   node scripts/regress-reviews.mjs --save tmp/base.json       → 지금 규칙의 판정을 저장
 //   node scripts/regress-reviews.mjs --against tmp/base.json    → 저장본과 비교해 바뀐 숫자를 보여 줌
 //   --reextract  결과통계표를 PDF에서 다시 읽는다(extract_pdf.py를 고쳤을 때). 결과는 tmp/regress-cache에 보관.
+//   --grep "정규식"  숫자 앞뒤 글자(앞 40·뒤 15)가 맞는 숫자를 모두 판정·이유와 함께 보여 준다(2026-12-22 담당자 결정 '라':
+//                    의견 하나를 고칠 때 저장 기사 전체에서 비슷한 표현을 먼저 찾아 같이 고친다 — 표현 하나씩 땜질하지 않기).
+//                    예: --grep "웃[돌돈도]|선을\s*넘"  /  --grep "주\s*전"  (--status 회색|빨강|초록 으로 좁힐 수 있음)
 // 대상: webservice/data/history.sqlite의 검토 기록 + feedback-inbox/*/사례_*/review.json. 같은 기사·같은 등록번호는 하나만.
 // AI 쪽 읽기로 더해진 칸(source "ai_page")은 빼고 프로그램 판정만 잰다.
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync } from "node:fs";
@@ -19,6 +22,7 @@ import { surveyProfile } from "../webservice/lib/surveys.mjs";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const arg = name => { const i = process.argv.indexOf(name); return i >= 0 ? process.argv[i + 1] : null; };
 const saveTo = arg("--save"), against = arg("--against"), reextract = process.argv.includes("--reextract");
+const grep = arg("--grep") ? new RegExp(arg("--grep")) : null, onlyStatus = arg("--status");
 const sha = text => createHash("sha256").update(text).digest("hex");
 
 const cases = [];
@@ -78,7 +82,8 @@ for (const c of list) {
   greenNamedCells(findings, pdfs.statistics, c.result.article.text); // 서버와 같은 순서(2026-12-17 회색 2단계)
   greenGaps(findings, c.result.article.text);
   outcome[c.key] = { source: c.source, items: findings.filter(f => f.article).map(f => ({
-    id: f.id, at: f.article.start, quote: f.article.quote, status: f.status, outside: Boolean(f.outsidePdf),
+    id: f.id, at: f.article.start, quote: f.article.quote, status: f.status, outside: Boolean(f.outsidePdf), reason: f.comparisonReason || "",
+    wide: c.result.article.text.slice(Math.max(0, f.article.start - 40), f.article.end + 15).replace(/\s+/g, " "),
     near: c.result.article.text.slice(Math.max(0, f.article.start - 25), f.article.end + 5).replace(/\s+/g, " "),
     cell: f.pdf ? `${f.pdf.page}쪽 ${f.pdf.row ?? ""}/${f.pdf.column ?? ""} ${f.pdf.quote ?? ""}` : "" })) };
 }
@@ -86,6 +91,14 @@ for (const c of list) {
 const count = (o, status) => Object.values(o).reduce((n, c) => n + c.items.filter(i => i.status === status).length, 0);
 const GREEN = "충족·일치", RED_SET = new Set(["수치 불일치", "내용 불일치", "누락 의심"]);
 console.log(`기사 ${list.length}건 · 초록 ${count(outcome, GREEN)} · 빨강(수치) ${count(outcome, "수치 불일치")}`);
+if (grep) {
+  const colorOf = i => i.status === GREEN ? "초록" : i.status === "수치 불일치" || i.status === "내용 불일치" ? "빨강" : i.outside ? "연보라" : i.status === "추가 확인 필요" ? (i.reason === "approximate_expression" ? "어림" : "회색") : "비해당";
+  const hits = Object.values(outcome).flatMap(c => c.items.filter(i => i.id.startsWith("number-") && grep.test(i.wide)).map(i => ({ c, i, color: colorOf(i) })))
+    .filter(h => !onlyStatus || onlyStatus.split("|").includes(h.color));
+  const tally = {}; for (const h of hits) tally[h.color] = (tally[h.color] || 0) + 1;
+  console.log(`--grep 맞은 숫자 ${hits.length}개 ${JSON.stringify(tally)}`);
+  for (const h of hits) console.log(`[${h.color}] ${h.c.source} ${h.i.quote} ${h.i.reason} "…${h.i.wide}…"`);
+}
 if (saveTo) { mkdirSync(dirname(join(root, saveTo)), { recursive: true }); writeFileSync(join(root, saveTo), JSON.stringify(outcome)); console.log(`저장: ${saveTo}`); }
 if (against) {
   const base = JSON.parse(readFileSync(join(root, against), "utf8"));

@@ -965,6 +965,7 @@ const SUBGROUP_CUE = /지지층|지지자|응답자\s*(?:중|가운데)|(?:답�
 // "부정평가가 70%를 웃돈"·"40대마저 부정평가 70% 선을 넘겼다"(2026-12-22 담당자 17412 중앙신문·위키트리: 40대 71.5%와 비교해 거짓 빨강)도 기준선이다.
 // "'기대한다'가 30%에도 미치지 못했다"·"40%를 넘지 못했다"·"과반에 미달"처럼 기준선과 견준 숫자도 칸 값이 아니다(2026-12-03 굿모닝충청).
 const APPROX_AFTER = /^\s*(?:를|을|이|가|에|에도|도|은|는|에는|을\s*채)?\s*(?:웃[돌돈도]|넘|상회|밑[돌돈도]|하회|육박|이상|이하|미만|초과|안팎|가량|정도|내외|가까이|근접|달하|달했|미치|못\s*미|미달|돌파|안\s*되|되지|못\s*넘|선\s*(?:을|를|이|에|도|은|마저|까지)?\s*(?:위|아래|넘|웃|밑|돌파|무너|붕괴|깨|회복|진입|근접|육박|상회|하회))/;
+const ROUND_EDGE_AFTER = /^\s*(?:아래로|밑으로|위로|이하로|이상으로|선\s*아래|대\s*아래|까지\s*(?:오르|오른|올라|올랐|치솟|떨어|내려|내린|하락|상승|추락|급락|급등|밀려))/;
 const NO_ANSWER_AFTER = /^\s*(?:는|은|가|이)?\s*(?:답하지|응답하지|답을\s*하지|대답하지|무응답이었|모른다고|잘\s*모르겠다고)/;
 const TOTAL_AVERAGE_BEFORE = /(?:전국|전체)\s*평균\s*(?:은|는|이|인|치)?\s*\(?\s*$/;
 const APPROX_BEFORE = /(?:약|대략|거의)\s*$/;
@@ -1461,7 +1462,10 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     // 갤럽처럼 결과표가 정수로만 적힌 조사의 "54%에 달했다"(2026-12-05 톱스타뉴스)도 같다.
     const reached = ((decimals ?? 0) >= 1 || integerStats) && /^\s*(?:를|을|이|가|에)?\s*달(?:하|했|한)/.test(articleText.slice(anchor.end, anchor.end + 10));
     const approximate = (!reached && APPROX_AFTER.test(articleText.slice(anchor.end, anchor.end + 10))) ||
-      APPROX_BEFORE.test(articleText.slice(Math.max(sentence.start, anchor.start - 6), anchor.start));
+      APPROX_BEFORE.test(articleText.slice(Math.max(sentence.start, anchor.start - 6), anchor.start)) ||
+      // "30% 아래로 떨어졌다"·"40% 위로"·"50%까지 오른"(2026-12-22 '다'): 소수점 없는 10 단위 숫자 뒤의 아래로·위로·까지 + 오르내림은 기준선이다.
+      // "29.6%까지 떨어졌다"처럼 소수점 있는 값은 이번 값일 수 있어 보지 않는다.
+      (!reached && number.unit === "%" && /^\d+0$/.test(String(number.raw).replace(/%$/, "")) && ROUND_EDGE_AFTER.test(articleText.slice(anchor.end, anchor.end + 14)));
 
     // 1) 조사방법 수치 → 등록현황
     // "국민 10명 중 6명"은 비율을 풀어 쓴 표현이라 결과표 칸과 대조할 수치가 아니다(표시하지 않음).
@@ -2847,7 +2851,22 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     return { ...f, status: "충족·일치", expected: cell.raw, difference: 0, comparisonReason: "article_grid", pdf: cellEvidence(cell),
       detail: `기사 ${f.article.quote} ↔ 통계표 ${cell.raw} (${hit.table.title} / ${cell.row_label || cell.row} / ${cell.column_label || cell.column}, ${cell.page}쪽) — 일치. 기사 속 표 '${hit.block}'의 줄·칸 이름(${hit.names.join(" · ")})으로 칸을 정했고, 이 표의 다른 숫자도 모두 결과표와 같습니다.` };
   };
-  const finish = list => (statistics ? list : list.map(withoutStatistics)).map(decoratedRed).map(personCue).map(unsureElsewhere).map(seriesTitle).map(articleGrid).map(bareSeries).map(approvalElsewhere).map(methodElsewhere).map(carriedPast).map(pastSentence).map(markOutsidePdf);
+  // 빨강 안전장치(2026-12-22 담당자 결정 '다'): 낱말 목록이 놓친 새 표현으로 거짓 빨강이 되풀이됐다("한 주 전에는"·"2주 전(180차 조사)"·
+  // "70%를 웃돈"). 빨강인 숫자 바로 앞(같은 문장 40글자)에 지난 시점 말이 있거나, 바로 뒤에 기준선 말이 있으면 단정하지 않고 회색으로 둔다.
+  // "직전 조사보다 6.4%p 하락한 29.4%"처럼 지난 시점과 견준 이번 값(대비·보다·비해)은 그대로 빨강이다.
+  const RED_GUARD_TIME = /(?:(?:[한두세석네넉\d]|다섯|여섯|몇)\s*(?:주|주일|달|개월|해|년)\s*(?:전|앞서)|지난\s*(?:주|달|해|번|조사|회차|\d+\s*차)|직전|이전\s*조사|당시|\d+\s*차\s*조사|전주|전월|지난해|작년|종전)(?![^.%\d]*(?:대비|보다|비해|비교|이후|부터))[^.%\d]*$/;
+  const RED_GUARD_AFTER = /^\s*(?:를|을|이|가|에|에도|도|은|는)?\s*(?:넘|웃|밑|돌파|육박|안팎|미만|이상|이하|아래|위로|밑으로|선\s*(?:을|를|이|에)?\s*(?:넘|웃|밑|무너|붕괴|돌파))/;
+  const redGuard = f => {
+    if (f.status !== "수치 불일치" || !f.article || !/%$/.test(f.article.quote || "")) return f;
+    const s = sentences.find(x => f.article.start >= x.start && f.article.start < x.end);
+    const before = articleText.slice(Math.max(s ? s.start : 0, f.article.start - 40), f.article.start);
+    const after = articleText.slice(f.article.end, f.article.end + 12);
+    const why = RED_GUARD_TIME.test(before) ? "숫자 앞에 지난 시점을 가리키는 말이 있어" : RED_GUARD_AFTER.test(after) ? "숫자 뒤에 기준선 표현(넘다·웃돌다·안팎 등)이 있어" : null;
+    if (!why) return f;
+    return { ...f, status: "추가 확인 필요", comparisonReason: RED_GUARD_TIME.test(before) ? "other_period" : "approximate_expression", redGuard: true,
+      detail: `${f.detail} — 다만 ${why} 이번 조사 값과 다르다고 단정하지 않았습니다. 직접 확인하세요.` };
+  };
+  const finish = list => (statistics ? list : list.map(withoutStatistics)).map(decoratedRed).map(personCue).map(unsureElsewhere).map(seriesTitle).map(articleGrid).map(bareSeries).map(approvalElsewhere).map(methodElsewhere).map(carriedPast).map(pastSentence).map(redGuard).map(markOutsidePdf);
   // 한 기사에 조사가 여럿이면 이번 조사 구간의 숫자만 판정한다(lib/surveys.mjs).
   const surveyed = surveys?.active ? results.map(f => inSurvey(f, surveys)) : results;
   if (!scope.multi) return finish(surveyed);
@@ -2931,6 +2950,23 @@ function inSurvey(finding, surveys) {
   if (where === "other") {
     return { ...finding, scope: "other", status: NOT_COMPARABLE, pdf: null, comparisonReason: "other_survey",
       detail: "이 기사에 함께 나온 다른 조사의 수치입니다. 그 조사의 PDF가 있으면 해당 조사 탭에서 확인하세요." };
+  }
+  // 함께 검토한 다른 조사 PDF의 값으로 가른다(2026-12-22 담당자 결정 '나'). 다른 조사가 모두 결과표를 가졌을 때만(surveys.siblingPercents).
+  //  · 이번 조사 칸과 맞고(초록) 다른 조사 PDF 어디에도 그 값이 없으면 → 이번 조사 값으로 보고 초록 유지
+  //  · 이번 조사 PDF에는 그 값이 없고 다른 조사 PDF에만 있으면 → 다른 조사의 수치(연보라). 빨강도 여기서 풀린다.
+  // 기사에 함께 나온, 검토하지 않은 조사(갤럽 등)는 아래 scope.multi 단계가 따로 막는다.
+  const value = /%$/.test(finding.article.quote || "") ? parseFloat(finding.article.quote) : NaN;
+  const sib = Number.isFinite(value) && surveys.siblingPercents;
+  if (sib && finding.status === "충족·일치" && !sib.has(value)) {
+    return { ...finding, scope: "own", siblingChecked: true,
+      detail: `${finding.detail} 어느 조사 문장인지는 분명하지 않지만, 함께 검토한 다른 조사 PDF에는 이 값이 없어 이번 조사 값으로 보았습니다.` };
+  }
+  // 칸을 못 정한 회색과 빨강만(어림값 "30% 아래로"·"50%를 넘어선", 지난 시점 값은 칸 값이 아니라서 보지 않는다).
+  const cellLike = finding.status === "수치 불일치" || (finding.status === "추가 확인 필요" && !finding.outsidePdf
+    && /^(?:unresolved_cell|ambiguous_cell|ambiguous_group_list|ambiguous_question|unresolved_response|cell_location_unverified|cell_connection_uncertain)$/.test(finding.comparisonReason || ""));
+  if (sib && cellLike && sib.has(value) && !surveys.ownPercents.has(value)) {
+    return { ...finding, scope: "other", status: NOT_COMPARABLE, pdf: null, comparisonReason: "other_survey", siblingChecked: true,
+      detail: `이번 조사 PDF에는 ${finding.article.quote} 값이 없고, 함께 검토한 다른 조사(${[...new Set(sib.get(value))].join("·")}) PDF에 있는 값입니다. 그 조사 탭에서 확인하세요.` };
   }
   if (finding.status === "수치 불일치" || finding.status === "충족·일치") {
     return { ...finding, scope: "unclear", status: "추가 확인 필요", comparisonReason: "poll_scope_uncertain",

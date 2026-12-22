@@ -8,7 +8,8 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
   // 7일 지나 정리한 검토(2026-12-16)는 판정 목록 대신 남겨 둔 개수를 쓴다.
   const statusOf=data=>{if(data.pruned)return {...data.pruned.counts};const f=(data.findings||[]).filter(x=>x.article);const n=s=>f.filter(x=>x.status===s).length;
     // 2026-12-22 담당자: 빨강 = 기사 숫자와 PDF 숫자가 다름. 누락 의심(공표 항목이 기사에 안 보임)은 따로 센다.
-    return {red:n('수치 불일치')+n('내용 불일치'),missing:n('누락 의심'),gray:n('추가 확인 필요'),green:n('충족·일치')};};
+    return {red:n('수치 불일치')+n('내용 불일치'),missing:n('누락 의심'),gray:f.filter(x=>x.status==='추가 확인 필요'&&!x.outsidePdf&&x.comparisonReason!=='approximate_expression').length,green:n('충족·일치')};};
+    // 회색은 '직접 확인할 숫자'만 센다(2026-12-22): 연보라(PDF에 없음)·어림 표현(20%대·안팎)은 빼고.
   // 조사 여러 개(2026-12-16 담당자 요청: PDF 2개 이상이어도 자동 모드): 한 기사를 올린 조사 전부와 함께 검토하면 조사마다 검토 기록(탭)이 생긴다.
   // 목록의 빨강·회색·초록은 모든 탭을 더한 수이고, 탭이 여럿이면 조사별 수를 작게 덧붙인다.
   const groupIds=data=>data.group?.members?.length>1?data.group.members.map(m=>m.id):[data.id];

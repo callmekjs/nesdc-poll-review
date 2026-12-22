@@ -59,6 +59,9 @@ export function surveyProfile(pdfs) {
     number: text.match(/등록\s*(?:글)?번호\s*[:：]?\s*(\d{4,6})/)?.[1] || null,
     modes, sample: registrationValue(text, "sample")?.value ?? null, names: ownPollNames(pdfs),
     agency: displayName(text, "조사기관명", "공동조사기관명"), requester: displayName(text, "조사의뢰자", "조사기관명", true),
+    // 결과표(_3)의 % 값 목록(2026-12-22 담당자 결정 '나'). 여러 조사 기사에서 어느 조사 문장인지 못 정한 숫자를, 함께 검토한
+    // 다른 조사 PDF에 그 값이 있는지로 가른다. 결과표가 없으면 null(모름).
+    percents: pdfs?.statistics ? [...new Set((pdfs.statistics.table_values || []).filter(v => v.unit === "%" && v.source !== "ai_page" && Number.isFinite(v.value)).map(v => Number(v.value)))] : null,
   };
 }
 
@@ -276,6 +279,15 @@ const INACTIVE = text => ({ active: false, single: null, at: () => "own", ownTex
  * ownText는 이번 조사 구간만 남기고 나머지를 공백으로 바꾼 글이다(글자 위치는 그대로).
  */
 export function surveySpans(text, own, siblings = []) {
+  const spans = surveySpansCore(text, own, siblings);
+  if (!spans.active || !siblings.length) return spans;
+  // 함께 검토한 다른 조사가 모두 결과표를 가졌을 때만 값 목록을 쓴다(하나라도 없으면 "다른 조사에 없음"을 알 수 없다).
+  if (!siblings.every(p => Array.isArray(p.percents)) || !Array.isArray(own?.percents)) return spans;
+  const siblingPercents = new Map();
+  for (const p of siblings) for (const v of p.percents) siblingPercents.set(v, [...(siblingPercents.get(v) || []), p.number || "?"]);
+  return { ...spans, siblingPercents, ownPercents: new Set(own.percents) };
+}
+function surveySpansCore(text, own, siblings) {
   const sentences = segments(text);
   const others = [...siblings, ...impliedOthers(text, [own, ...siblings], sentences)];
   if (!others.length) return INACTIVE(text);
