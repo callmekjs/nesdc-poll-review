@@ -271,6 +271,15 @@ export function checkMethod(text, reg, agencyCore, isolated = false) {
   const sentences = ownSentences(text, agencyCore, isolated).filter(s => ARTICLE_METHOD.test(s.text) && describes(s));
   if (!sentences.length) {
     const anywhere = text.match(ARTICLE_METHOD);
+    // "(무선 RDD 100%·응답률 4.2%·…)"(2026-12-21 담당자 17412 에너지경제: "무선 유선 RDD 이런 거 나와 있으면 조사방법이 나온 거야"):
+    // 이 조사 설명에 전화 종류·추출 방법이 적혀 있으면 빠진 것(누락 의심)이 아니다. 등록 방법(ARS·전화면접)과 같은지는 몰라 회색으로 둔다.
+    const PHONE = /(?:무선|유선|휴대\s*전화)[^.\n]{0,12}?(?:RDD|가상\s*번호|\d+\s*%)/i;
+    const phone = anywhere ? null : ownSentences(text, agencyCore, isolated).map(x => ({ x, m: PHONE.exec(x.text) })).find(p => p.m);
+    if (phone) {
+      const at = phone.x.start + phone.m.index;
+      return { status: null, article: quoteOf(text, at, at + phone.m[0].length), pdfQuote,
+        detail: `기사에 '${phone.m[0].replace(/\s+/g, " ")}'(전화 종류·추출 방법)이 적혀 있습니다. 등록현황 조사방법은 '${registered}'입니다. 조사방법이 기재됐다고 볼지 직접 판단하세요.` };
+    }
     return { status: null, article: anywhere ? quoteOf(text, anywhere.index, anywhere.index + anywhere[0].length) : null, pdfQuote, missing: !anywhere,
       detail: anywhere ? `조사방법 표현('${anywhere[0]}')이 있지만 이 조사를 설명하는 문장인지 확인하지 못했습니다. 등록현황은 '${registered}'입니다.`
         : `기사에서 조사방법(ARS·자동응답·전화면접 등)을 찾지 못했습니다. 등록현황은 '${registered}'입니다.` };

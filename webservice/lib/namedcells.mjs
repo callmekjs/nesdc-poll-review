@@ -11,7 +11,9 @@ import { matchesDisplayedValue } from "../../engine/rules.mjs";
 import { cellNamedIn, columnForms, rowForms, segments, squeeze } from "./numbers.mjs";
 
 const ELIGIBLE = new Set(["unresolved_cell", "ambiguous_cell", "ambiguous_group_list", "ambiguous_question",
-  "unresolved_response", "cell_location_unverified", "cell_connection_uncertain"]);
+  "unresolved_response", "cell_location_unverified", "cell_connection_uncertain",
+  // 칸은 찾았지만 어느 조사 문장인지 몰라 회색이 된 숫자(2026-12-22 한길리서치 질문 제목): 아래 unsure 단계의 같은 칸 확인을 똑같이 거친다.
+  "poll_scope_uncertain"]);
 const TOTAL = /^(?:전체|전체합계|합계|계|총계|소계)$/;
 const META_COLUMN = /^(?:비율|사례수|조사완료사례수|가중값적용사례수|가중적용사례수|계|합계|전체)$/;
 const bare = s => squeeze(s).replace(/[▣◈■□◆◇●○※*]/g, "");
@@ -104,6 +106,9 @@ export function greenNamedCells(findings, statistics, articleText) {
         const end = lastAt(prefix, columnFormsPlus(col));
         if (end > columnEnd) { column = col; columnEnd = end; }
       }
+      // "더불어민주당 지지층의 긍정 평가는 … ARS 82.1%"(2026-12-22 담당자 17418 톱스타뉴스): '지지층'이 붙은 정당 이름은 응답(칸)이 아니라
+      // 집단(줄)이다. 그 이름을 칸으로 고른 표(정당 지지도)는 이 숫자의 표가 아니다.
+      if (column && /^(?:지지층|지지자)/.test(prefix.slice(columnEnd))) continue;
       if (!column) {
         const said = t.columns.filter(col => !META_COLUMN.test(bareColumn(col)) && columnSaid(win, t.title, col, nearest ? bare(nearest) : "전체"));
         if (said.length !== 1) continue;

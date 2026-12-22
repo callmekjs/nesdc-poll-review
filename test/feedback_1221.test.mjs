@@ -83,7 +83,7 @@ for (const number of ["17412", "17411", "17409"]) assert.equal(run("jjn", number
 const method = run("ekn", "17412").check("method");
 assert.equal(method.status, "추가 확인 필요");
 assert.match(method.article.quote, /무선 RDD/);
-assert.match(method.detail, /조사방법이 적혀 있지 않습니다/);
+assert.match(method.detail, /조사방법이 적혀 있지 않습니다|조사방법이 기재됐다고 볼지 직접 판단/); // 2026-12-22 문구 바뀜(판정 회색 그대로)
 
 // ⑦ 그림 이름표가 '지난 조사'면 지난 시점(연보라). 날짜가 없어도 된다. 이름표 없는 값은 예전대로 회색.
 {
