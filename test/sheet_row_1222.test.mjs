@@ -84,3 +84,14 @@ console.log("sheet_row_1222 ok");
   assert.equal(append(sheet, { title: "또", url: "http://m.y.kr/2/", checker: "김주석" }).ok, false, "같은 기사(m.·http 차이)는 다시 안 씀");
 }
 console.log("sheet_row_1222 golden ok");
+
+// 자동 기록(2026-12-22 담당자 결정): 검토 저장 뒤 autoSheetWrite, 본문 못 읽은 기사는 대기 목록에, 끄기 NESDC_SHEET_AUTO=0
+{
+  const server2 = readFileSync(new URL("../webservice/server.mjs", import.meta.url), "utf8");
+  assert.match(server2, /res\.json\(results\[0\]\);\s*autoSheetWrite\(results\[0\]\.id\);/);
+  const auto = server2.slice(server2.indexOf("function autoSheetWrite("), server2.indexOf("const humanOnly"));
+  assert.ok(auto.includes('process.env.NESDC_SHEET_AUTO !== "0"') || server2.includes('process.env.NESDC_SHEET_AUTO !== "0"'));
+  assert.ok(auto.includes("sheetLogged(key)") && auto.includes("< 300") && auto.includes("check.found"));
+  assert.doesNotMatch(auto, /action: "remove"/, "자동으로는 절대 지우지 않음");
+}
+console.log("sheet_row_1222 auto ok");

@@ -42,12 +42,29 @@ async function loadSheetQueue() {
     const data = await r.json();
     queue = data.items || [];
     renderQueue();
-    $('sheetQueueState').innerHTML = (queue.length ? `기록 대기 ${queue.length}건` : '기록할 기사가 없습니다.')
+    renderAlerts(data.alerts || []);
+    $('sheetQueueState').innerHTML = (data.auto ? okText(`자동 기록 켜짐 · 최근 하루 ${data.writtenToday || 0}건 기록`) + ' · ' : '')
+      + (queue.length ? `${data.auto ? '자동으로 못 쓴 기사(본문 못 읽음·연결 실패 등) ' : '기록 대기 '}${queue.length}건` : '기록할 기사가 없습니다.')
       + (data.checkError ? ` · ${red('시트에 이미 있는지 확인하지 못했습니다: ' + data.checkError)}` : '');
   } catch (error) { $('sheetQueueState').innerHTML = red('목록을 불러오지 못했습니다: ' + error.message); }
   finally { queueLoading = false; }
 }
 window.loadSheetQueue = loadSheetQueue;
+// A열에 이름이 뜬 줄 알림: 이미 동료가 검토한 공표. 지우기는 담당자가 누를 때만.
+function renderAlerts(alerts) {
+  const box = $('sheetAlerts');
+  box.hidden = !alerts.length;
+  box.innerHTML = alerts.length ? `<b style="color:#a12525">이미 검토한 공표 ${alerts.length}건 — 이 프로그램이 쓴 줄의 A열에 이름이 떴습니다. 확인 뒤 지워 주세요.</b><ul style="margin:4px 0 0;padding-left:18px"></ul>` : '';
+  const list = box.querySelector('ul');
+  for (const a of alerts) {
+    const li = document.createElement('li');
+    li.innerHTML = `시트 ${a.row}번째 줄 · A열 <b>${esc(a.already)}</b> · ${esc(a.title.slice(0, 50))} `;
+    const state = document.createElement('span');
+    li.appendChild(removeButton(a.review_id, a.row, a.already, state));
+    li.appendChild(state);
+    list.appendChild(li);
+  }
+}
 const cellInput = (k, key, value, width, holder = '') => `<input data-k="${k}" data-key="${key}" value="${esc(value)}" placeholder="${esc(holder)}" style="width:${width}">`;
 function renderQueue() {
   $('sheetQueueRows').innerHTML = queue.map((item, k) => {

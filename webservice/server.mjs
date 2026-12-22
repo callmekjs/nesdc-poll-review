@@ -850,6 +850,7 @@ app.post("/api/reviews", async (req, res) => {
       catch (error) { console.error("[pdf-health]", error.message); }
     });
     res.json(results[0]);
+    autoSheetWrite(results[0].id); // 검토가 끝나면 구글 시트 '공표' 탭에 자동 기록(2026-12-22 담당자 결정). 실패해도 검토 결과에는 영향 없음.
   } catch (error) { res.status(400).json({ error: error.message }); }
   finally {
     for (const id of previewIds) previewFiles.delete(id);
@@ -1146,6 +1147,30 @@ async function writeSheetRow(reviewId, input) {
   activity.add("server", [{ type: "sheet_row", review_id: reviewId, detail: { row: answer.row, codes: row.codes, already: answer.already || null } }]);
   return { ok: true, sheetRow: answer.row, already: answer.already || null };
 }
+// 자동 기록(2026-12-22 담당자: "자동·반자동 모드에서 검토가 끝나면 AI가 자동으로 작성"). 끄려면 NESDC_SHEET_AUTO=0.
+// - 본문을 거의 못 읽은 기사(300자 미만)·URL 없는 기사는 자동으로 쓰지 않고 대기 목록에 남긴다.
+// - 시트에 이미 있으면 쓰지 않는다. 쓰기는 한 번에 하나씩(골든룰은 Apps Script가 매번 확인).
+// - A열에 이름이 뜨면 대기 목록 위에 알림으로 보이고, 지우기는 담당자가 단추를 눌렀을 때만.
+const sheetAutoOn = () => sheetReady() && process.env.NESDC_SHEET_AUTO !== "0";
+let sheetChain = Promise.resolve();
+function autoSheetWrite(reviewId) {
+  if (!sheetAutoOn()) return;
+  sheetChain = sheetChain.then(async () => {
+    const results = sheetResults(reviewId);
+    if (!results?.[0]?.findings) return;
+    const row = sheetRow(results);
+    const key = sheetUrlKey(row.url);
+    if (!key || sheetLogged(key)) return;
+    if (String(results[0].article?.text || "").replace(/\s+/g, "").length < 300) return; // 본문 못 읽음 → 대기 목록에서 사람이
+    const check = await callSheet({ action: "check", url: row.url });
+    if (!check.ok) throw new Error(check.error || "시트 확인 실패");
+    if (check.found) { sheetLog({ key, review_id: reviewId, status: "duplicate", sheet_row: check.found.row }); return; }
+    if (check.outlet) row.outlet = check.outlet; // 동료들이 쓰는 언론사 이름
+    const out = await writeSheetRow(reviewId, row);
+    if (!out.ok && !out.duplicate) throw new Error(out.error);
+    console.log(`[sheet-auto] ${reviewId} → ${out.ok ? `${out.sheetRow}번째 줄${out.already ? ` (A열 ${out.already})` : ""}` : "이미 있음"}`);
+  }).catch(error => console.error("[sheet-auto]", reviewId, error.message)); // 실패하면 대기 목록에 남는다
+}
 const humanOnly = (req, res) => {
   if (req.feedbackAgent) { res.sendStatus(403); return false; } // 자동 도구(의견 열쇠)는 쓰지도 지우지도 못함
   if (!sheetReady()) { res.status(400).json({ error: "시트 기록이 아직 설정되지 않았습니다." }); return false; }
@@ -1178,7 +1203,12 @@ app.get("/api/sheet/pending", async (_req, res) => {
       else items.forEach((item, k) => { item.found = answer.found?.[k] || null; if (answer.outlets?.[k]) item.row.outlet = answer.outlets[k]; });
     } catch (error) { checkError = error.message; }
   }
-  res.json({ on: sheetReady(), days: SHEET_PENDING_DAYS, items, checkError });
+  // A열에 '먼저 검토한 사람 이름'이 뜬 채로 남아 있는 줄(이 서버가 쓴 줄, 아직 안 지움)
+  const alerts = db.prepare(`SELECT l.review_id, l.sheet_row, l.already, l.row_json, l.at FROM sheet_log l WHERE l.status='written' AND l.already IS NOT NULL AND l.at >= ?
+    AND NOT EXISTS (SELECT 1 FROM sheet_log r WHERE r.url_key=l.url_key AND r.id > l.id) ORDER BY l.id DESC LIMIT 50`).all(since)
+    .map(a => ({ review_id: a.review_id, row: a.sheet_row, already: a.already, at: a.at, title: JSON.parse(a.row_json || "{}").title || "" }));
+  const writtenToday = db.prepare("SELECT COUNT(*) AS n FROM sheet_log WHERE status='written' AND at >= ?").get(new Date(Date.now() - 86400e3).toISOString()).n;
+  res.json({ on: sheetReady(), auto: sheetAutoOn(), days: SHEET_PENDING_DAYS, items, alerts, writtenToday, checkError });
 });
 // 담당자가 고른 여러 건을 한 번에 기록(차례대로 하나씩, 골든룰은 Apps Script가 매번 확인)
 app.post("/api/sheet/write", async (req, res) => {
