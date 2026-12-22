@@ -3123,7 +3123,8 @@ function registeredDates(pdfs) {
 const SUM_CUE = /합계|합친|합하면|합한|합산|더하면|더한|(?:없|모르)(?:다)?거나/;
 // 칸 이름이 문장에 나왔는지: 이름 형태(columnForms)가 그대로 있거나, 끝의 '음·함'을 뗀 이름 글자가 순서대로 다 있으면("적합후보없" ⊂ "적합한후보가없다").
 function mentionedIn(compactText, label) {
-  const name = String(label || "").replace(/[\s★()]/g, "");
+  // 한길리서치 질문 표의 칸 이름 "없다%"·"잘모름%"(2026-12-22 17419)처럼 끝에 붙은 '%'는 뗀다.
+  const name = String(label || "").replace(/[\s★()]/g, "").replace(/%+$/, "");
   if (name.length < 2) return false;
   if (columnForms(name).some(form => form.length >= 2 && compactText.includes(form))) return true;
   const core = name.replace(/[음함]$/, "");
@@ -3163,6 +3164,20 @@ function sumOfMentioned(tables, before, value, decimals) {
   const near = before.slice(k >= 0 ? found[k].index + found[k][0].length : 0, pos).replace(/\s+/g, "");
   // 바로 앞에 이름이 둘 미만이면("민주당 30%, 국민의힘 20%로 합계 50%") 문장 앞부분 전체의 이름을 모두 더한다(묶음 고르기 없음).
   // 넓혀 볼 때는 이름이 그대로 나온 칸만 센다(글자 순서 짐작 없음: "장래 … 동 … 혁"을 '장동혁'으로 보지 않게, 갤럽 17392 '훈훈석 합계 19%').
+  // "적임자가 없거나 잘 모르겠다는 응답이 … 47.8%"(2026-12-22 한길리서치 17419): 이름이 '없다·잘모름'처럼 짧아 글자로 못 찾는다.
+  // 숫자 바로 앞에 '없거나 … 모르'가 있으면 전체 줄의 '없…' 칸 하나 + '모름·모르…' 칸 하나만 더해 본다(표마다 그런 칸이 하나씩일 때만).
+  if (/없(?:다|고)?거나/.test(near) && /모르/.test(near)) {
+    const places = decimals ?? 1;
+    for (const table of tables) {
+      const total = table.cells.filter(c => TOTAL_ROW_LABELS.includes(c.row) && c.unit === "%" && !c.partylessSum);
+      const col = c => squeeze(c.column_label || c.column).replace(/%+$/, "");
+      const none = [...new Map(total.filter(c => /없(?:다|음)$/.test(col(c))).map(c => [col(c), c])).values()];
+      const unsure = [...new Map(total.filter(c => /^(?:잘)?모름|모르겠/.test(col(c))).map(c => [col(c), c])).values()];
+      if (none.length !== 1 || unsure.length !== 1) continue;
+      const sum = none[0].value + unsure[0].value;
+      if (Number(sum.toFixed(places)) === Number(value.toFixed(places))) return { table, cells: [none[0], unsure[0]], sum };
+    }
+  }
   for (const [text, strict] of [[near, false], [before.replace(/\s+/g, ""), true]]) {
     const hit = sumOfNames(tables, text, value, decimals, strict);
     if (hit) return hit;

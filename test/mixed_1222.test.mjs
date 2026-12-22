@@ -96,3 +96,23 @@ import { greenNamedCells } from "../webservice/lib/namedcells.mjs";
   for (const q of ["21%", "15.3%", "12.9%", "10%"]) assert.equal(at(h, q)[0].status, "충족·일치", `${q} ${at(h, q)[0].detail}`);
 }
 console.log("mixed_1222 joint ok");
+
+// 3단계 — 합계
+{
+  const run = (text, stats) => { const f = compareNumbers(text, { statistics: stats }); greenNamedCells(f, stats, text); return f; };
+  // "적임자가 없거나 잘 모르겠다는 응답이 … 47.8%": 칸 이름 '없다%'·'잘모름%'
+  const q = "더불어민주당 강릉 후보로 누가 적임자라 생각하십니까?";
+  const s = { table_values: [cell(q, "전체", "김철수%", 21.0, 6, 1), cell(q, "전체", "기타%", 4.5, 6, 2), cell(q, "전체", "없다%", 28.5, 6, 3), cell(q, "전체", "잘모름%", 19.3, 6, 4)] };
+  const f = run("기타 인물 4.5%, 적임자가 없다 28.5%, 잘 모르겠다 19.3%로 적임자가 없거나 잘 모르겠다는 응답이 전체의 절반에 달하는 47.8%였다.", s);
+  assert.equal(at(f, "47.8%")[0].status, "충족·일치", at(f, "47.8%")[0].detail);
+  const g = run("적임자가 없다 28.5%, 잘 모르겠다 19.3%로 적임자가 없거나 잘 모르겠다는 응답이 47.0%였다.", s);
+  assert.ok(at(g, "47.0%")[0].status !== "충족·일치" && at(g, "47.0%")[0].status !== "수치 불일치");
+  // 괄호 세부 뒤 합계: "긍정 평가('매우 잘하고 있다' 18.9%, '대체로 잘하고 있다' 12.0%)는 31.0%"
+  const t = "대통령 국정운영 지지도";
+  const a = { table_values: [cell(t, "전체", "매우잘하고있다(1)", 18.9, 5, 1), cell(t, "전체", "대체로잘하고있다(2)", 12.0, 5, 2),
+    cell(t, "전체", "긍정평가(1+2)", 31.0, 5, 3), cell(t, "전체", "부정평가(3+4)", 66.1, 5, 4)] };
+  const h = run("이 대통령 국정수행에 대한 긍정 평가('매우 잘하고 있다' 18.9%, '대체로 잘하고 있다' 12.0%)는 31.0%로 나타났습니다.", a);
+  for (const x of ["18.9%", "12.0%", "31.0%"]) assert.equal(at(h, x)[0].status, "충족·일치", `${x} ${at(h, x)[0].detail}`);
+  assert.equal(at(h, "31.0%")[0].pdf.column, "긍정평가(1+2)");
+}
+console.log("mixed_1222 sum ok");

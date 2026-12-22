@@ -150,6 +150,7 @@ export function greenNamedCells(findings, statistics, articleText) {
   }
   }
   stats.joint = greenJointLists(findings, [...tables.values()], sentences, articleText);
+  stats.breakdown = greenAfterBreakdown(findings, cells, sentences, articleText, cellId);
   stats.neighbor = greenNeighbors(findings, cells, sentences, cellId);
   return stats;
 }
@@ -169,6 +170,44 @@ function rowFormsPlus(row) {
   const parts = row.split(/[\/·ㆍ,]/).map(s => s.trim()).filter(Boolean);
   if (parts.length === 2) for (const sep of ["", "·", "/"]) forms.push(parts[1] + sep + parts[0], parts[0] + sep + parts[1]);
   return forms;
+}
+// 괄호로 세부를 적은 뒤 합계(2026-12-22 실제 검토 17411 미디어토마토): "긍정 평가('매우 잘하고 있다' 18.9%, '대체로 잘하고 있다' 12.0%)는 31.0%".
+// 괄호 속 숫자가 이미 한 표의 한 줄로 확인됐으면, 그 줄에서 괄호 바로 앞 이름(긍정 평가)의 칸 값이 기사 값과 정확히 같은 칸이 하나일 때만 초록.
+// (괄호 속 칸 이름이 숫자에 더 가까워 '대체로 잘하고 있다' 칸과 비교하던 것)
+function greenAfterBreakdown(findings, cells, sentences, articleText, cellId) {
+  let n = 0;
+  for (const f of findings) {
+    if (!f.id?.startsWith("number-") || f.status !== "추가 확인 필요" || !ELIGIBLE.has(f.comparisonReason) || !f.article || f.outsidePdf
+      || (f.scope && f.scope !== "own") || !/^\d+(?:\.\d+)?%$/.test(f.article.quote || "")) continue;
+    const s = sentences.find(x => f.article.start >= x.start && f.article.start < x.end);
+    if (!s) continue;
+    const before = articleText.slice(s.start, f.article.start);
+    const m = /([가-힣A-Za-z][가-힣A-Za-z\s]{1,12}?)\s*\(([^()]{4,120})\)\s*(?:은|는|이|가|도)?\s*(?:모두|합쳐|합계)?\s*$/.exec(before);
+    if (!m) continue;
+    const open = s.start + m.index + m[0].indexOf("("), close = s.start + m.index + m[0].lastIndexOf(")");
+    const inner = findings.filter(g => g !== f && g.status === "충족·일치" && g.article && g.article.start > open && g.article.start < close
+      && g.pdf?.role === "statistics" && g.pdf.rect);
+    if (!inner.length) continue;
+    const homes = new Set(inner.map(g => { const c = cells.find(x => cellId(x) === cellId(g.pdf)); return c ? `${c.table_id || c.page + ":" + c.table_title}|${c.row_label || c.row}` : "?"; }));
+    if (homes.size !== 1 || homes.has("?")) continue;
+    const [home] = homes;
+    const label = squeeze(m[1]);
+    const value = parseFloat(f.article.quote);
+    const named = cells.filter(c => `${c.table_id || c.page + ":" + c.table_title}|${c.row_label || c.row}` === home && !META_COLUMN.test(bareColumn(c.column_label || c.column)))
+      .filter(c => { const col = c.column_label || c.column;
+        return columnFormsPlus(col).some(form => form.length >= 2 && label.endsWith(form))
+          || (isPositiveColumn(col) && /긍정|잘하고있|잘한다/.test(label)) || (isNegativeColumn(col) && /부정|잘못하고있|잘못한다/.test(label)); });
+    const exact = named.filter(c => matchesDisplayedValue(Number(c.value), value, null));
+    if (exact.length !== 1 || named.length > 2) continue;
+    const cell = exact[0], row = cell.row_label || cell.row, column = cell.column_label || cell.column;
+    Object.assign(f, {
+      status: "충족·일치", namedCell: true, expected: cell.raw, difference: 0, comparisonReason: undefined, ruleDetail: f.detail,
+      pdf: { role: "statistics", page: cell.page, rect: cell.rect, quote: cell.raw, method: "text", table: cell.table_title, tableId: cell.table_id, row, column },
+      detail: `기사 ${f.article.quote} ↔ 결과통계표 ${cell.table_title || "표"} / ${row} / ${column}, ${cell.page}쪽 ${cell.raw} — 일치. 괄호 속 세부 숫자(${inner.map(g => g.article.quote).join("·")})가 확인된 같은 줄에서, 괄호 앞 이름('${m[1].trim().split(/\s+/).slice(-2).join(" ")}')의 칸 값이 같습니다.`,
+    });
+    n++;
+  }
+  return n;
 }
 function greenJointLists(findings, tables, sentences, articleText) {
   let n = 0;
