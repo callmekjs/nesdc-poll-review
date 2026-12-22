@@ -99,12 +99,27 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
   async function reviewRows(ctx,ks){
     const {articles,reviewLimit,surveys,model}=ctx,status=$('autoStatus'),useAi=$('autoAi')?.checked!==false;
     $('autoMore').hidden=true;
-    let done=0,fresh=0,reused=0;const pending=[];
+    let done=0,fresh=0,reused=0,serverGone=false;const pending=[];
     const rowOf=k=>$('autoRows').querySelector(`tr[data-k="${k}"]`);
+    // 서버가 잠깐 멈출 때(2026-12-22 로그: 한 기사에서 서버가 다시 켜지는 20초 사이 남은 26건이 모두 502로 '못 읽음'):
+    // 502·503·504나 연결 끊김이면 서버가 다시 켜질 때까지 기다렸다가(최대 3분) 그 기사부터 한 번 더 검토한다.
+    const serverDown=st=>st===502||st===503||st===504;
+    const lostLink=e=>/failed to fetch|networkerror|load failed/i.test(String(e?.message||''));
+    async function waitServer(){const until=Date.now()+180_000;
+      while(Date.now()<until&&!autoStop){status.textContent=`검토 서버가 잠시 멈췄습니다 — 다시 켜질 때까지 기다리는 중(${Math.round((until-Date.now())/1000)}초 남음). 켜지면 그 기사부터 이어서 검토합니다.`;
+        try{const h=await fetch('/healthz',{cache:'no-store'});if(h.ok){await new Promise(r=>setTimeout(r,3000));return true;}}catch{}
+        await new Promise(r=>setTimeout(r,5000));}
+      return false;}
+    async function postReview(body){
+      for(let attempt=0;;attempt++){
+        let r;try{r=await fetch('/api/reviews',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});}
+        catch(e){if(attempt===0&&lostLink(e)&&await waitServer())continue;if(lostLink(e))serverGone=true;throw e;}
+        if(serverDown(r.status)){if(attempt===0&&await waitServer())continue;serverGone=true;throw Error(`검토 서버가 응답하지 않습니다(${r.status})`);}
+        const data=await r.json().catch(()=>({error:'서버 응답 '+r.status}));if(!r.ok)throw Error(data.error||('서버 응답 '+r.status));return data;}}
     for(const k of ks){
       const a=articles[k],key=sameUrl(a.url);
       {const box=rowOf(k)?.querySelector('.autopick');if(box&&!autoStop){box.checked=false;box.disabled=true;}}
-      if(autoStop){pending.push(k);const c=rowOf(k)?.querySelector('.autostate');if(c)c.textContent='검토 안 함(멈춤)';continue;}
+      if(autoStop||serverGone){pending.push(k);const c=rowOf(k)?.querySelector('.autostate');if(c)c.textContent=serverGone?'검토 안 함(서버 멈춤)':'검토 안 함(멈춤)';continue;}
       // 이 기사를 찾은 조사 모두가 이미 이 기사를 검토했으면 저장 결과만 보여 준다(2026-12-14 담당자: 비용). 일부만 했으면 함께 새로 검토한다.
       const olds=a.which.map(s=>surveys[s].before[key]);
       if(olds.every(Boolean)){const tr=rowOf(k),cell=tr.querySelector('.autostate');
@@ -128,8 +143,7 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
         const initialUrls=a.which.map(s=>surveys[s].initialUrl||null);
         let body={url:a.url,kind:a.kind,surveys:items,files:{},model,ai:useAiHere,initialUrls};
         if(isPdf){const p=await fetch('/api/auto/pdf',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url:a.url})});const pj=await p.json();if(!p.ok)throw Error(pj.error);body={kind:a.kind,surveys:items,files:{articlePdf:pj},model,ai:useAiHere,sourceUrl:a.url,initialUrls};}
-        const r=await fetch('/api/reviews',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
-        const data=await r.json();if(!r.ok)throw Error(data.error);
+        const data=await postReview(body);
         for(const s of a.which)surveys[s].before[key]={id:data.id,created_at:data.created_at};
         // 본문이 거의 없으면(예: '본문 하단 첨부 파일 참조' 게시글) 빨강은 믿을 수 없다 — 판정 대신 직접 확인으로.
         // 속보 첫 판(2026-12-18 로그: 발표 직후 서울경제·한국일보 속보가 제목과 한두 줄뿐일 때 검토돼 초록 3~5개, 기사가 완성된 뒤엔 36~39개):
@@ -149,10 +163,10 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
         tr.querySelector('.autoopen button').onclick=async()=>{const x=await fetch('/api/reviews/'+data.id);await showReview(await x.json());$('comparePanel').scrollIntoView({block:'start'});};
         if(data.ai?.reason==='rules_only')aiButton(tr,data.id,cell,doubt,model);
         done++;
-      }catch(error){const msg=/failed to fetch|networkerror|load failed/i.test(error.message)?'검토 서버와 연결이 끊겼습니다(failed to fetch)':error.message;cell.innerHTML=`<span class="badge review">기사 못 읽음</span> <span class="muted" style="font-size:11px">${esc(msg).slice(0,160)}</span>`;semiButton(tr,a);}
+      }catch(error){const msg=/failed to fetch|networkerror|load failed/i.test(error.message)?'검토 서버와 연결이 끊겼습니다(failed to fetch)':error.message;cell.innerHTML=`<span class="badge review">${serverGone?'서버 멈춤':'기사 못 읽음'}</span> <span class="muted" style="font-size:11px">${esc(msg).slice(0,160)}</span>`;if(serverGone)pending.push(k);semiButton(tr,a);}
     }
     ctx.pending=pending;
-    status.textContent=`${autoStop?'멈춤':'자동 검토 끝'} · 이번에 ${ks.length}건 중 ${done}건 검토${reused?`(이미 검토한 ${reused}건은 저장된 결과)`:''}${pending.length?` · 남은 기사 ${pending.length}건`:''} · 모두 "자동 검토 · 사람 확인 전" 결과입니다.`;
+    status.textContent=`${serverGone?'검토 서버가 3분 넘게 멈춰 중단(서버가 켜지면 [남은 기사 이어서 검토])':autoStop?'멈춤':'자동 검토 끝'} · 이번에 ${ks.length}건 중 ${done}건 검토${reused?`(이미 검토한 ${reused}건은 저장된 결과)`:''}${pending.length?` · 남은 기사 ${pending.length}건`:''} · 모두 "자동 검토 · 사람 확인 전" 결과입니다.`;
     if(pending.length){const b=$('autoMore');b.hidden=false;b.textContent=`남은 ${pending.length}건 이어서 검토(최대 ${Math.min(pending.length,reviewLimit)}건)`;}
     // 멈춰서 검토 안 한 기사는 다시 고를 수 있게 한다.
     for(const k of pending){const box=rowOf(k)?.querySelector('.autopick');if(box)box.disabled=false;}
