@@ -7,18 +7,21 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
   const FIND_LABEL='기사 찾기';
   // 7일 지나 정리한 검토(2026-12-16)는 판정 목록 대신 남겨 둔 개수를 쓴다.
   const statusOf=data=>{if(data.pruned)return {...data.pruned.counts};const f=(data.findings||[]).filter(x=>x.article);const n=s=>f.filter(x=>x.status===s).length;
-    return {red:n('수치 불일치')+n('내용 불일치')+n('누락 의심'),gray:n('추가 확인 필요'),green:n('충족·일치')};};
+    // 2026-12-22 담당자: 빨강 = 기사 숫자와 PDF 숫자가 다름. 누락 의심(공표 항목이 기사에 안 보임)은 따로 센다.
+    return {red:n('수치 불일치')+n('내용 불일치'),missing:n('누락 의심'),gray:n('추가 확인 필요'),green:n('충족·일치')};};
   // 조사 여러 개(2026-12-16 담당자 요청: PDF 2개 이상이어도 자동 모드): 한 기사를 올린 조사 전부와 함께 검토하면 조사마다 검토 기록(탭)이 생긴다.
   // 목록의 빨강·회색·초록은 모든 탭을 더한 수이고, 탭이 여럿이면 조사별 수를 작게 덧붙인다.
   const groupIds=data=>data.group?.members?.length>1?data.group.members.map(m=>m.id):[data.id];
   async function countsOf(data){
     const ids=groupIds(data),parts=[];
-    for(const id of ids){if(id===data.id){parts.push({n:data.registration_number,c:statusOf(data)});continue;}
-      try{const x=await fetch('/api/reviews/'+id);const d=await x.json();if(x.ok)parts.push({n:d.registration_number,c:statusOf(d)});}catch{}}
-    const sum={red:0,gray:0,green:0};for(const p of parts)for(const key in sum)sum[key]+=p.c[key];
-    return {...sum,detail:parts.length>1?`<br><span class="muted" style="font-size:11px">조사 ${parts.length}개 합계 — ${parts.map(p=>`${esc(p.n||'?')}: 빨강 ${p.c.red}·회색 ${p.c.gray}·초록 ${p.c.green}`).join(' / ')}</span>`:''};
+    for(const id of ids){if(id===data.id){parts.push({id,n:data.registration_number,c:statusOf(data)});continue;}
+      try{const x=await fetch('/api/reviews/'+id);const d=await x.json();if(x.ok)parts.push({id,n:d.registration_number,c:statusOf(d)});}catch{}}
+    const sum={red:0,missing:0,gray:0,green:0};for(const p of parts)for(const key in sum)sum[key]+=p.c[key]||0;
+    // [결과 열기]는 빨강이 있는 조사 탭을 먼저 연다(2026-12-22: 빨강이 다른 탭에 있어 열어도 안 보였음). 빨강이 없으면 누락 의심 탭.
+    const openId=(parts.find(p=>p.c.red)||parts.find(p=>p.c.missing)||{id:data.id}).id;
+    return {...sum,openId,detail:parts.length>1?`<br><span class="muted" style="font-size:11px">조사 ${parts.length}개 합계 — ${parts.map(p=>`${esc(p.n||'?')}: 빨강 ${p.c.red}${p.c.missing?`·누락 의심 ${p.c.missing}`:''}·회색 ${p.c.gray}·초록 ${p.c.green}`).join(' / ')}</span>`:''};
   }
-  const badges=c=>`<span class="badge issue">빨강 ${c.red}</span> <span class="badge review">회색 ${c.gray}</span> <span class="badge good">초록 ${c.green}</span>`;
+  const badges=c=>`<span class="badge issue">빨강 ${c.red}</span> ${c.missing?`<span class="badge missing" title="공표 항목(조사기관·의뢰자 등)이 기사에 안 보임 — 숫자가 틀린 빨강과 다릅니다">누락 의심 ${c.missing}</span> `:''}<span class="badge review">회색 ${c.gray}</span> <span class="badge good">초록 ${c.green}</span>`;
   function setMode(mode){
     document.body.dataset.mode=mode;
     document.querySelectorAll('.modebtn').forEach(b=>{b.classList.toggle('primary',b.dataset.mode===mode);b.setAttribute('aria-pressed',b.dataset.mode===mode);});
@@ -84,14 +87,14 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
   }
   // 이미 검토한 결과 보여 주기(AI·접속 안 함). 묶음이면 탭을 모두 더해 보여 준다.
   async function showSaved(tr,cell,olds,model){
-    const seen=new Set(),sums={red:0,gray:0,green:0};let details='',first=null,rulesOnly=null,pruned=false;const when=olds[0].created_at;
+    const seen=new Set(),sums={red:0,missing:0,gray:0,green:0};let details='',first=null,openId=null,rulesOnly=null,pruned=false;const when=olds[0].created_at;
     for(const old of olds){if(seen.has(old.id))continue;
       const x=await fetch('/api/reviews/'+old.id);const d=await x.json();if(!x.ok)throw Error(d.error);
       groupIds(d).forEach(id=>seen.add(id));first??=d;if(d.ai?.reason==='rules_only')rulesOnly??=d.id;if(d.pruned)pruned=true;
-      const c=await countsOf(d);for(const key in sums)sums[key]+=c[key];details+=c.detail;}
+      const c=await countsOf(d);for(const key in sums)sums[key]+=c[key]||0;if(!openId&&(c.red||c.missing))openId=c.openId;details+=c.detail;}
     cell.innerHTML=`${badges(sums)}${details}<br><span class="muted" style="font-size:11px">이미 검토함(${esc(new Date(when).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}))}) — 건너뜀(AI·접속 안 함)</span>${pruned?' <span class="muted" style="font-size:11px">· 7일 지나 자세한 결과는 정리됨</span>':rulesOnly?'':' <span class="aichip">AI 확인함</span>'}`;
     tr.querySelector('.autoopen').innerHTML=`<button type="button">결과 열기</button>`;
-    tr.querySelector('.autoopen button').onclick=async()=>{await showReview(first);$('comparePanel').scrollIntoView({block:'start'});};
+    tr.querySelector('.autoopen button').onclick=async()=>{const x=openId&&openId!==first.id?await fetch('/api/reviews/'+openId):null;await showReview(x?.ok?await x.json():first);$('comparePanel').scrollIntoView({block:'start'});};
     if(rulesOnly)aiButton(tr,rulesOnly,cell,'',model);
   }
   // 남은 기사 이어서 검토(2026-12-15 담당자 요청): 상한에 걸렸거나 멈춘 뒤 남은 기사를, 기사 찾기(네이버·AI 검색)를 다시 하지 않고
@@ -160,7 +163,7 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
         const doubt=!h.agency?'<br><span class="badge review">조사기관 이름이 기사에 없음 — 이 조사 기사인지 확인</span>':!h.sample?'<br><span class="muted">표본 수는 기사에 없음</span>':'';
         cell.innerHTML=`${badges(c)} ${data.ai?.reason==='rules_only'?'<span class="muted" style="font-size:11px">규칙만</span>':'<span class="aichip">AI 확인함</span>'}${c.detail}${doubt}`;
         tr.querySelector('.autoopen').innerHTML=`<button type="button">결과 열기</button>`;
-        tr.querySelector('.autoopen button').onclick=async()=>{const x=await fetch('/api/reviews/'+data.id);await showReview(await x.json());$('comparePanel').scrollIntoView({block:'start'});};
+        tr.querySelector('.autoopen button').onclick=async()=>{const x=await fetch('/api/reviews/'+(c.openId||data.id));await showReview(await x.json());$('comparePanel').scrollIntoView({block:'start'});};
         if(data.ai?.reason==='rules_only')aiButton(tr,data.id,cell,doubt,model);
         done++;
       }catch(error){const msg=/failed to fetch|networkerror|load failed/i.test(error.message)?'검토 서버와 연결이 끊겼습니다(failed to fetch)':error.message;cell.innerHTML=`<span class="badge review">${serverGone?'서버 멈춤':'기사 못 읽음'}</span> <span class="muted" style="font-size:11px">${esc(msg).slice(0,160)}</span>`;if(serverGone)pending.push(k);semiButton(tr,a);}

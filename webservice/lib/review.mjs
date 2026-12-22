@@ -416,6 +416,13 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
           const shared = findName(blankUnlessMaybeOwn(text, surveys));
           if (shared?.introduced) { found = shared; otherNameAnchor = null; }
         }
+        // 같은 기관의 두 조사를 한 기사에서 다룰 때(2026-12-22 톱스타뉴스·TV조선·JIBS, 여론조사꽃 전화면접 17417·ARS 17418):
+        // 이번 조사 구간에는 소개 문장이 아닌 언급("여론조사꽃 발표 기준")만 있고, 소개 문장("여론조사꽃이 지난 18~19일 실시해 … 전화면접
+        // 조사")은 다른 조사 쪽에 있으면 누락 의심(빨강)이 아니라, 이름이 다른 조사 문장에만 있을 때처럼 회색(직접 확인)으로 둔다.
+        if (surveys.active && found && !found.introduced && !otherNameAnchor) {
+          const anywhere = findName(text);
+          if (anywhere?.introduced) otherNameAnchor = anywhere;
+        }
         namePdf = findPdfQuote(pdfs, registered.raw, "registration");
         if (found && !found.introduced) {
           nameAnchor = found;
