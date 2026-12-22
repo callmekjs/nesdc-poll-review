@@ -160,7 +160,11 @@ export function labelGrayCauses(findings, { statistics = null, articleText = "",
     else if (trail) { group = "ai_none"; code = trail.result; label = AI_RESULT_LABELS[trail.result] || trail.result; }
     else if (aiUsed) { group = "ai_none"; code = f.aiTrail ? "no_answer" : "no_answer_or_no_cell"; label = AI_RESULT_LABELS[code]; }
     else { group = "rule_only"; code = reason; label = rule.label; }
-    f.grayCause = { group, groupLabel: GROUP_LABELS[group], code, label, rule, sameValueCells: same.length, named,
+    // 같은 문장에서 초록이 된 다른 숫자 수(2026-12-22 "한 문장에 하나는 읽고 하나는 못 읽어"): 화면에 함께 보여 섞인 문장임을 알린다.
+    const here = sentences.find(s => f.article.start >= s.start && f.article.start < s.end);
+    const mixedWith = here ? findings.filter(g => g !== f && g.status === "충족·일치" && g.id?.startsWith("number-") && g.article
+      && g.article.start >= here.start && g.article.start < here.end).length : 0;
+    f.grayCause = { group, groupLabel: GROUP_LABELS[group], code, label, rule, sameValueCells: same.length, named, ...(mixedWith ? { mixedWith } : {}),
       ...(trail ? { ai: trail.result, aiStage: trail.stage, ...(trail.guessed ? { guessed: true } : {}) } : {}) };
   }
   return findings;

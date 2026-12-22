@@ -116,3 +116,18 @@ console.log("mixed_1222 joint ok");
   assert.equal(at(h, "31.0%")[0].pdf.column, "긍정평가(1+2)");
 }
 console.log("mixed_1222 sum ok");
+
+// 4단계 — 나열 속 '기타'(칸 '그외다른정당'), 첫 이름이 줄 이름이기도 한 경우, '개혁신당'의 '혁신당', '40% 붕괴' 어림
+{
+  const run = (text, stats) => { const f = compareNumbers(text, { statistics: stats }); greenNamedCells(f, stats, text); return f; };
+  const p = "정당지지도";
+  const s = { table_values: [cell(p, "전체", "더불어민주당", 32.7, 8, 1), cell(p, "전체", "국민의힘", 47.1, 8, 2), cell(p, "전체", "조국혁신당", 7.6, 8, 3),
+    cell(p, "전체", "진보당", 1.6, 8, 4), cell(p, "전체", "개혁신당", 4.0, 8, 5), cell(p, "전체", "그외다른정당", 1.9, 8, 6), cell(p, "전체", "지지정당없음", 4.8, 8, 7),
+    cell(p, "조국혁신당", "조국혁신당", 90.0, 8, 8), cell(p, "개혁신당", "개혁신당", 88.0, 8, 9)] };
+  const f = run("이어 조국혁신당 7.6%, 개혁신당 4.0%, 진보당 1.6%, '기타' 1.9%, '없음' 4.8%다.", s);
+  assert.equal(at(f, "1.9%")[0].status, "충족·일치", at(f, "1.9%")[0].detail);
+  assert.equal(at(f, "1.9%")[0].pdf.column, "그외다른정당");
+  const g = compareNumbers("‘못함’ 8%p뛴 65.4%…4050 지지 40% 붕괴", { statistics: s });
+  assert.equal(at(g, "40%")[0].comparisonReason, "approximate_expression");
+}
+console.log("mixed_1222 list2 ok");

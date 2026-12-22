@@ -238,6 +238,8 @@ function greenJointLists(findings, tables, sentences, articleText) {
           const end = triangle ? Math.max(-1, ...forms.filter(form => head.startsWith(form)).map(form => form.length)) : lastAt(head, forms);
           if (end > rowEnd) { row = r; rowEnd = end; }
         }
+        // 이름 나열의 첫 이름이 줄 이름이기도 하면("이어 조국혁신당 7.6%, 개혁신당 4.0%": 지지정당별 줄 '조국혁신당') 줄이 아니라 칸이다.
+        if (!triangle && row && t.columns.some(col => columnForms(bareColumn(col)).some(form => form.length >= 2 && head.endsWith(form)))) row = null;
         if (triangle && !row) continue;
         if (!triangle && row) continue; // 이름 나열은 집단 줄 이름이 끼면 보지 않는다(줄 이름·칸 이름 헷갈림 막기)
         const rowCells = t.cells.filter(c => row ? (c.row_label || c.row) === row : TOTAL.test(bare(c.row_label || c.row)));
@@ -248,13 +250,17 @@ function greenJointLists(findings, tables, sentences, articleText) {
           if (!ok) return;
           const label = triangle && i === 0 ? labels[0].slice(Math.max(0, rowEnd)) : labels[i];
           // 이 숫자의 칸: 이름 글자 끝에 가장 가까이 나온 이 줄의 응답 이름(잘함·못함은 긍정·부정 칸).
-          let column = null, end = -1;
+          let column = null, end = -1, span = 0;
           for (const col of columns) {
             const forms = columnFormsPlus(col).filter(form => form.length >= 2);
             let e = lastAt(label, forms);
+            // 같은 자리에서 끝나면 더 긴 이름이 이긴다("개혁신당 4.0%"의 '혁신당'은 조국혁신당이 아니다).
+            const len = e < 0 ? 0 : Math.max(...forms.filter(form => label.lastIndexOf(form) >= 0 && label.lastIndexOf(form) + form.length === e).map(form => form.length), 0);
             if (e < 0 && isPositiveColumn(col) && POSITIVE_WORD.test(label)) e = label.search(POSITIVE_WORD) + 2;
             if (e < 0 && isNegativeColumn(col) && NEGATIVE_WORD.test(label)) e = label.search(NEGATIVE_WORD) + 2;
-            if (e > end) { column = col; end = e; }
+            // "'기타' 1.9%" ↔ 칸 '그외다른정당'·'기타정당'(2026-12-22 17418): 숫자 바로 앞 이름이 '기타'일 때만.
+            if (e < 0 && /기타(?:\s*(?:정당|인물|후보))?(?:은|는|이|가)?$/.test(label) && /^(?:그\s*외|기타)/.test(bareColumn(col))) e = label.length;
+            if (e > end || (e === end && e >= 0 && len > span)) { column = col; end = e; span = len; }
           }
           if (!column) return;
           const cs = rowCells.filter(c => (c.column_label || c.column) === column);
