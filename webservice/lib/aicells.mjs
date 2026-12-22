@@ -16,7 +16,41 @@ export const AI_CONFIRM_LIMIT = 200;
 import { matchesDisplayedValue } from "../../engine/rules.mjs";
 import { cellNamedIn, columnForms, contradictsApproval, isPartyMention, reasonPolarity, segments, squeeze, titlePolarity } from "./numbers.mjs";
 
+import { POLLSTERS } from "./pollsters.mjs";
+
 const clean = value => String(value ?? "").replace(/\s+/g, " ").trim();
+
+// AI가 '지난 시점(past)·다른 조사(other_survey)'라고 답한 숫자를 연보라로 바꾸는 단서(2026-12-22 담당자 결정).
+// AI 말만으로는 바꾸지 않는다 — 이번 값을 지난 값으로 잘못 보면 확인할 숫자가 가려지기 때문이다.
+//  past: 숫자 바로 앞 25글자 안의 상대 시점 낱말(지난주·직전·한달 전·당시 등. '지난 16일'·'12월 15~17일' 같은 날짜는 이번 조사일일 수 있어 뺀다),
+//        또는 숫자 바로 뒤의 '에서'·'→'("40%에서 31%로", "37%:45%→34%")
+//  other_survey: 숫자 앞(같은 문장, 없으면 앞 문장까지)에서 가장 가까운 조사기관 이름이 이번 조사 기관이 아님
+const PAST_CUE = /지난\s*(?:주|달|해|조사|번|회차|대선|총선|지방선거|선거)|직전|이전\s*조사|전주|전월|전달|작년|(?:\d+|한|두|세|네|다섯|여섯)\s*(?:주|주일|개월|달|해|년)\s*전|당시|취임\s*(?:직후|초)|출범\s*(?:직후|초)/;
+const PAST_AFTER = /^\s*에서\s|^[^.。\n%]{0,4}%?[^.。\n]{0,6}?(?:→|->)/;
+function lavenderCue(kind, finding, sentences, text, ownNames) {
+  const at = sentences.findIndex(s => finding.article.start >= s.start && finding.article.start < s.end);
+  if (at < 0) return null;
+  if (kind === "past") {
+    const before = text.slice(Math.max(sentences[at].start, finding.article.start - 25), finding.article.start);
+    const cue = before.match(PAST_CUE);
+    if (cue) return cue[0];
+    return PAST_AFTER.test(text.slice(finding.article.end, finding.article.end + 12)) ? "뒤 값으로 바뀜" : null;
+  }
+  const own = (ownNames || []).map(squeeze).filter(name => name.length >= 2);
+  if (!own.length) return null;
+  const isOwn = name => own.some(o => o.includes(name) || name.includes(o));
+  for (const from of [sentences[at].start, at > 0 ? sentences[at - 1].start : null]) {
+    if (from === null) continue;
+    const win = squeeze(text.slice(from, finding.article.start));
+    let best = null;
+    for (const name of [...POLLSTERS, ...own]) {
+      const i = win.lastIndexOf(name);
+      if (i >= 0 && (!best || i + name.length > best.end)) best = { name, end: i + name.length };
+    }
+    if (best) return isOwn(best.name) ? null : best.name;
+  }
+  return null;
+}
 
 // 사람 수(2026-12-02): "국민의힘 지지층(422명)"처럼 집단의 사례수를 적은 숫자도 표의 사례수 칸과 맞출 수 있다.
 const PERCENT = /^\d+(?:\.\d+)?%$/;
@@ -135,8 +169,8 @@ function redAnchor(finding, cell, table, findings, sentences, articleText) {
 
 // AI가 고른 칸을 검증해 적용한다. picks: [{id, table_id, row, column}]
 // articleText를 주면 정당 칸 이름 확인(unanchoredParty)도 한다.
-export function applyAiCellPicks(findings, picks, tables, articleText = "", { allowRed = true, rescue = null } = {}) {
-  const stats = { confirmed: 0, mismatched: 0, red: 0, unusable: 0, duplicate: 0, unanchored: 0 };
+export function applyAiCellPicks(findings, picks, tables, articleText = "", { allowRed = true, rescue = null, ownNames = [] } = {}) {
+  const stats = { confirmed: 0, mismatched: 0, red: 0, unusable: 0, duplicate: 0, unanchored: 0, lavender: 0 };
   const sentences = articleText ? segments(articleText) : [];
   const eligible = new Set(aiConfirmTargets(findings).map(f => f.id));
   const resolved = [];
@@ -152,7 +186,24 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "", { al
     answered.add(finding.id);
     const table = Number.isInteger(pick.table_id) && pick.table_id >= 0 ? tables[pick.table_id] : null;
     // 표 번호를 비워 두면(null·-1) AI가 '모르겠다'고 답한 것, 없는 번호면 없는 표를 고른 것이다(5단계 원인 나누기, 2026-12-17).
-    if (!table) { trail(finding, pick.table_id === null || pick.table_id === undefined || pick.table_id === -1 ? "ai_unsure" : "no_table"); continue; }
+    if (!table) {
+      const kind = pick.kind;
+      const cue = (kind === "past" || kind === "other_survey") && articleText ? lavenderCue(kind, finding, sentences, articleText, ownNames) : null;
+      if (cue) {
+        const past = kind === "past";
+        Object.assign(finding, { outsidePdf: true, comparisonReason: past ? "other_period" : "other_survey", ...(past ? { changeKind: "prior" } : {}),
+          aiLavender: kind, ruleDetail: finding.detail,
+          detail: past ? `AI 판단: 이번 조사보다 앞선 시점의 값입니다(기사 글의 '${cue}'). 이번 결과통계표에는 없는 정보라 대조하지 않았습니다.`
+            : `AI 판단: 다른 조사(${cue})의 값입니다. 이번 결과통계표에는 없는 정보라 대조하지 않았습니다.` });
+        stats.lavender++;
+        trail(finding, past ? "ai_past" : "ai_other_survey");
+        continue;
+      }
+      // 표 번호를 비워 두면(null·-1) AI가 칸을 못 고른 것이다. kind가 있으면 그 이유를 남긴다(단서가 없어 연보라로 못 바꾼 경우 포함).
+      const none = pick.table_id === null || pick.table_id === undefined || pick.table_id === -1;
+      trail(finding, !none ? "no_table" : kind === "past" ? "ai_past_no_cue" : kind === "other_survey" ? "ai_other_no_cue" : kind === "change" ? "ai_change" : "ai_unsure");
+      continue;
+    }
     const row = clean(pick.row), column = clean(pick.column);
     // 사람 수는 사례수(명) 칸, % 숫자는 % 칸과만 맞춘다.
     const unit = isCountQuote(finding.article.quote) ? "명" : "%";

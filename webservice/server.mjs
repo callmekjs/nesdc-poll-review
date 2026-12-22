@@ -502,7 +502,10 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
       return { state: "used", model: imageRescueModel, images: rescueImages.size, usage: again.usage, rescued: reread.findings };
     }).catch(error => ({ state: "unavailable", model: imageRescueModel, images: rescueImages.size, adopted: 0, reason: String(error.message || error) })) : null;
     // AI가 고른 칸의 값이 기사 숫자와 같으면 초록(AI 확인). 다르면 회색, 단 프로그램이 줄·칸을 직접 확인한 경우만 빨강(D2).
-    const checked = applyAiCellPicks(findings, confirm.picks, confirm.tables, article.text);
+    // 이번 조사 기관 이름(2026-12-22): AI가 '다른 조사 값'이라 답한 숫자를 연보라로 바꿀 때, 가장 가까운 기관 이름이 이번 조사 것이 아닌지 본다.
+    const ownProfile = surveyProfile(pdfs);
+    const ownNames = [...(ownProfile.names || []), ownProfile.agency].filter(Boolean);
+    const checked = applyAiCellPicks(findings, confirm.picks, confirm.tables, article.text, { ownNames });
     suggestion.numberCheck = { state: confirm.state, model: confirm.model, asked: confirm.asked, cached: confirm.cached || 0, failed: confirm.failed || 0,
       usage: confirm.usage, reason: confirm.reason, ...checked };
     if (redNumberAsk || redMissingAsk) {
@@ -516,7 +519,7 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     const rescue = confirm.state === "used" ? rescueModel(confirm.model) : null;
     if (rescue) {
       const again = await timed("ai_rescue", () => confirmNumbersWithAi(askArticle, findings, pdfs, { model: rescue, cache: confirmCache }));
-      const rescued = again.state === "used" ? applyAiCellPicks(findings, again.picks, again.tables, article.text, { allowRed: false, rescue }) : null;
+      const rescued = again.state === "used" ? applyAiCellPicks(findings, again.picks, again.tables, article.text, { allowRed: false, rescue, ownNames }) : null;
       suggestion.numberRescue = { state: again.state, model: rescue, asked: again.asked, cached: again.cached || 0, failed: again.failed || 0, usage: again.usage, reason: again.reason, ...(rescued || {}) };
     }
     if (imageRescue) {

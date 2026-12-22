@@ -38,6 +38,9 @@ const AI_RESULT_LABELS = {
   no_such_cell: "AI가 고른 줄·칸 이름이 표에 없음",
   no_table: "AI가 없는 표를 고름",
   ai_unsure: "AI가 어느 표인지 모르겠다고 답함",
+  ai_past_no_cue: "AI는 지난 시점 값이라 했지만 문장에 시점 단서가 없어 회색 유지",
+  ai_other_no_cue: "AI는 다른 조사 값이라 했지만 가까운 기관 이름이 없어 회색 유지",
+  ai_change: "AI가 지난 조사 대비 증감이라고 답함",
   no_answer: "AI가 답하지 않음",
   no_answer_or_no_cell: "AI가 답하지 않았거나 없는 칸 이름을 고름(예전 기록이라 구분 못 함)",
 };

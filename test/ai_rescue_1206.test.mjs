@@ -33,5 +33,5 @@ assert.equal(findings[0].status, "충족·일치");
 assert.equal(findings[0].aiRescued, "gpt-5");
 assert.match(findings[0].detail, /gpt-5, 다시 묻기/);
 const server = readFileSync(new URL("../webservice/server.mjs", import.meta.url), "utf8");
-assert.match(server, /applyAiCellPicks\(findings, again\.picks, again\.tables, article\.text, \{ allowRed: false, rescue \}\)/);
+assert.match(server, /applyAiCellPicks\(findings, again\.picks, again\.tables, article\.text, \{ allowRed: false, rescue, ownNames \}\)/);
 console.log("ai_rescue_1206 ok");

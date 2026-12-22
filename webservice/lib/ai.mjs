@@ -184,10 +184,15 @@ const CONFIRM_SYSTEM = "여론조사 보도 기사의 지정된 수치(target)�
   + "각 항목마다 table_id, row, column을 tables에 적힌 이름 그대로 고르세요. 집단 언급이 없으면 '전체' 행입니다. "
   + "기사 문장에 정당 이름이 없으면 정당 지지도 표의 정당 칸을 고르지 마세요. '혁신'(조국혁신당)·'개혁'(개혁신당)·'국힘'처럼 줄여 쓴 이름도 정당 이름입니다. "
   + "target이 '○○명'이면 그 집단 행의 사례수 열을 고르세요. "
-  + "지난 조사 값, 지난 조사 대비 증감, 다른 조사 값이거나 어느 칸인지 하나로 좁힐 수 없으면 table_id를 -1로 하세요.";
+  + "kind로 답의 종류를 적으세요: 이번 조사 결과표의 칸을 골랐으면 cell. 칸을 고르지 못하면 table_id를 -1로 하고 kind를 다음 중 하나로 하세요: "
+  + "past(이번 조사보다 앞선 시점의 값 — 지난주·직전 조사·한 달 전·당시 등의 값), other_survey(다른 조사기관이나 다른 조사의 값), "
+  + "change(지난 조사 대비 증감), unsure(이번 조사 값 같지만 칸을 하나로 좁힐 수 없음).";
+// kind(2026-12-22 담당자 결정): 예전에는 지난 시점·다른 조사·모르겠음을 모두 -1 하나로 받아 전부 회색이 됐다.
+// 지난 시점·다른 조사는 문장에 그 단서가 있을 때만 연보라로 바꾼다(lib/aicells.mjs lavenderCue).
 const CONFIRM_SCHEMA = { type: "object", additionalProperties: false, required: ["answers"], properties: { answers: { type: "array", items: {
-  type: "object", additionalProperties: false, required: ["id", "table_id", "row", "column"],
-  properties: { id: { type: "string" }, table_id: { type: "integer" }, row: { type: "string" }, column: { type: "string" } } } } } };
+  type: "object", additionalProperties: false, required: ["id", "kind", "table_id", "row", "column"],
+  properties: { id: { type: "string" }, kind: { type: "string", enum: ["cell", "past", "other_survey", "change", "unsure"] },
+    table_id: { type: "integer" }, row: { type: "string" }, column: { type: "string" } } } } } };
 
 // 기사 그림 읽기(2026-11-23): 그림의 숫자와 표·행·열 이름만 받는다. PDF 값은 보내지 않는다.
 // 비교와 판정은 lib/aiimages.mjs가 한다. NESDC_AI_IMAGE_READ=0이면 끈다.
@@ -375,7 +380,7 @@ export function rescueModel(model = currentModel()) {
 export function confirmTaskKey(model, promptTables, task) {
   return createHash("sha256").update(JSON.stringify([CONFIRM_VERSION, model, CONFIRM_SYSTEM, CONFIRM_SCHEMA, promptTables, task.before, task.target, task.after])).digest("hex");
 }
-const CONFIRM_VERSION = 1;
+const CONFIRM_VERSION = 2; // 2: kind(지난 시점·다른 조사·증감·모르겠음) 추가
 
 export async function confirmNumbersWithAi(article, findings, pdfs, { model: chosen = null, targets: given = null, cache = null } = {}) {
   const model = chosen || currentModel();

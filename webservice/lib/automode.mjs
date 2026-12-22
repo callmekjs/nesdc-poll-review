@@ -2,6 +2,7 @@
 // 반자동 모드 = 지금 방식(담당자가 기사 주소를 붙여 넣음). 자동 모드 = AI가 웹 검색으로 최초·인용 공표 기사를 찾고,
 // 찾은 기사마다 지금의 검토(/api/reviews)를 그대로 돌린다. 켜기: NESDC_AUTO_MODE=1 (운영 서버에서는 꺼 둠).
 import { surveyProfile } from "./surveys.mjs";
+import { POLLSTERS } from "./pollsters.mjs";
 
 export const AUTO_LIMIT = 10; // 한 번에 검토할 기사 수 상한(언론사에 반복 접속하지 않게)
 
@@ -305,9 +306,7 @@ const plain = html => String(html || "").replace(/<[^>]+>/g, "").replace(/&quot;
 const hostOf = url => { try { return new URL(url).hostname.replace(/^(?:www|m|mobile)\./, ""); } catch { return ""; } };
 
 // 근거가 약한 기사에서 '다른 조사' 표지로 쓰는 조사기관 이름(띄어쓰기 없이).
-const OTHER_POLLSTERS = ["리얼미터", "한국갤럽", "갤럽", "KSOI", "한국사회여론연구소", "전국지표조사", "NBS", "엠브레인퍼블릭", "케이스탯리서치",
-  "코리아리서치", "한국리서치", "미디어토마토", "여론조사꽃", "조원씨앤아이", "에이스리서치", "리서치뷰", "알앤써치", "한길리서치", "피앰아이",
-  "넥스트리서치", "입소스", "메타보이스", "코리아정보리서치", "리서치웰", "올리서치", "목회데이터연구소", "시그널앤펄스", "데일리리서치", "퓨리서치"];
+const OTHER_POLLSTERS = POLLSTERS;
 
 // 제한 보류(2026-12-16 담당자: "네이버 관련 기사는 무수히 많은데 못 찾는다, 하지 말라고 한 것 다 보류"):
 // 네이버는 본문 전체에서 기관 이름을 찾아 기사를 주지만, 우리는 두 줄 요약만 보고 버리고 있었다(디지털타임스 "김어준의 '꽃'도…" 요약엔
