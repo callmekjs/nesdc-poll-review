@@ -1139,6 +1139,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS sheet_log (
     sheet_row INTEGER, row_json TEXT, already TEXT
   ); CREATE INDEX IF NOT EXISTS sheet_log_key ON sheet_log(url_key);`);
 const SHEET_PENDING_DAYS = 3;
+// 시트 연결(12-23) 전에 한 검토는 대기 목록에 안 보인다(2026-12-23 담당자: "이전에 했던 건 나오지 않게, 헷갈려") — 이 시각 뒤 검토만
+const SHEET_QUEUE_FROM = process.env.NESDC_SHEET_QUEUE_FROM || "2026-12-23T07:10:00.000Z";
 const sheetReady = () => Boolean(process.env.NESDC_SHEET_URL && process.env.NESDC_SHEET_KEY);
 async function callSheet(body) {
   const response = await fetch(process.env.NESDC_SHEET_URL, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
@@ -1186,7 +1188,8 @@ const humanOnly = (req, res) => {
 app.get("/api/sheet/available", (_req, res) => res.json({ on: sheetReady() }));
 // 시트 기록 대기 목록: 최근 3일 검토 중 URL이 있고 아직 기록·'기록 안 함'·중복 처리하지 않은 기사(여러 조사 기사는 한 줄)
 app.get("/api/sheet/pending", async (_req, res) => {
-  const since = new Date(Date.now() - SHEET_PENDING_DAYS * 86400e3).toISOString();
+  const recent = new Date(Date.now() - SHEET_PENDING_DAYS * 86400e3).toISOString();
+  const since = recent > SHEET_QUEUE_FROM ? recent : SHEET_QUEUE_FROM;
   const rows = db.prepare("SELECT id, created_at, article_url FROM reviews WHERE created_at >= ? AND article_url IS NOT NULL AND article_url <> '' ORDER BY created_at DESC LIMIT 400").all(since);
   const seen = new Set(), items = [];
   for (const r of rows) {
@@ -1211,7 +1214,7 @@ app.get("/api/sheet/pending", async (_req, res) => {
   }
   // A열에 '먼저 검토한 사람 이름'이 뜬 채로 남아 있는 줄(이 서버가 쓴 줄, 아직 안 지움)
   const alerts = db.prepare(`SELECT l.review_id, l.sheet_row, l.already, l.row_json, l.at FROM sheet_log l WHERE l.status='written' AND l.already IS NOT NULL AND l.at >= ?
-    AND NOT EXISTS (SELECT 1 FROM sheet_log r WHERE r.url_key=l.url_key AND r.id > l.id) ORDER BY l.id DESC LIMIT 50`).all(since)
+    AND NOT EXISTS (SELECT 1 FROM sheet_log r WHERE r.url_key=l.url_key AND r.id > l.id) ORDER BY l.id DESC LIMIT 50`).all(recent)
     .map(a => ({ review_id: a.review_id, row: a.sheet_row, already: a.already, at: a.at, title: JSON.parse(a.row_json || "{}").title || "" }));
   const writtenToday = db.prepare("SELECT COUNT(*) AS n FROM sheet_log WHERE status='written' AND at >= ?").get(new Date(Date.now() - 86400e3).toISOString()).n;
   res.json({ on: sheetReady(), days: SHEET_PENDING_DAYS, items, alerts, writtenToday, checkError });
