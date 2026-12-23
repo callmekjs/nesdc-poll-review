@@ -1026,7 +1026,9 @@ const MONTHLY_CUE = /통합|월간|월별|월\s*평균/;                        
 const RANGE_AFTER = /^\s*(?:[초중후]\s*반|[~～∼〜–]\s*\d)/;              // "40% 초반대", "39%~41%"의 앞 값
 const RANGE_BEFORE = /\d\s*(?:%\s*[~～∼〜–\-]|[~～∼〜–])\s*$/;          // "39%~41%"·"39~41%"의 뒤 값
 const AUX_TIGHT = /^(?:은|는|이|가|도)?(?:전주|지난주|직전조사|직전|전월|지난달|전주보다|지난주보다|전주대비|지난주대비)?\d+(?:\.\d+)?%?p(?:포인트)?(?:내린|오른|하락한|상승한|떨어진|낮아진|높아진|빠진|반등한|급락한|급등한|증가한|감소한|줄어든|늘어난|만회한|이탈한|이탈해|내려|올라|하락해|상승해|떨어져|빠져|줄어|늘어)$/;
-const CHANGE_CUE = /하락|상승|증가|감소|올랐|내렸|떨어|늘었|줄었|오른|내린|반등|급등|급락/;
+// 2026-12-23 QA: "무당층은 1.6%p 늘어난 9.8%"·"0.4%p 줄어 2.2%"·"3.0%포인트 낮아졌다"·"9.5%p 이탈한"·"5.1%p 꺾인"도 증감이다.
+// (격차가 '벌어졌다·좁혀졌다'는 이번 조사 격차일 수 있어 넣지 않는다.)
+const CHANGE_CUE = /하락|상승|증가|감소|올랐|내렸|떨어|늘었|줄었|오른|내린|반등|급등|급락|늘어|줄어|높아졌|낮아졌|높아진|낮아진|내려갔|올라갔|뛰었|뛴|이탈|빠졌|빠진|꺾/;
 
 const REASON_CONTINUE = /뒤를\s*이|뒤따|이어|순으로|순이었|순이다|다음으로/;
 // 평가 이유 목록의 긍정/부정 방향(2026-11-27). 숫자 앞(같은 문장)의 가장 가까운 표현, 없으면 같은 문단 앞 문장의
@@ -1711,6 +1713,9 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
 
     // 2) %p — 같은 문장(없으면 같은 문단의 앞 문장)의 두 수치 차이(격차)인지 확인
     if (number.unit === "%p") {
+      // "10%p 넘게 벌어졌다"·"10%p 이상 앞선"·"15%p 안팎의 차이"(2026-12-23 QA): %와 같이 기준값·어림 표현이다. 단일 격차와 비교하지 않는다.
+      // 증감을 말하는 문장("10%p 이상 하락")은 아래의 증감폭(비해당) 판단을 그대로 따른다.
+      if (approximate && !CHANGE_CUE.test(sentenceText) && !OTHER_POLL_CUE.test(sentenceText)) return push({ comparisonReason: "approximate_expression", detail: "기사의 어림값·기준값 표현입니다(예: 10%p 이상). 결과표의 두 값 차이와 직접 비교하지 않습니다." });
       // 증감 단서가 있어도 먼저 이번 조사 두 수치의 격차인지 확인한다("'부정평가'가 '긍정평가' 대비 26.9%p 앞서",
       // 2026-11-21 에브리뉴스 48877). 격차와 같지 않을 때만 증감폭으로 본다.
       const changeCue = CHANGE_CUE.test(sentenceText) || OTHER_POLL_CUE.test(sentenceText);
@@ -2787,7 +2792,20 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     const after = articleText.slice(f.article.end, s.end);
     const firstAt = re => { const m = [...after.matchAll(re)][0]; return m ? m.index : Infinity; };
     const approvalAfter = firstAt(APPROVAL_WORD) < Math.min(40, firstAt(PARTY_WORD));
-    if ((a < 0 || a < b) && !approvalAfter) return f;
+    // "이 대통령 지지율은 … 35.3%였다. 연령별로는 40대가 3.8%포인트 내린 39.6%, …"(2026-12-23 QA 17393): 숫자 문장에 국정·정당 낱말이
+    // 하나도 없으면 같은 문단의 앞 문장(3개까지)에서 마지막으로 말한 주제를 이어받는다. 앞 문장도 정당 이야기면 그대로 둔다.
+    let carried = false;
+    if (a < 0 && b < 0 && !approvalAfter && firstAt(PARTY_WORD) === Infinity) {
+      const i = sentences.indexOf(s);
+      for (let k = i - 1; k >= Math.max(0, i - 3) && sentences[k].paragraph === s.paragraph; k--) {
+        const text = articleText.slice(sentences[k].start, sentences[k].end);
+        const pa = Math.max(-1, ...[...text.matchAll(APPROVAL_WORD)].map(m => m.index)), pb = Math.max(-1, ...[...text.matchAll(PARTY_WORD)].map(m => m.index));
+        if (pa < 0 && pb < 0) continue;
+        carried = pa > pb;
+        break;
+      }
+    }
+    if ((a < 0 || a < b) && !approvalAfter && !carried) return f;
     return { ...f, status: "추가 확인 필요", comparisonReason: "other_survey",
       detail: "국정·직무 평가 숫자로 보입니다. 이번 조사 결과표(등록현황: 정당 지지도)에는 이 문항이 없어, 함께 발표된 다른 조사의 결과라 이번 PDF로 확인할 수 없습니다." };
   };

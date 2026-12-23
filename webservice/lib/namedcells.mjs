@@ -19,6 +19,19 @@ const META_COLUMN = /^(?:비율|사례수|조사완료사례수|가중값적용�
 const bare = s => squeeze(s).replace(/[▣◈■□◆◇●○※*]/g, "");
 const bareColumn = s => squeeze(s).replace(/^[+＋]/, "").replace(/(?:\(합\)|%)+$/, "");
 
+// 표 제목의 주제 낱말: 띄어쓰기로 나눈 낱말에서 조사·괄호를 떼고, 표를 가리키지 않는 질문 투 낱말은 뺀다(2자 이상).
+// '대통령 직무 수행 평가' → 대통령·직무·수행·평가, '선생님께서 지지하시는 당은 …?' → 지지하시는(질문 투) 등은 빠지고 남는 것만.
+const STEM_PARTICLE = /(?:으로서의|로서의|에서는|에서|에게|에는|으로|에|의|은|는|이|가|을|를|과|와|로|도)$/;
+const STEM_FILLER = /^(?:선생님|귀하|여러분|어떻게|어느|다음|무엇|누구|얼마나|대해|대한|관련|정도|조사|결과|문항|응답|전체|그럼|그렇다면|하십니까|생각하십니까|평가하십니까|지지하십니까|입니까|있습니까|보십니까)/;
+export function topicStems(title) {
+  const out = new Set();
+  for (const word of String(title || "").replace(/\(.*?\)|\[.*?\]/g, " ").split(/[\s·/,]+/)) {
+    const whole = squeeze(word).replace(/[?？.]$/, ""), cut = whole.replace(STEM_PARTICLE, ""), stem = cut.length >= 2 ? cut : whole;
+    if (stem.length >= 2 && !STEM_FILLER.test(stem) && !/\d/.test(stem)) out.add(stem);
+  }
+  return [...out];
+}
+
 function columnSaid(win, title, column, row) {
   const col = bareColumn(column);
   if (cellNamedIn(win, title, col, row).columnNamed) return true;
@@ -135,6 +148,15 @@ export function greenNamedCells(findings, statistics, articleText) {
         found.splice(0, found.length, ...narrowed);
         values = new Set(found.map(c => Number(c.value)));
       }
+    }
+    // 같은 줄·칸 이름이 여러 문항 표에 있어 값이 갈리면("연령별로는 40대가 51%로 가장 높았고 … 직무 긍정률이 절반을 넘겼다", 2026-12-23 QA
+    // 갤럽 17392), 이 문단(숫자 문장 끝까지)에 표 제목의 주제 낱말이 가장 많이 나온 표만 남긴다. 그래도 값이 하나가 아니면 그대로 둔다.
+    if (values.size > 1) {
+      const para = squeeze(articleText.slice(sentences.find(s => s.paragraph === sentences[at].paragraph)?.start ?? sentences[at].start, sentences[at].end));
+      const score = t => topicStems(t.title).filter(w => para.includes(w)).length;
+      const best = Math.max(...found.map(c => score(tableOf.get(c))));
+      const narrowed = best > 0 ? found.filter(c => score(tableOf.get(c)) === best) : [];
+      if (narrowed.length && new Set(narrowed.map(c => Number(c.value))).size === 1) { found.splice(0, found.length, ...narrowed); values = new Set(found.map(c => Number(c.value))); }
     }
     if (values.size !== 1 || !matchesDisplayedValue([...values][0], value, null)) continue;
     const cell = found.find(c => c.source !== "ai_page") || found[0];

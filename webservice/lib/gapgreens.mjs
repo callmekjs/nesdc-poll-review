@@ -55,5 +55,24 @@ export function greenGaps(findings, articleText) {
     });
     stats.green++;
   }
+  // 다른 조사 두 수치의 격차(2026-12-23 QA, 17393 "부정평가는 61.5%로 긍정평가보다 26.2%포인트 높았다" — 함께 발표된 국정평가 조사):
+  // 바로 앞의 두 숫자가 모두 '다른 조사 값'(연보라)이고 그 차이가 기사 %p와 정확히 같으면, 이 %p도 이번 PDF에 없는 다른 조사 값이다.
+  // 색은 회색 그대로 두고 연보라 표시만 붙인다(초록·빨강 아님). 숫자가 셋 이상이거나 차이가 안 맞으면 그대로 둔다.
+  const others = findings.filter(f => f.outsidePdf && f.comparisonReason === "other_survey" && f.article && PERCENT_QUOTE.test(f.article.quote || ""));
+  for (const f of findings) {
+    if (!f.id?.startsWith("number-") || f.status !== "추가 확인 필요" || !f.article || f.outsidePdf || f.comparisonReason !== "unresolved_cell") continue;
+    const m = String(f.article.quote || "").match(GAP_QUOTE);
+    const at = m ? sentenceOf(f.article.start) : -1;
+    if (at < 0 || AFTER_SKIP.test(articleText.slice(f.article.end, f.article.end + 6))) continue;
+    let near = others.filter(g => sentenceOf(g.article.start) === at && g.article.start < f.article.start);
+    if (near.length < 2) near = [...others.filter(g => sentenceOf(g.article.start) === at - 1), ...near];
+    // 같은 문장·앞 문장에 이번 조사로 확인한 숫자가 끼어 있으면 어느 짝인지 모른다
+    if (near.length !== 2 || greens.some(g => [at, at - 1].includes(sentenceOf(g.article.start)) && g.article.start < f.article.start && g.article.start > near[0].article.start)) continue;
+    const [x, y] = near.map(g => parseFloat(g.article.quote));
+    if (Math.abs(Math.round(Math.abs(x - y) * 10) / 10 - Number(m[1])) > 1e-9) continue;
+    Object.assign(f, { outsidePdf: true, comparisonReason: "other_survey", scope: near[0].scope || f.scope, pdf: null,
+      detail: `앞의 두 수치 ${near[0].article.quote}·${near[1].article.quote}의 차이입니다. 두 수치가 이번 조사 PDF에 없는 다른 조사 값이라 이 격차도 대조하지 않았습니다.` });
+    stats.outside = (stats.outside || 0) + 1;
+  }
   return stats;
 }
