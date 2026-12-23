@@ -132,19 +132,26 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
       }
       // 주제가 다른 기사(2026-12-16 담당자 결정: 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율 기사만 자동 검토)는 검토하지 않고 직접 확인으로.
       // 이미 구글 시트에 적힌 기사 표시(2026-12-23 담당자): 시트를 한 번 읽어 주소·제목이 같은 기사에 '시트에 있음'을 붙이고, [모두 고르기]에서 뺀다(직접 체크하면 검토 가능).
-  async function markInSheet(articles){
-    if(!articles.length)return;
+  async function markInSheet(articles,fresh=false){
+    const btn=$('autoSheetCheck'),note=()=>{let d=$('sheetDupNote');if(!d){d=document.createElement('div');d.id='sheetDupNote';d.className='summary';d.style.marginTop='6px';$('autoFacts').append(d);}return d;};
+    if(!articles?.length){note().textContent='먼저 [기사 찾기]로 기사를 찾아 주세요.';return;}
+    if(btn){btn.disabled=true;btn.textContent='구글 시트 읽는 중…';}
+    // 다시 누르면 지난 표시를 지우고 새로 한다
+    $('autoRows').querySelectorAll('.insheet').forEach(x=>x.remove());
+    $('autoRows').querySelectorAll('tr').forEach(tr=>{tr.style.background='';const b=tr.querySelector('.autopick');if(b)delete b.dataset.insheet;});
+    note().textContent='구글 시트를 읽는 중입니다…';
     try{
-      const r=await fetch('/api/sheet/lookup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({items:articles.map(a=>({url:a.url,title:a.title}))})});
+      const r=await fetch('/api/sheet/lookup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({fresh,items:articles.map(a=>({url:a.url,title:a.title}))})});
       const d=await r.json();if(!r.ok)throw Error(d.error);
       let n=0;
       d.found.forEach((f,k)=>{if(!f)return;const tr=$('autoRows').querySelector(`tr[data-k="${k}"]`);if(!tr)return;n++;
         const box=tr.querySelector('.autopick');if(box){box.checked=false;box.dataset.insheet='1';}
-        tr.style.background='#f4f4f4';
-        tr.children[2].insertAdjacentHTML('beforeend',`<br><span class="badge review" style="font-size:11px" title="${esc(f.title)}">시트에 이미 있음 · ${esc(f.checker||'?')} · ${f.row}번째 줄${f.how==='title'?' (제목이 같음)':''}${f.registration?' · '+esc(f.registration):''}</span>`);});
+        tr.style.background='#eeeeee';
+        tr.children[2].insertAdjacentHTML('beforeend',`<span class="insheet"><br><span class="badge review" style="font-size:11px" title="${esc(f.title)}">시트에 이미 있음 · ${esc(f.checker||'?')} · ${f.row}번째 줄${f.how==='title'?' (제목이 같음)':''}${f.registration?' · '+esc(f.registration):''}</span></span>`);});
       pickCount();
-      $('autoFacts').insertAdjacentHTML('beforeend',`<div class="summary" style="margin-top:6px">${n?`<b>구글 시트에 이미 적힌 기사 ${n}건</b>을 회색 줄로 표시했습니다([모두 고르기]에서 빠짐 · 필요하면 직접 체크).`:'구글 시트와 겹치는 기사는 없습니다.'} <span class="muted">시트 ${d.rows.toLocaleString()}줄 확인</span></div>`);
-    }catch(error){$('autoFacts').insertAdjacentHTML('beforeend',`<div class="summary" style="margin-top:6px">구글 시트와 겹치는지 확인하지 못했습니다: ${esc(error.message)}</div>`);}
+      note().innerHTML=`${n?`<b>구글 시트에 이미 적힌 기사 ${n}건</b>을 회색 줄로 표시했습니다([모두 고르기]에서 빠짐 · 필요하면 직접 체크).`:'<b>구글 시트와 겹치는 기사는 없습니다.</b>'} <span class="muted">찾은 기사 ${articles.length}건 · 시트 ${d.rows.toLocaleString()}줄 확인 (${new Date().toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'})})</span>`;
+    }catch(error){note().textContent='구글 시트와 겹치는지 확인하지 못했습니다: '+error.message;}
+    finally{if(btn){btn.disabled=false;btn.textContent='구글 겹치기 확인';}}
   }
   // 기사 골라 검토(2026-12-16 담당자 요청): 담당자가 직접 고른 기사는 주제·지정일시 표시가 있어도 검토한다(목록에 미리 알려 둠).
       if(!ctx.picked&&a.offTopic){rowOf(k).querySelector('.autostate').innerHTML='<span class="badge review">주제 확인 필요</span><br><span class="muted" style="font-size:11px">제목·요약에 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율 내용이 없어 자동 검토하지 않았습니다 — 필요하면 직접 확인</span>';semiButton(rowOf(k),a);continue;}
@@ -273,7 +280,7 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
     $('modeBar').hidden=false;
     document.querySelectorAll('.modebtn').forEach(b=>b.onclick=()=>{if(!autoRunning)setMode(b.dataset.mode);});
     $('autoRun').onclick=runAuto;$('autoMore').onclick=runMore;$('autoRun').textContent=FIND_LABEL;
-    $('autoPickRun').onclick=runPicked;$('autoPickAll').onclick=()=>{pickBoxes().forEach(b=>{if(!b.dataset.insheet)b.checked=true;});pickCount();};$('autoPickNone').onclick=()=>{pickBoxes().forEach(b=>b.checked=false);pickCount();};
+    $('autoPickRun').onclick=runPicked;$('autoSheetCheck').onclick=()=>markInSheet(lastRun?.articles,true);$('autoPickAll').onclick=()=>{pickBoxes().forEach(b=>{if(!b.dataset.insheet)b.checked=true;});pickCount();};$('autoPickNone').onclick=()=>{pickBoxes().forEach(b=>b.checked=false);pickCount();};
     setMode('semi');
   }).catch(()=>{});
 })();
