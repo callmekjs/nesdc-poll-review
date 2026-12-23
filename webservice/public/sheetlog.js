@@ -40,10 +40,13 @@ async function loadSheetQueue() {
   try {
     const r = await fetch('/api/sheet/pending');
     const data = await r.json();
-    queue = data.items || [];
+    // 시트에 이미 있는 기사는 보여 줄 필요가 없다(2026-12-23 담당자) — 숫자만 알린다
+    const all = data.items || [];
+    queue = all.filter(i => !i.found);
+    const hidden = all.length - queue.length;
     renderQueue();
     renderAlerts(data.alerts || []);
-    $('sheetQueueState').innerHTML = (queue.length ? `작성 대기 ${queue.length}건` : '작성할 기사가 없습니다.') + (data.writtenToday ? ` · 최근 하루 ${data.writtenToday}건 작성함` : '')
+    $('sheetQueueState').innerHTML = (queue.length ? `작성 대기 ${queue.length}건` : '작성할 기사가 없습니다.') + (hidden ? ` · 시트에 이미 있는 ${hidden}건은 숨김` : '') + (data.writtenToday ? ` · 최근 하루 ${data.writtenToday}건 작성함` : '')
       + (data.checkError ? ` · ${red('시트에 이미 있는지 확인하지 못했습니다: ' + data.checkError)}` : '');
   } catch (error) { $('sheetQueueState').innerHTML = red('목록을 불러오지 못했습니다: ' + error.message); }
   finally { queueLoading = false; }
@@ -68,9 +71,8 @@ const cellInput = (k, key, value, width, holder = '') => `<input data-k="${k}" d
 function renderQueue() {
   $('sheetQueueRows').innerHTML = queue.map((item, k) => {
     const c = item.counts || {}, r = item.row;
-    const found = item.found ? red(`이미 시트 ${item.found.row}번째 줄에 있음(확인자 ${item.found.checker || '?'})`) : '';
-    return `<tr data-k="${k}"><td><input type="checkbox" class="sheetpick" data-k="${k}" ${item.found ? 'disabled' : 'checked'}></td>`
-      + `<td>${cellInput(k, 'title', r.title, '320px')}<br><a href="${esc(r.url)}" target="_blank" rel="noopener" class="muted" style="font-size:11px">${esc(r.url.slice(0, 70))}</a>${found ? '<br>' + found : ''}</td>`
+    return `<tr data-k="${k}"><td><input type="checkbox" class="sheetpick" data-k="${k}"></td>`
+      + `<td>${cellInput(k, 'title', r.title, '320px')}<br><a href="${esc(r.url)}" target="_blank" rel="noopener" class="muted" style="font-size:11px">${esc(r.url.slice(0, 70))}</a></td>`
       + `<td>${cellInput(k, 'outlet', r.outlet, '100px', '언론사')}</td><td>${cellInput(k, 'published', r.published, '95px', '2026-12-22')}</td>`
       + `<td>${cellInput(k, 'codes', r.codes, '80px', '없음')}</td><td>${cellInput(k, 'note', r.note, '50px')}</td>`
       + `<td style="white-space:nowrap;font-size:12px">${(item.registration || []).map(esc).join(', ')}<br>빨강 ${c.red || 0} · 누락 ${c.missing || 0} · 회색 ${c.gray || 0}<br><button type="button" class="sheetopen" data-k="${k}">결과 열기</button></td>`
