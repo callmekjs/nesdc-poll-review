@@ -89,6 +89,32 @@ export function areaFit(facts, text, title = "") {
   return others.some(n => scrub.includes(n)) ? false : "province";
 }
 
+// 전국 조사인데 다른 시·군·구 선거 조사 기사(2026-12-23 담당자: 17420 전국 정당 지지도와 17419 강릉 보궐선거가 같은 한길리서치·
+// 폴리뉴스라 자동 찾기에서 섞임, "앞으로도 비슷한 사례가 섞이지 않게"): 제목에 시·군·구 이름이 있고 지역 선거 낱말(보궐선거·보선·
+// 시장/군수/구청장 선거·선거구 …)이 있는데, 이번 조사의 근거(표본 수·조사 기간·'전국')가 제목·요약에 없으면 그 지역 조사 기사로 보고 뺀다.
+const METRO = new Set(["서울", "부산", "대구", "인천", "광주", "대전", "울산", "세종", "제주"]);
+const PLACES = [...new Set(Object.values(SIGUNGU).join(" ").split(" ").filter(n => n.length >= 2 && !METRO.has(n)))];
+const LOCAL_RACE = /보궐\s*선거|재\s*보궐|재보선|보선|재\s*선거|(?:시장|군수|구청장)\s*(?:선거|후보|적합도|가상\s*대결|양자\s*대결|다자\s*대결|지지도|출마)|국회의원\s*(?:선거|후보)|선거구/;
+export function ownEvidence(facts, text) {
+  const f = String(text || "").replace(/\s+/g, "");
+  const m = Number(facts.sample);
+  const sampleHit = !!m && [String(m), m.toLocaleString("en-US"), m >= 1000 ? `${Math.floor(m / 1000)}천${m % 1000 || ""}` : null].filter(Boolean)
+    .some(x => new RegExp(`(?<![\\d,천])${x}명`).test(f));
+  const days = (facts.surveyDays || []).map(d => Number(String(d).slice(8, 10))).filter(Boolean);
+  const dateHit = days.length > 0 && new RegExp(days[0] === days.at(-1) ? `(?<!\\d)${days[0]}일` : `(?<!\\d)${days[0]}일?[~∼～\\-–](?:\\d{1,2}월)?${days.at(-1)}일`).test(f);
+  return sampleHit || dateHit;
+}
+export function localOther(facts, title, summary = "") {
+  if (facts.areaKeys?.length) return false; // 지역 조사는 areaFit이 거른다
+  const all = `${title} ${summary}`;
+  if (/전국/.test(all) || ownEvidence(facts, all)) return false; // 이번(전국) 조사 근거가 있으면 남긴다
+  const flatTitle = String(title || "").replace(/\s+/g, "");
+  // 그 지역 주민을 조사했다는 표현("강릉시 거주 … 510명", "강릉 유권자")은 제목·요약 어디에 있어도 지역 조사 근거
+  const residents = n => new RegExp(`${n}(?:시|군|구)?\\s*(?:에\\s*)?(?:거주|유권자|시민|군민|구민|주민)`).test(all);
+  // 제목의 지명 + 지역 선거 낱말(보궐선거·시장 선거 …)도 지역 조사 근거
+  return PLACES.find(n => all.includes(n) && residents(n)) || (LOCAL_RACE.test(all) && PLACES.find(n => flatTitle.includes(n))) || false;
+}
+
 /** 등록현황(_1)에서 기사 찾기에 필요한 것만 프로그램으로 읽는다(AI 아님). */
 export function registrationFacts(pdfs) {
   const text = flat((pdfs.registration?.pages || []).map(p => p.text || "").join("\n"));
@@ -414,6 +440,7 @@ export function naverCandidates(items, facts, names, days = 7, { strict = true }
     if (!named && strict) continue;
     const area = areaFit(facts, shownTitle + " " + shownSummary, shownTitle);
     if (!area) { dropped++; continue; } // 지역 조사인데 다른 지역(전국·다른 시·군) 기사
+    if (localOther(facts, shownTitle, shownSummary)) { dropped++; continue; } // 전국 조사인데 다른 시·군·구 선거 조사 기사
     const judged = relevant(title, summary, at);
     // 제한 보류 중(2026-12-16)에도 여론조사 기사만 가져온다(2026-12-16 담당자: "여론조사랑 거리가 먼 기사"):
     //  ① 다른 조사로 분명한 기사(다른 조사 날짜·발표일·표본 수)는 뺀다 — 같은 기관이 한 수능 인식 조사(1006명) 등.

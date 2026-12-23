@@ -16,7 +16,7 @@ import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
 import { computeAccuracy } from "./lib/accuracy.mjs";
 import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, pairInitialWithAi, recheckMissingWithAi, groundedArticleQuote, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
   MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel, fetchResponses } from "./lib/ai.mjs";
-import { articleKey, articleTime, registrationFacts, findArticlesWithAi, findInitialWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, topicsOf, articleType, autoStrict, inArea, AUTO_LIMIT } from "./lib/automode.mjs";
+import { articleKey, articleTime, registrationFacts, findArticlesWithAi, findInitialWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, topicsOf, articleType, autoStrict, inArea, localOther, AUTO_LIMIT } from "./lib/automode.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
 import { labelGrayCauses } from "./lib/graycause.mjs";
@@ -606,7 +606,7 @@ app.post("/api/auto/find", async (req, res) => {
     }
     const initialArticles = initial.map(i => i.article).filter(Boolean);
     // 지역 조사(2026-12-16 17406)면 AI가 찾은 인용 기사도 제목·근거에 지역 이름이 있어야 한다(최초 공표 글은 그대로).
-    const merged = mergeArticles(initialArticles, naver.articles, ai.articles.filter(a => inArea(facts, `${a.title || ""} ${a.evidence || ""}`, a.title || "")));
+    const merged = mergeArticles(initialArticles, naver.articles, ai.articles.filter(a => inArea(facts, `${a.title || ""} ${a.evidence || ""}`, a.title || "") && !localOther(facts, a.title || "", a.evidence || "")));
     const articles = merged.filter(a => !reviewedKeys.has(sameUrl(a.url)))
       .map(a => ({ ...a, kind: guessKind(facts, a, mediaHosts) }))
       .map(a => ({ ...a, early: Boolean(designated && a.source !== "ai" && a.source !== "initial" && time(a) < designated) }))
