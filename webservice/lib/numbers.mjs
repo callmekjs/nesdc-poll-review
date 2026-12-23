@@ -211,7 +211,8 @@ const REGION_PART_ALIASES = {
 };
 
 function regionForms(label) {
-  const parts = String(label).split(/[\s/·ㆍ・,]+/).filter(Boolean);
+  // 한길리서치 줄 '충청권'·'호남권'·'강원/제주권'(2026-12-23 QA): 끝의 '권'을 떼고 본다(기사는 "▲충청 39.9%", "▲호남 50.7%").
+  const parts = String(label).split(/[\s/·ㆍ・,]+/).filter(Boolean).map(p => REGION_NAMES.includes(p) ? p : p.replace(/권$/, ""));
   if (!parts.length || parts.length > 6 || !parts.every(p => REGION_NAMES.includes(p))) return null;
   const options = parts.map(p => [p, ...(REGION_PART_ALIASES[p] || [])]);
   const forms = new Set();
@@ -2778,7 +2779,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
   // 그 문항의 숫자는 이번 PDF에 없는 정보(연보라)다. 기사에 등록 표본과 다른 'N명'이 국정평가 낱말과 같은 문장에 있을 때만 쓴다.
   const otherApprovalSurvey = statistics && approvalOnlyElsewhere(articleText, pdfs, tables, sentences);
   const APPROVAL_WORD = /국정|직무\s*(?:수행|평가)|긍정\s*평가|부정\s*평가|긍정률|부정률|(?:대통령|李)[^.%\d]{0,12}지지(?:율|도)/g;
-  const PARTY_WORD = /민주당|국민의힘|국힘|혁신당|개혁신당|진보당|정당|무당층|與|野|민주(?=\s*\d)/g;
+  const PARTY_WORD = /민주당|국민의힘|국힘|혁신당|개혁신당|진보당|정당|무당층|與|野|민주(?=(?:도|는|가|와|의|마저|까지)?\s*\d)/g; // "민주도 37.6% 폭락"(2026-12-23 QA)
   const approvalElsewhere = f => {
     if (!otherApprovalSurvey || !["수치 불일치", "추가 확인 필요"].includes(f.status) || !f.article || !/%$/.test(f.article.quote)
       || f.comparisonReason === "other_survey" || (f.pdf && f.pdf.role !== "statistics")) return f;

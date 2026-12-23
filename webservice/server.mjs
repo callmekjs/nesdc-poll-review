@@ -22,6 +22,7 @@ import { applyAiCellPicks } from "./lib/aicells.mjs";
 import { labelGrayCauses } from "./lib/graycause.mjs";
 import { greenNamedCells } from "./lib/namedcells.mjs";
 import { greenGaps } from "./lib/gapgreens.mjs";
+import { guardForeignBlocks } from "./lib/foreignblock.mjs";
 import { matchInitialByRule, maskedCandidates, applyInitialPicks, markUnmatched, initialSummary } from "./lib/initialcompare.mjs";
 import { redOff, redNumberTargets, redMissingTargets, applyRedNumberPicks, applyRedMissingAnswers } from "./lib/aired.mjs";
 import { applyImageReadings, markSiblingImageValues, imagesToRescue, mergeImageRescue } from "./lib/aiimages.mjs";
@@ -447,6 +448,7 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   const initialLeft = compareInitialRules(findings, article.text, initial);
   // 회색 원인 이름표(2026-12-17, lib/graycause.mjs): 판정은 바꾸지 않고, 회색 숫자마다 막힌 단계·이유만 붙인다.
   if (!useAi) {
+    guardForeignBlocks(findings, article.text, pdfs);
     labelGrayCauses(findings, { statistics: pdfs.statistics, articleText: article.text, aiUsed: false });
     return { article, findings, ai: { state: "skipped", reason: "rules_only", model: null, suggestions: [] }, initialArticle: finishInitial(findings, initial, initialLeft, null) };
   }
@@ -542,6 +544,8 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   if (pageRead?.cells) greenNamedCells(findings, pdfs.statistics, article.text);
   // 격차(%p) 마지막 확인(lib/gapgreens.mjs): 확인이 다 끝난 뒤 초록인 두 숫자의 차이와 정확히 같을 때만 초록.
   greenGaps(findings, article.text);
+  // 다른 조사·지난 회차를 설명하는 괄호 속 숫자(lib/foreignblock.mjs): AI까지 끝난 뒤 초록·빨강을 거둬 연보라로(2026-12-23 QA).
+  guardForeignBlocks(findings, article.text, pdfs);
   labelGrayCauses(findings, { statistics: pdfs.statistics, articleText: article.text, aiUsed: ai?.numberCheck?.state === "used" });
   return { article, findings, ai, initialArticle: finishInitial(findings, initial, initialLeft, initialCheck) };
 }
