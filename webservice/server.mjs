@@ -1,4 +1,5 @@
 import "./lib/env.mjs";
+import { sheetIndex, lookup as lookupSheet } from "./lib/sheetindex.mjs";
 import express from "express";
 import { launchBrowser } from "./lib/browser.mjs";
 import { assertPublicUrl, guardedGoto } from "./lib/urlguard.mjs";
@@ -1186,6 +1187,12 @@ const humanOnly = (req, res) => {
   return true;
 };
 app.get("/api/sheet/available", (_req, res) => res.json({ on: sheetReady() }));
+// 자동 모드가 찾은 기사 중 이미 시트에 적힌 기사 찾기(2026-12-23 담당자): 시트를 링크 공개 CSV로 한 번 읽어(읽기만) 주소·제목으로 맞춘다.
+app.post("/api/sheet/lookup", async (req, res) => {
+  const items = (Array.isArray(req.body?.items) ? req.body.items : []).slice(0, 2000).map(i => ({ url: String(i?.url || ""), title: String(i?.title || "") }));
+  try { const index = await sheetIndex({ fresh: req.body?.fresh === true }); res.json({ rows: index.rows, found: lookupSheet(index, items) }); }
+  catch (error) { res.status(502).json({ error: error.message }); }
+});
 // 시트 기록 대기 목록: 최근 3일 검토 중 URL이 있고 아직 기록·'기록 안 함'·중복 처리하지 않은 기사(여러 조사 기사는 한 줄)
 app.get("/api/sheet/pending", async (_req, res) => {
   const recent = new Date(Date.now() - SHEET_PENDING_DAYS * 86400e3).toISOString();

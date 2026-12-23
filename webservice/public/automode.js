@@ -131,7 +131,22 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
         catch(error){/* 저장 결과를 못 열면 새로 검토한다 */}
       }
       // 주제가 다른 기사(2026-12-16 담당자 결정: 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율 기사만 자동 검토)는 검토하지 않고 직접 확인으로.
-      // 기사 골라 검토(2026-12-16 담당자 요청): 담당자가 직접 고른 기사는 주제·지정일시 표시가 있어도 검토한다(목록에 미리 알려 둠).
+      // 이미 구글 시트에 적힌 기사 표시(2026-12-23 담당자): 시트를 한 번 읽어 주소·제목이 같은 기사에 '시트에 있음'을 붙이고, [모두 고르기]에서 뺀다(직접 체크하면 검토 가능).
+  async function markInSheet(articles){
+    if(!articles.length)return;
+    try{
+      const r=await fetch('/api/sheet/lookup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({items:articles.map(a=>({url:a.url,title:a.title}))})});
+      const d=await r.json();if(!r.ok)throw Error(d.error);
+      let n=0;
+      d.found.forEach((f,k)=>{if(!f)return;const tr=$('autoRows').querySelector(`tr[data-k="${k}"]`);if(!tr)return;n++;
+        const box=tr.querySelector('.autopick');if(box){box.checked=false;box.dataset.insheet='1';}
+        tr.style.background='#f4f4f4';
+        tr.children[2].insertAdjacentHTML('beforeend',`<br><span class="badge review" style="font-size:11px" title="${esc(f.title)}">시트에 이미 있음 · ${esc(f.checker||'?')} · ${f.row}번째 줄${f.how==='title'?' (제목이 같음)':''}${f.registration?' · '+esc(f.registration):''}</span>`);});
+      pickCount();
+      $('autoFacts').insertAdjacentHTML('beforeend',`<div class="summary" style="margin-top:6px">${n?`<b>구글 시트에 이미 적힌 기사 ${n}건</b>을 회색 줄로 표시했습니다([모두 고르기]에서 빠짐 · 필요하면 직접 체크).`:'구글 시트와 겹치는 기사는 없습니다.'} <span class="muted">시트 ${d.rows.toLocaleString()}줄 확인</span></div>`);
+    }catch(error){$('autoFacts').insertAdjacentHTML('beforeend',`<div class="summary" style="margin-top:6px">구글 시트와 겹치는지 확인하지 못했습니다: ${esc(error.message)}</div>`);}
+  }
+  // 기사 골라 검토(2026-12-16 담당자 요청): 담당자가 직접 고른 기사는 주제·지정일시 표시가 있어도 검토한다(목록에 미리 알려 둠).
       if(!ctx.picked&&a.offTopic){rowOf(k).querySelector('.autostate').innerHTML='<span class="badge review">주제 확인 필요</span><br><span class="muted" style="font-size:11px">제목·요약에 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율 내용이 없어 자동 검토하지 않았습니다 — 필요하면 직접 확인</span>';semiButton(rowOf(k),a);continue;}
       if(!ctx.picked&&a.early){rowOf(k).querySelector('.autostate').innerHTML='<span class="badge issue">지정일시 전 게재</span><br><span class="muted" style="font-size:11px">다른 조사이거나 사전 공표일 수 있어 자동 검토하지 않았습니다 — 직접 확인</span>';semiButton(rowOf(k),a);continue;}
       if(fresh>=reviewLimit){pending.push(k);rowOf(k).querySelector('.autostate').textContent='검토 안 함(상한)';continue;}
@@ -246,6 +261,7 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
           :a.early?'<span class="badge issue">지정일시 전 게재</span><br><span class="muted" style="font-size:11px">다른 조사이거나 사전 공표일 수 있음 — 고르면 검토</span>'
           :`<span class="muted">고르면 검토${a.weak?' (근거 약함 · AI 없이 규칙만)':''}</span>`;
       }
+      markInSheet(articles);
       $('autoPick').hidden=!articles.length;pickCount();
       $('autoRows').onchange=e=>{if(e.target.classList.contains('autopick'))pickCount();};
       status.textContent=`기사 ${articles.length}건을 찾았습니다. 검토할 기사를 왼쪽 칸에서 골라 [고른 기사 검토]를 누르세요.`;
@@ -257,7 +273,7 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
     $('modeBar').hidden=false;
     document.querySelectorAll('.modebtn').forEach(b=>b.onclick=()=>{if(!autoRunning)setMode(b.dataset.mode);});
     $('autoRun').onclick=runAuto;$('autoMore').onclick=runMore;$('autoRun').textContent=FIND_LABEL;
-    $('autoPickRun').onclick=runPicked;$('autoPickAll').onclick=()=>{pickBoxes().forEach(b=>b.checked=true);pickCount();};$('autoPickNone').onclick=()=>{pickBoxes().forEach(b=>b.checked=false);pickCount();};
+    $('autoPickRun').onclick=runPicked;$('autoPickAll').onclick=()=>{pickBoxes().forEach(b=>{if(!b.dataset.insheet)b.checked=true;});pickCount();};$('autoPickNone').onclick=()=>{pickBoxes().forEach(b=>b.checked=false);pickCount();};
     setMode('semi');
   }).catch(()=>{});
 })();
