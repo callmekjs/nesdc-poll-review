@@ -74,6 +74,21 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
   // 한 번에 검토한다(반자동에서 PDF 여러 개를 올린 것과 같음 — 기사 속 다른 조사 숫자를 그 조사의 것으로 알아봄).
   // 한 조사의 찾기만 찾은 기사는 그 조사로만 검토한다(관계없는 조사 탭에 '누락 의심'이 생기지 않게 — 지금 조사 1개 자동 모드와 같음).
   // 최초 공표는 어느 한 조사라도 최초 공표면 최초 공표, '근거 약함'·'지정일시 전'은 찾은 조사 모두에서 그럴 때만 붙인다.
+  // 여러 조사를 함께 찾을 때 기사마다 '어느 조사 기사인지'(2026-12-23 담당자: 17420 전국·17419 강릉이 같은 기관·의뢰자라 섞여 나옴).
+  // 제목·요약에 그 조사만의 근거 — 지역 이름(시·군·구 조사), 표본 수(510명·1,093명·1천93명), 조사 기간(19~20일) — 가 있는 조사에만 붙이고,
+  // 근거가 하나도 없는 조사는 뺀다. 아무 조사의 근거도 안 보이면 찾은 조사 그대로 둔다.
+  function whichSurveys(a,list){
+    if(list.length<2)return a.which;
+    const flat=String((a.title||'')+' '+(a.evidence||'')).replace(/\s+/g,'');
+    const score=list.map(found=>{const f=found.facts||{};let n=0;
+      if((f.areaKeys||[]).some(k=>k&&flat.includes(k)))n+=3;
+      const m=Number(f.sample);if(m&&[String(m),m.toLocaleString('en-US'),m>=1000?`${Math.floor(m/1000)}천${m%1000||''}`:null].filter(Boolean).some(x=>new RegExp(`(?<![\\d,천])${x}명`).test(flat)))n+=2;
+      const days=(f.surveyDays||[]).map(d=>Number(String(d).slice(8,10))).filter(Boolean);
+      if(days.length){const [d1,d2]=[days[0],days.at(-1)];if(new RegExp(d1===d2?`(?<!\\d)${d1}일`:`(?<!\\d)${d1}일?[~∼～\\-–](?:\\d{1,2}월)?${d2}일`).test(flat))n+=1;}
+      return n;});
+    if(!score.some(n=>n>0))return a.which;
+    return score.map((n,s)=>n>0?s:-1).filter(s=>s>=0);
+  }
   function mergeFound(list){
     const byKey=new Map();
     list.forEach((found,s)=>{for(const a of found.articles){const key=sameUrl(a.url),old=byKey.get(key);
@@ -82,6 +97,7 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
       if(a.kind==='initial')old.kind='initial';old.weak=old.weak&&a.weak;old.early=old.early&&a.early;old.offTopic=old.offTopic&&a.offTopic;old.topics=[...new Set([...(old.topics||[]),...(a.topics||[])])];if(a.type==='report'||(a.type===''&&old.type==='opinion'))old.type=a.type;
       if(old.source!==a.source)old.source=[old.source,a.source].includes('initial')?'initial':'both';
       if(!old.published&&a.published)old.published=a.published;}});
+    for(const a of byKey.values())a.which=whichSurveys(a,list);
     // 결과 보도(공표 항목 보임) → 그 밖 → 사설·칼럼 순(2026-12-16, 서버와 같음).
     const time=a=>Date.parse(a.published)||Infinity,rank=a=>(a.offTopic?8:0)+(a.early?4:0)+(a.weak?(a.type==='report'?2:3):0)+(a.type==='opinion'?0.5:a.type==='report'?0:0.25);
     return [...byKey.values()].sort((a,b)=>(a.kind==='initial'?0:1)-(b.kind==='initial'?0:1)||rank(a)-rank(b)||time(a)-time(b));
