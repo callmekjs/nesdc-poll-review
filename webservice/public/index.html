@@ -68,8 +68,12 @@ button.armed{color:#fff!important;background:#c62828!important;border-radius:4px
 <section class="panel admin-only" id="resultPanel" hidden>
   <div id="aiState" class="ai-note"></div>
   <div class="actions" id="completeBar"><label style="font-size:12px">도구가 아예 표시하지 못한 수치·항목 <input id="missedCount" type="number" min="0" step="1" value="0" style="width:60px"> 개</label><button id="completeBtn">이 사례 검토 완료</button><span id="completeState" class="muted"></span></div>
-  <div id="sheetBox" hidden style="margin-top:10px;padding:10px 12px;border:1px solid #b7c5d8;border-radius:6px;background:#f7faff;font-size:13px">
-    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b>구글 시트 '공표' 탭에 기록</b><button id="sheetOpen">기록할 내용 보기</button><span id="sheetState" class="muted">담당자가 내용을 확인하고 [시트에 기록]을 눌러야만 한 줄이 추가됩니다. 지우기·고치기는 하지 않습니다.</span></div>
+  <h2 style="margin-top:15px">검토 결과</h2>
+  <div style="max-height:350px;overflow:auto"><table><thead><tr><th>항목</th><th>판정</th><th>기사 근거</th><th>PDF 근거</th></tr></thead><tbody id="findings"></tbody></table></div>
+</section>
+<section class="panel" id="comparePanel" hidden>
+  <div id="sheetBox" hidden style="margin:0 0 8px;padding:8px 12px;border:1px solid #b7c5d8;border-radius:6px;background:#f7faff;font-size:13px">
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button id="sheetOpen" class="primary">구글 시트에 작성</button><span id="sheetState" class="muted">누르면 적을 내용이 펼쳐집니다. 확인·수정한 뒤 [시트에 작성]과 확인 창까지 눌러야 '공표' 탭 맨 아래에 한 줄이 추가됩니다.</span></div>
     <div id="sheetForm" hidden style="margin-top:8px">
       <div style="display:grid;grid-template-columns:110px 1fr;gap:5px 8px;align-items:center">
         <label>B 기사 제목</label><input id="sheetTitle"><label>C URL</label><input id="sheetUrl"><label>D 확인자</label><input id="sheetChecker">
@@ -81,10 +85,6 @@ button.armed{color:#fff!important;background:#c62828!important;border-radius:4px
       <div class="actions" style="margin-top:8px"><button id="sheetWrite" class="primary">시트에 작성</button><span id="sheetResult"></span></div>
     </div>
   </div>
-  <h2 style="margin-top:15px">검토 결과</h2>
-  <div style="max-height:350px;overflow:auto"><table><thead><tr><th>항목</th><th>판정</th><th>기사 근거</th><th>PDF 근거</th></tr></thead><tbody id="findings"></tbody></table></div>
-</section>
-<section class="panel" id="comparePanel" hidden>
   <div id="surveyCurrent" hidden></div><div id="surveyTabs" role="tablist" aria-label="조사별 결과" hidden></div>
   <div class="summary" id="summary"></div>
   <div id="checklistBox" aria-label="점검 항목"></div><div id="initialBox" class="summary" aria-label="최초 공표 기사와 비교" hidden></div><div id="careerBox" aria-label="후보자 경력 확인" hidden></div>

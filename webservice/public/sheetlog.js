@@ -125,6 +125,30 @@ $('sheetQueueAll').onclick = () => { $('sheetQueueRows').querySelectorAll('.shee
 $('sheetQueueNone').onclick = () => { $('sheetQueueRows').querySelectorAll('.sheetpick').forEach(b => { b.checked = false; }); pickSheetCount(); };
 
 // ② 검토 화면 한 건
+// ③ 자동 모드 결과 표의 줄마다 [시트 작성](2026-12-23 담당자: 검토가 끝나면 그 자리에서 바로 쓰게) — 내용을 확인 창에 보여 주고 [확인]을 눌러야만 쓴다
+window.sheetButton = function (box, reviewId) {
+  if (!sheetOn || !box || !reviewId) return;
+  const b = document.createElement('button'); b.type = 'button'; b.textContent = '시트 작성';
+  const state = document.createElement('div'); state.style.fontSize = '12px';
+  b.onclick = async () => {
+    b.disabled = true; state.textContent = '적을 내용 불러오는 중…';
+    try {
+      const response = await fetch(`/api/reviews/${reviewId}/sheet-row`);
+      const data = await response.json();
+      if (!response.ok) { state.innerHTML = red(data.error || '불러오지 못했습니다.'); b.disabled = false; return; }
+      if (data.found) { state.innerHTML = red(`이미 시트 ${data.found.row}번째 줄에 있음(확인자 ${data.found.checker || '?'})`); return; }
+      const row = data.row;
+      if (!confirm(`구글 시트 '공표' 탭에 이 내용을 기록할까요?\n\n제목: ${row.title}\n언론사: ${row.outlet || '(빈칸)'} · 공표 ${row.published || '(빈칸)'} · 처리 ${row.processed}\n확인자: ${row.checker}\n미비사항: ${row.codes || '(없음)'} · 비고: ${row.note || '(빈칸)'}${data.checkError ? `\n\n※ 시트에 이미 있는지 확인하지 못했습니다: ${data.checkError}` : ''}\n\n고칠 칸이 있으면 [취소]하고 [결과 열기] 화면의 [구글 시트에 작성]에서 고쳐 쓰세요.`)) { state.textContent = ''; b.disabled = false; return; }
+      state.textContent = '기록하는 중…';
+      const out = await post(`/api/reviews/${reviewId}/sheet-row`, { confirmed: true, row });
+      showWritten(state, reviewId, out.data);
+      if (!out.data.ok && !out.data.duplicate) b.disabled = false;
+      queueLoadedAt = 0;
+    } catch (error) { state.innerHTML = red('기록하지 못했습니다: ' + error.message); b.disabled = false; }
+  };
+  box.append(' ', b, state);
+};
+
 window.showSheetBox = function () {
   $('sheetBox').hidden = !current || !sheetOn;
   $('sheetForm').hidden = true;

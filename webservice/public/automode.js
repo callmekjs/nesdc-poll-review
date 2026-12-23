@@ -95,7 +95,7 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
       const c=await countsOf(d);for(const key in sums)sums[key]+=c[key]||0;if(!openId&&(c.red||c.missing))openId=c.openId;details+=c.detail;}
     cell.innerHTML=`${badges(sums)}${details}<br><span class="muted" style="font-size:11px">이미 검토함(${esc(new Date(when).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}))}) — 건너뜀(AI·접속 안 함)</span>${pruned?' <span class="muted" style="font-size:11px">· 7일 지나 자세한 결과는 정리됨</span>':rulesOnly?'':' <span class="aichip">AI 확인함</span>'}`;
     tr.querySelector('.autoopen').innerHTML=`<button type="button">결과 열기</button>`;
-    tr.querySelector('.autoopen button').onclick=async()=>{const x=openId&&openId!==first.id?await fetch('/api/reviews/'+openId):null;await showReview(x?.ok?await x.json():first);$('comparePanel').scrollIntoView({block:'start'});};
+    tr.querySelector('.autoopen button').onclick=async()=>{const x=openId&&openId!==first.id?await fetch('/api/reviews/'+openId):null;await showReview(x?.ok?await x.json():first);$('comparePanel').scrollIntoView({block:'start'});};window.sheetButton?.(tr.querySelector('.autoopen'),openId||first.id);
     if(rulesOnly)aiButton(tr,rulesOnly,cell,'',model);
   }
   // 남은 기사 이어서 검토(2026-12-15 담당자 요청): 상한에 걸렸거나 멈춘 뒤 남은 기사를, 기사 찾기(네이버·AI 검색)를 다시 하지 않고
@@ -165,6 +165,7 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
         cell.innerHTML=`${badges(c)} ${data.ai?.reason==='rules_only'?'<span class="muted" style="font-size:11px">규칙만</span>':'<span class="aichip">AI 확인함</span>'}${c.detail}${doubt}`;
         tr.querySelector('.autoopen').innerHTML=`<button type="button">결과 열기</button>`;
         tr.querySelector('.autoopen button').onclick=async()=>{const x=await fetch('/api/reviews/'+(c.openId||data.id));await showReview(await x.json());$('comparePanel').scrollIntoView({block:'start'});};
+        window.sheetButton?.(tr.querySelector('.autoopen'),c.openId||data.id);
         if(data.ai?.reason==='rules_only')aiButton(tr,data.id,cell,doubt,model);
         done++;
       }catch(error){const msg=/failed to fetch|networkerror|load failed/i.test(error.message)?'검토 서버와 연결이 끊겼습니다(failed to fetch)':error.message;cell.innerHTML=`<span class="badge review">${serverGone?'서버 멈춤':'기사 못 읽음'}</span> <span class="muted" style="font-size:11px">${esc(msg).slice(0,160)}</span>`;if(serverGone)pending.push(k);semiButton(tr,a);}
