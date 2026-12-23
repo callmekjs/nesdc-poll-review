@@ -132,24 +132,27 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
       }
       // 주제가 다른 기사(2026-12-16 담당자 결정: 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율 기사만 자동 검토)는 검토하지 않고 직접 확인으로.
       // 이미 구글 시트에 적힌 기사 표시(2026-12-23 담당자): 시트를 한 번 읽어 주소·제목이 같은 기사에 '시트에 있음'을 붙이고, [모두 고르기]에서 뺀다(직접 체크하면 검토 가능).
-  async function markInSheet(articles,fresh=false){
+  // [구글 겹치기 확인](2026-12-23 담당자): 찾은 기사 전부를 시트와 비교해 줄마다 '시트에 이미 있음'/'시트에 없음(새 기사)'을 붙이고,
+  // 단추로 눌렀을 때는 새 기사만 체크(겹치는 기사는 체크 풂) — 담당자는 [고른 기사 검토]만 누르면 된다. 검토(비용)는 그 단추를 눌러야 시작.
+  async function markInSheet(articles,byButton=false){
     const btn=$('autoSheetCheck'),note=()=>{let d=$('sheetDupNote');if(!d){d=document.createElement('div');d.id='sheetDupNote';d.className='summary';d.style.marginTop='6px';$('autoFacts').append(d);}return d;};
     if(!articles?.length){note().textContent='먼저 [기사 찾기]로 기사를 찾아 주세요.';return;}
     if(btn){btn.disabled=true;btn.textContent='구글 시트 읽는 중…';}
-    // 다시 누르면 지난 표시를 지우고 새로 한다
     $('autoRows').querySelectorAll('.insheet').forEach(x=>x.remove());
     $('autoRows').querySelectorAll('tr').forEach(tr=>{tr.style.background='';const b=tr.querySelector('.autopick');if(b)delete b.dataset.insheet;});
     note().textContent='구글 시트를 읽는 중입니다…';
     try{
-      const r=await fetch('/api/sheet/lookup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({fresh,items:articles.map(a=>({url:a.url,title:a.title}))})});
+      const r=await fetch('/api/sheet/lookup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({fresh:byButton,items:articles.map(a=>({url:a.url,title:a.title}))})});
       const d=await r.json();if(!r.ok)throw Error(d.error);
-      let n=0;
-      d.found.forEach((f,k)=>{if(!f)return;const tr=$('autoRows').querySelector(`tr[data-k="${k}"]`);if(!tr)return;n++;
-        const box=tr.querySelector('.autopick');if(box){box.checked=false;box.dataset.insheet='1';}
-        tr.style.background='#eeeeee';
-        tr.children[2].insertAdjacentHTML('beforeend',`<span class="insheet"><br><span class="badge review" style="font-size:11px" title="${esc(f.title)}">시트에 이미 있음 · ${esc(f.checker||'?')} · ${f.row}번째 줄${f.how==='title'?' (제목이 같음)':''}${f.registration?' · '+esc(f.registration):''}</span></span>`);});
+      let dup=0,fresh=0,picked=0;
+      d.found.forEach((f,k)=>{const tr=$('autoRows').querySelector(`tr[data-k="${k}"]`);if(!tr)return;
+        const box=tr.querySelector('.autopick');
+        if(f){dup++;if(box){box.checked=false;box.dataset.insheet='1';}tr.style.background='#eeeeee';
+          tr.children[2].insertAdjacentHTML('beforeend',`<span class="insheet"><br><span class="badge review" style="font-size:11px" title="${esc(f.title)}">시트에 이미 있음 · ${esc(f.checker||'?')} · ${f.row}번째 줄${f.how==='title'?' (제목이 같음)':''}${f.registration?' · '+esc(f.registration):''}</span></span>`);}
+        else{fresh++;if(byButton&&box&&!box.disabled){box.checked=true;picked++;}
+          tr.children[2].insertAdjacentHTML('beforeend',`<span class="insheet"><br><span class="badge good" style="font-size:11px">시트에 없음(새 기사)</span></span>`);}});
       pickCount();
-      note().innerHTML=`${n?`<b>구글 시트에 이미 적힌 기사 ${n}건</b>을 회색 줄로 표시했습니다([모두 고르기]에서 빠짐 · 필요하면 직접 체크).`:'<b>구글 시트와 겹치는 기사는 없습니다.</b>'} <span class="muted">찾은 기사 ${articles.length}건 · 시트 ${d.rows.toLocaleString()}줄 확인 (${new Date().toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'})})</span>`;
+      note().innerHTML=`<b>구글 시트와 비교: 찾은 기사 ${articles.length}건 중 겹침 ${dup}건 · 새 기사 ${fresh}건</b>${byButton?(picked?` — 아직 검토 안 한 새 기사 ${picked}건을 체크했습니다. [고른 기사 검토]를 누르면 검토합니다.`:' — 새로 검토할 기사는 없습니다.'):' (겹치는 기사는 회색 줄 · [모두 고르기]에서 빠짐)'} <span class="muted">시트 ${d.rows.toLocaleString()}줄 확인 (${new Date().toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'})})</span>`;
     }catch(error){note().textContent='구글 시트와 겹치는지 확인하지 못했습니다: '+error.message;}
     finally{if(btn){btn.disabled=false;btn.textContent='구글 겹치기 확인';}}
   }
