@@ -184,6 +184,8 @@ export function columnForms(column) {
   // 평가 문항 보기: "매우잘함"·"매우잘하고있음" ↔ 기사 "'매우 잘하고 있다'"·"'매우 잘함'" (2026-11-21)
   const stem = base.match(/^(.*잘(?:못)?)(?:함|하고있음|하고있다|한다)$/)?.[1];
   if (stem && stem.length >= 2) for (const tail of ["함", "하고있", "한다"]) forms.add(stem + tail);
+  // 한길리서치 보기 '아주 잘하고 있다' ↔ 기사 "'매우 잘하고 있다'는 25.4%"(2026-12-23 17420): 강도 말 '아주'와 '매우'는 같은 말이다.
+  for (const form of [...forms]) { const swap = form.match(/^(아주|매우)(.{2,})$/); if (swap) forms.add((swap[1] === "아주" ? "매우" : "아주") + swap[2]); }
   const out = [...forms].filter(f => f.length >= 2);
   // 제목·요약에서 사람 이름을 한자 성 한 글자로 줄여 쓴다("吳 17.8% 金 14.1% 韓 13.1%", 2026-11-22 뉴스핌).
   // 같은 표에 성이 같은 사람이 둘 이상이면 prepareTable에서 이 표현은 빠진다(한 칸만 가리킬 때만 사용).
@@ -468,7 +470,8 @@ function meaningForms(table, columns, taken) {
   const titleText = squeeze(table.title);
   for (const { title, excludedTitle, sides } of SAME_MEANING) {
     if (!title.test(titleText) || excludedTitle?.test(titleText)) continue;
-    const keys = sides.map(side => columns.filter(c => side.column.test(c)));
+    // 한길리서치 합계 칸 '①+② 잘 함'은 칸 이름이 "+잘함"으로 읽힌다(2026-12-23 17420). 앞의 '+'는 떼고 본다.
+    const keys = sides.map(side => columns.filter(c => side.column.test(c.replace(/^\++/, ""))));
     if (keys.some(k => k.length !== 1)) continue;
     sides.forEach((side, i) => {
       for (const form of side.words) if (!taken.has(form)) out.push({ form, key: keys[i][0] });
@@ -740,6 +743,12 @@ function tableMentions(table, compact, labelForms) {
     if (leader) tokens.push(`${leader}체제`, `${leader}대표체제`, `${leader}당대표체제`, `${leader[0]}대표체제`, `${leader[0]}체제`);
     // '절대 찍고 싶지 않은 정당' 표를 기사는 "'안 찍겠다' 민주 50.4%", "찍지 않겠다"로 줄여 쓴다(2026-12-05 QA 뉴스1 17388).
     if (/찍고싶지않은/.test(title)) tokens.push("안찍겠", "찍지않겠", "안찍을", "찍지않을");
+    // 제목 대신 질문을 쓴 표(한길리서치 '문1) 선생님은 이재명 대통령의 국정수행에 대해 어떻게 평가하십니까?', 2026-12-23 17420)는 낱말마다
+    // 조사가 붙어 있어("국정수행에") 기사의 "국정수행 긍정평가"와 맞지 않았다. 질문 낱말은 조사를 떼고, 질문 투 낱말은 뺀다.
+    if (/[?？]$/.test(String(table.title).trim())) for (const word of String(table.title).split(/\s+/)) {
+      const stem = squeeze(word).replace(/[?？]$/, "").replace(QUESTION_PARTICLE, "");
+      if (stem.length >= 4 && !labelForms.has(stem) && !QUESTION_FILLER.test(stem)) tokens.push(stem);
+    }
     for (const needle of new Set([title, ...tokens])) for (const at of findAll(compact, needle)) titles.push(at);
   }
   // 지지정당별 줄(더불어민주당·국민의힘·조국혁신당…)의 정당 이름이 나온 자리. 열 이름과 겹쳐 줄 표현에서 빠진 이름('혁신당' ⊂ 후보
@@ -760,6 +769,11 @@ function tableMentions(table, compact, labelForms) {
 // 리얼미터 결과표는 전체 줄을 '◈전체◈'로 적는다(2026-12-06 천지일보 17383 "혁신당 8.5%"·"민주당 31.8%"가 전체 줄을 못 찾아 회색).
 // 기호만 떼어 '전체' 줄로 본다. 다른 줄 이름은 그대로 둔다.
 // 조원씨앤아이 '▣ 전체 ▣'(2026-12-17 17409 9쪽 정당 지지도: '지지 정당이 없거나 모른다는 응답은 13.2%'가 전체 줄을 못 찾아 회색)도 전체 줄이다.
+// 표 제목 칸에 장 제목만 잡힌 경우(한길리서치 '4. 통계표'). lib/aicells.mjs도 같은 기준을 쓴다.
+// 질문 낱말 끝 조사(긴 것부터)와, 표를 가리키지 않는 질문 투 낱말
+const QUESTION_PARTICLE = /(?:으로서의|로서의|으로서|로서|에서는|에서|에게|에는|으로는|으로|에|의|은|는|이|가|을|를|과|와|로|도)$/;
+const QUESTION_FILLER = /^(?:선생님|귀하|여러분|어떻게|어느|다음|무엇|누구|얼마나|평가하십니까|생각하십니까|지지하십니까|보십니까|하십니까|입니까|있습니까)/;
+export const GENERIC_TABLE_TITLE = /^(?:통계표|결과표|표)$/;
 const decoratedTotal = row => { const m = /^[◈■◆□●▣◇○▶▷]+(전체|합계|계|총계)[◈■◆□●▣◇○▶▷]+$/.exec(row); return m ? m[1] : row; };
 function normalizeCell(v) {
   if (!Number.isFinite(v?.value)) return null;
@@ -767,9 +781,10 @@ function normalizeCell(v) {
     // 한길리서치(2026-12-22 17419 강릉 보선): 단위 줄 '%'가 칸 이름에 붙어 "국민의힘후보%"로 읽힌다. 끝의 단위는 뗀다.
     // 표 제목이 없고 질문("문4) 귀하께선 … 어느 당 후보를 지지하시겠습니까?")만 있는 표는 질문을 제목으로 쓴다. 제목이 없으면 같은 이름 칸
     // ('잘모름'·'국민의힘')이 여러 표에 겹쳐 모두 회색이 됐다(표 제목 못 읽음 93%). 질문이 없는 예전 추출 결과는 그대로 둔다.
-    const asked = !v.table_title && v.table_question;
+    // 첫 쪽 표는 장 제목 '4. 통계표'가 제목으로 잡힌다(2026-12-23 17420 5쪽 '문1) 국정수행'). 이런 장 제목은 제목이 없는 것으로 본다.
+    const asked = (!v.table_title || GENERIC_TABLE_TITLE.test(squeeze(v.table_title))) && v.table_question;
     const column = asked ? squeeze(v.column_label).replace(/(?<=[가-힣A-Za-z)])\(?%\)?$/, "") : squeeze(v.column_label);
-    const title = v.table_title || (asked ? v.table_question : "");
+    const title = asked ? v.table_question : v.table_title || "";
     return { ...v, title, row: decoratedTotal(squeeze(v.row_label || "")), column };
   }
   // 표 구조 없이 "표 제목 / (행) / 열" 문맥만 있는 값(텍스트 추출 등)

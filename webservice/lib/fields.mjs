@@ -56,14 +56,21 @@ export function parseRegistration(pdfs) {
   // 조사방법이 둘 이상이면(2026-12-22 한길리서치 17410: "무선 ARS 조사방법 1 97.8%" … "유선전화면접 조사방법 2 2.2%")
   // 둘째 칸부터는 방법 이름이 "조사방법 N" 바로 앞에 찍힌다. 그 앞 두 낱말을 함께 읽는다.
   if (methodText) for (const h of text.matchAll(/(\S+\s+\S+)\s*조사방법\s*([2-9])\s/g)) methodText += ` ${h[1]}`;
-  const samplingText = section(text, "피조사자 선정방법", ["피조사자 접촉현황", "접촉현황", "가중"], 0, 500);
+  // 조사방법이 둘 이상이면 선정방법 칸도 조사방법마다 따로 있다(2026-12-23 17422: 조사방법 1 무선 가상번호, 조사방법 2 유선 RDD).
+  // 첫 칸만 읽으면 기사의 "유선 RDD"를 등록되지 않은 방법으로 보고 거짓 빨강을 띄운다 — 모든 칸을 모아 읽는다.
+  const samplingParts = [];
+  for (let at = text.indexOf("피조사자 선정방법"); at >= 0; at = text.indexOf("피조사자 선정방법", at + 1)) {
+    const part = section(text, "피조사자 선정방법", ["피조사자 선정방법", "피조사자 접촉현황", "접촉현황", "가중"], at, 500);
+    if (part) samplingParts.push(part);
+  }
+  const samplingText = samplingParts.length ? samplingParts.join(" ") : null;
   const wireless = text.match(/유선\s*(\d+(?:\.\d+)?)?\s*%\s*무선\s*(\d+(?:\.\d+)?)\s*%/);
   return {
     region: region ? { raw: region, ...parseRegion(region) } : null,
     target: target ? { raw: target, ...parseTarget(target) } : null,
     // primaryModes: 첫 조사방법 칸만. 한 기사 여러 조사를 가를 때(surveys.mjs)는 예전처럼 이것만 쓴다.
     method: methodText ? { raw: methodText, ...parseMethods(methodText), primaryModes } : null,
-    sampling: samplingText ? { raw: samplingText, frames: parseFrames(samplingText.replace(/조사대상.*?(?=무선전화번호|유선전화번호|추출틀|$)/, "")) } : null,
+    sampling: samplingText ? { raw: samplingText, frames: new Set(samplingParts.flatMap(part => [...parseFrames(part.replace(/조사대상.*?(?=무선전화번호|유선전화번호|추출틀|$)/, ""))])) } : null,
     wirelessPercentage: wireless ? Number(wireless[2]) : undefined,
   };
 }
@@ -317,12 +324,14 @@ export function checkSampling(text, reg, agencyCore, isolated = false) {
   const frames = reg.sampling.frames;
   const registered = [...frames].join("·");
   const pdfQuote = reg.sampling.raw.match(/추출틀\s*\S+/)?.[0] || "피조사자 선정방법";
-  const hit = firstMatch(ownSentences(text, agencyCore, isolated), ARTICLE_FRAME);
+  const own = ownSentences(text, agencyCore, isolated);
+  const hit = firstMatch(own, ARTICLE_FRAME);
   if (!hit) {
     return { status: null, article: null, pdfQuote, missing: !ARTICLE_FRAME.test(text),
       detail: `등록현황 피조사자 선정방법(추출틀)은 '${registered}'입니다. 기사의 조사 설명 문장에서 RDD·가상번호 등을 찾지 못했습니다.` };
   }
-  const said = new Set(FRAMES.filter(([, re]) => re.test(hit.sentence.text)).map(([f]) => f));
+  // 기사도 "무선은 가상번호…", "유선은 RDD…"처럼 방법마다 다른 문장에 적곤 한다 — 이 조사 설명 문장 전체에서 모은다.
+  const said = new Set(FRAMES.filter(([, re]) => own.some(s => ARTICLE_FRAME.test(s.text) && re.test(s.text))).map(([f]) => f));
   const overlap = [...said].filter(f => frames.has(f));
   const anchor = { start: hit.start, end: hit.end, quote: hit.quote };
   if (!overlap.length) return { status: "내용 불일치", article: anchor, pdfQuote, detail: `기사 '${[...said].join("·")}'${iga([...said].join("·"))} 등록현황 추출틀 '${registered}'${wa(registered)} 다릅니다.` };

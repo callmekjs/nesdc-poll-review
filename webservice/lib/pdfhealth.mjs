@@ -10,7 +10,8 @@ export function pdfHealth(statistics) {
   if (!statistics?.pages?.length) return null;
   const cells = (statistics.table_values || []).filter(v => v.unit === "%");
   const textPages = statistics.pages.filter(p => String(p.text || "").replace(/\s/g, "").length > 200);
-  const titleless = cells.filter(v => !v.table_title);
+  // 제목 없이 질문('문2) …')만 있는 표는 질문을 제목으로 쓴다(lib/numbers.mjs normalizeCell) — 못 읽은 것으로 세지 않는다(2026-12-23 한길리서치 17420).
+  const titleless = cells.filter(v => !v.table_title && !v.table_question);
   const titlelessRatio = cells.length ? titleless.length / cells.length : 0;
   const perPage = textPages.length ? cells.length / textPages.length : null;
   const problems = [];

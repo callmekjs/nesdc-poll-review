@@ -14,7 +14,7 @@ const ELIGIBLE_REASONS = new Set([
 export const AI_CONFIRM_LIMIT = 200;
 
 import { matchesDisplayedValue } from "../../engine/rules.mjs";
-import { cellNamedIn, columnForms, contradictsApproval, isPartyMention, reasonPolarity, segments, squeeze, titlePolarity } from "./numbers.mjs";
+import { GENERIC_TABLE_TITLE, cellNamedIn, columnForms, contradictsApproval, isPartyMention, reasonPolarity, segments, squeeze, titlePolarity } from "./numbers.mjs";
 
 import { POLLSTERS } from "./pollsters.mjs";
 
@@ -84,7 +84,7 @@ export function buildAiTables(pdfs, { counts = false } = {}) {
     const key = cell.table_id || `${cell.page}:${cell.table_index}`;
     let table = byKey.get(key);
     if (!table) {
-      table = { id: tables.length, key, title: (cell.table_question && (!clean(cell.table_title) || /^(?:통계표|결과표|표)$/.test(clean(cell.table_title))) ? `${clean(cell.table_question)}(${cell.page}쪽)` : "") || clean(cell.table_title) || `제목 없는 표(${cell.page}쪽)`, page: cell.page, rows: [], columns: [], cells: [] };
+      table = { id: tables.length, key, title: (cell.table_question && (!clean(cell.table_title) || GENERIC_TABLE_TITLE.test(clean(cell.table_title).replace(/\s/g, ""))) ? `${clean(cell.table_question)}(${cell.page}쪽)` : "") || clean(cell.table_title) || `제목 없는 표(${cell.page}쪽)`, page: cell.page, rows: [], columns: [], cells: [] };
       byKey.set(key, table); tables.push(table);
     }
     if (!table.rows.includes(row)) table.rows.push(row);
