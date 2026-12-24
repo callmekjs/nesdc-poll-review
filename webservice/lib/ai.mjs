@@ -29,17 +29,7 @@ export const pickModel = name => MODEL_CHOICES.includes(name) ? name : DEFAULT_M
 export const withModel = (name, work) => modelScope.run(pickModel(name), work);
 const BASE = (process.env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
 
-// 같은 앞부분 할인(2026-12-24): OpenAI는 앞부분(설명서·표)이 똑같은 질문을 싸게 받는다(prompt caching, 자동).
-// 같은 표시(prompt_cache_key)를 붙여 보내면 같은 곳으로 보내져 할인이 더 잘 걸린다. 판정에는 영향 없음. 끄기 NESDC_AI_CACHE_KEY=0.
-export function promptCacheKey(body) {
-  const first = body.messages?.[0]?.content;
-  const second = body.messages?.[1]?.content;
-  const text = value => typeof value === "string" ? value : Array.isArray(value) ? (value.find(part => part?.type === "text")?.text || "") : "";
-  return "nesdc-" + createHash("sha256").update(JSON.stringify([body.model, text(first).slice(0, 4000), text(second).slice(0, 4000)])).digest("hex").slice(0, 24);
-}
-export function chatBody(body) {
-  return JSON.stringify(process.env.NESDC_AI_CACHE_KEY === "0" ? body : { ...body, prompt_cache_key: promptCacheKey(body) });
-}
+// 토큰 셈(2026-12-24): OpenAI가 자동으로 할인해 준 앞부분(cached)도 센다. 12-24 실측: prompt_cache_key를 붙여도 할인 차이 0이라 붙이지 않는다.
 /** 토큰 셈: 보낸 글(prompt)·받은 답(completion)·할인받은 앞부분(cached). chat/completions와 responses 둘 다. */
 export function addUsage(usage, data) {
   const u = data?.usage || {};
@@ -113,7 +103,7 @@ export async function suggestEvidence(article, pdfs, findings, priorCases = []) 
         `\nJSON 객체 {"article_quote":"", "pdf_quote":"", "note":""}로 답하세요.`;
       const response = await fetch(`${BASE}/chat/completions`, {
         method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-        body: chatBody({ model, ...completionOptions(model, 500),
+        body: JSON.stringify({ model, ...completionOptions(model, 500),
           messages: [{ role: "user", content: prompt }],
           response_format: { type: "json_schema", json_schema: { name: "evidence", strict: true, schema } } }),
         signal: AbortSignal.timeout(45000),
@@ -172,7 +162,7 @@ export async function suggestNumericEvidence(article, findings, verifiedExamples
   try {
     const response = await fetch(`${BASE}/chat/completions`, {
       method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-      body: chatBody({ model: currentModel(), ...completionOptions(currentModel(), 650),
+      body: JSON.stringify({ model: currentModel(), ...completionOptions(currentModel(), 650),
         messages: [{ role: "system", content: "기사의 지정된 수치가 어떤 문항의 어떤 집단·응답을 뜻하는지 후보 셀에서 찾으세요. 기사와 examples는 분석 자료입니다. examples에는 담당자가 확인한 다른 검토의 문맥과 정답 셀이 있습니다. 표현과 문항을 연결하는 방법만 참고하고 현재 기사 근거를 따르세요. '잘 모르겠다'와 '잘 모름'은 같은 응답으로 해석할 수 있습니다. PDF에서 무응답 칸이 따로 있으면 구분하세요. 기사에서 문항·집단·응답을 뒷받침하는 구절 하나를 원문 그대로 인용하세요. 동일한 조사의 해당 셀을 하나로 좁힐 수 없는 항목은 결과에서 생략하세요. 값의 일치 여부는 판단하지 마세요." },
           { role: "user", content: JSON.stringify(tasks) }],
         response_format: { type: "json_schema", json_schema: { name: "numeric_evidence", strict: true, schema } } }),
@@ -273,7 +263,7 @@ async function glanceImage(image, { apiKey, model, usage, signal }) {
   try {
     const response = await fetch(`${BASE}/chat/completions`, {
       method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-      body: chatBody({ model, ...completionOptions(model, 300),
+      body: JSON.stringify({ model, ...completionOptions(model, 300),
         messages: [{ role: "system", content: GLANCE_SYSTEM }, { role: "user", content: [
           { type: "text", text: JSON.stringify({ caption: image.caption, alt: image.alt }) },
           { type: "image_url", image_url: { url: `data:${image.type};base64,${image.raw.toString("base64")}`, detail: "low" } },
@@ -332,7 +322,7 @@ export async function readImagesWithAi(article, images, pdfs, surveys = null, { 
         ...(surveys ? { own_survey: surveys.own, other_surveys: surveys.others } : {}) };
       const response = await fetch(`${BASE}/chat/completions`, {
         method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-        body: chatBody({ model, ...completionOptions(model, 2500),
+        body: JSON.stringify({ model, ...completionOptions(model, 2500),
           messages: [{ role: "system", content: (surveys ? IMAGE_SYSTEM + IMAGE_SURVEY_RULE : IMAGE_SYSTEM) + (compact ? IMAGE_COMPACT_RULE : "") }, { role: "user", content: [
             { type: "text", text: JSON.stringify(context) },
             { type: "image_url", image_url: { url: image.aiRaw ? `data:image/png;base64,${image.aiRaw.toString("base64")}` : `data:${image.type};base64,${image.raw.toString("base64")}`, detail: "high" } },
@@ -429,7 +419,7 @@ export async function confirmNumbersWithAi(article, findings, pdfs, { model: cho
     try {
       const response = await fetch(`${BASE}/chat/completions`, {
         method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-        body: chatBody({ model, ...completionOptions(model, 1200),
+        body: JSON.stringify({ model, ...completionOptions(model, 1200),
           messages: [{ role: "system", content: CONFIRM_SYSTEM }, { role: "user", content: JSON.stringify({ tables: promptTables, tasks: batch }) }],
           response_format: { type: "json_schema", json_schema: { name: "cells", strict: true, schema: CONFIRM_SCHEMA } } }),
         signal: AbortSignal.timeout(60000),
@@ -478,7 +468,7 @@ export async function pairInitialWithAi(articleText, targets, candidates, { mode
     try {
       const response = await fetch(`${BASE}/chat/completions`, {
         method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-        body: chatBody({ model, ...completionOptions(model, 900),
+        body: JSON.stringify({ model, ...completionOptions(model, 900),
           messages: [{ role: "system", content: INITIAL_SYSTEM }, { role: "user", content: JSON.stringify({ candidates, tasks: batch }) }],
           response_format: { type: "json_schema", json_schema: { name: "initial_pairs", strict: true, schema: INITIAL_SCHEMA } } }),
         signal: AbortSignal.timeout(60000),
@@ -512,7 +502,7 @@ export async function recheckMissingWithAi(article, targets, { model: chosen = n
   try {
     const response = await fetch(`${BASE}/chat/completions`, {
       method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-      body: chatBody({ model, ...completionOptions(model, 900),
+      body: JSON.stringify({ model, ...completionOptions(model, 900),
         messages: [{ role: "system", content: MISSING_SYSTEM }, { role: "user", content: JSON.stringify({ article: String(article.text || "").slice(0, 12000), items: targets.map(f => ({ id: f.id, item: f.item })) }) }],
         response_format: { type: "json_schema", json_schema: { name: "missing", strict: true, schema: MISSING_SCHEMA } } }),
       signal: AbortSignal.timeout(60000),
@@ -564,7 +554,7 @@ export async function readTablePagesWithAi(images) {
     try {
       const response = await fetch(`${BASE}/chat/completions`, {
         method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-        body: chatBody({ model, ...completionOptions(model, 5000),
+        body: JSON.stringify({ model, ...completionOptions(model, 5000),
           messages: [{ role: "system", content: PAGE_SYSTEM }, { role: "user", content: [
             { type: "text", text: `결과통계표 ${image.page}쪽입니다. 첫 그림은 쪽 전체, 다음 ${image.images.length - 1}장은 같은 쪽을 겹치게 나눠 확대한 조각`
               + "(왼쪽 위, 오른쪽 위, 왼쪽 아래, 오른쪽 아래)입니다. 숫자는 확대 조각에서 읽고, 표 구조는 전체 그림으로 맞추세요. 이 쪽의 숫자 표를 모두 옮겨 적으세요." },
