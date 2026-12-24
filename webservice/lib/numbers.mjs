@@ -935,7 +935,10 @@ function methodologyField(text, sentence, number, numbers, multiSurvey = false) 
   // "'없다'는 응답률은 41%에 달했다"(2026-12-09 미디어스 갤럽 17392): 응답 이름 바로 뒤의 '응답률'은 그 응답을 고른 비율이지
   // 조사 응답률이 아니다. "장관직에 '적합하다'고 했던 응답률 16%"(2026-12-13 연합뉴스·MBC 17400)도 같다.
   // "적합 응답률은 각각 22%, 13%"·"부적합 응답률은 43%"(2026-12-13 전자신문·헤럴드경제 17400): 응답 이름 바로 뒤의 '응답률'도 같다.
-  if (best.field === "response_rate" && /(?:적합|부적합|찬성|반대|긍정|부정|지지|동의|비동의|유보)\s*$/.test(tail.slice(0, best.at))) return null;
+  // "18~29세의 탄핵 기각 응답률이 65%"(2026-12-24 JIBS NBS 17424, 담당자 의견 — 조사 응답률 15.7%와 비교한 거짓 빨강),
+  // "가장 높은 응답률", "30대의 반대 응답률": 응답 이름·높고 낮음·집단 이름 뒤의 '응답률'은 그 응답을 고른 비율이다.
+  if (best.field === "response_rate" && (/(?:적합|부적합|찬성|반대|긍정|부정|지지|동의|비동의|유보|기각|인용|파면|탄핵|유지|선호|호감|비호감|신뢰|불신|만족|불만족|공감|비공감|높은|낮은)\s*$/.test(tail.slice(0, best.at))
+    || /(?:\d+\s*[~∼〜\-–]\s*\d+\s*세|\d+\s*대|세\s*이상|지지층|지지자|[가-힣]층)(?:의|에서|은|는)?\s*[가-힣\s]{0,12}$/.test(tail.slice(0, best.at)))) return null;
   if (best.field === "response_rate" && /(?:['"‘’“”]\s*(?:이?라?는|은|의)?|[가-힣](?:다|라)는|[가-힣](?:다|라)['"‘’“”]?\s*고\s*(?:했던|한|답한|응답한|본|밝힌)|(?:없음|모름|무응답|유보)(?:이라는|의)?)\s*$/.test(tail.slice(0, best.at))) return null;
   // "1002명(무선 ARS)에게 물었더니 민주당 35.3%"처럼 그 말과 숫자 사이에 다른 내용이 끼면 조사방법 수치가 아니다.
   const word = keywords.find(([, f]) => f === best.field)[0];
@@ -2563,6 +2566,17 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
       return r.length >= 2 && c.length >= 2 && (r.includes(c) || c.includes(r)); })();
     if (confident && !withinPdfRounding && selfCell) return push({ pdf, expected: cell.raw, difference: diff, comparisonReason: "cell_connection_uncertain",
       detail: `${head} — 차이 ${Number(diff.toFixed(3))}${number.unit}. 비교한 칸은 같은 집단끼리 만나는 칸(항상 100%)이라 기사 숫자의 칸이 아닐 수 있습니다. 직접 확인하세요.${rowNote}` });
+    // "민주당 지지층의 67%는 파면해야 한다고 답했고, 국민의힘 지지층의 92%는 기각해야 한다고"(2026-12-24 JIBS NBS 17424): 응답 이름이
+    // 숫자 바로 뒤에 조사로 붙어 있고(뒤에 다른 숫자 없이), 그 낱말이 같은 줄에서 기사 값과 같은 다른 칸 이름에는 있지만 고른 칸 이름에는
+    // 없으면 앞 구절의 응답('파면')을 잘못 이어받은 것이다. 빨강으로 단정하지 않고 회색(AI 칸 고르기)으로 둔다.
+    const gluedAfter = sameRow.length && (() => {
+      const rest = compact.slice(nEnd, sEnd), word = /^(?:가|는|은|이)['"‘’“”]?([가-힣]{2})/.exec(rest)?.[1];
+      if (!word || /\d(?:\.\d+)?(?:%|％|퍼센트)/.test(rest.slice(0, 20))) return false;
+      const label = c => squeeze(c.column_label || c.column || "");
+      return label(sameRow[0]).includes(word) && !label(cell).includes(word);
+    })();
+    if (confident && !withinPdfRounding && !swapNamed && gluedAfter) return push({ pdf, expected: cell.raw, difference: diff, comparisonReason: "cell_connection_uncertain",
+      detail: `${head} — 차이 ${Number(diff.toFixed(3))}${number.unit}. 숫자 바로 뒤의 응답 이름이 같은 행의 '${sameRow[0].column_label || sameRow[0].column}' 칸을 가리키고 그 칸 값(${sameRow[0].raw})이 기사 숫자와 같습니다. 칸을 잘못 이어받았을 수 있어 직접 확인하세요.${rowNote}` });
     if (confident && !withinPdfRounding && swapNamed) return push({ pdf, expected: cell.raw, difference: diff, comparisonReason: "cell_connection_uncertain",
       detail: `${head} — 차이 ${Number(diff.toFixed(3))}${number.unit}. 문장에 같은 행의 다른 응답 이름('${sameRow[0].column_label || sameRow[0].column}')이 숫자 앞에 함께 나오고 그 칸 값(${sameRow[0].raw})이 기사 숫자와 같아, 비교한 칸이 맞는지 확실하지 않습니다.${rowNote}` });
     if (confident && !withinPdfRounding) return push(mismatch);

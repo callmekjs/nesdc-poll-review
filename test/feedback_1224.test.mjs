@@ -3,6 +3,7 @@
 // ② 조사기관: '…·코리아리서치·한국리서치 4개 조사회사가 … 실시한' — 목록 끝 이름 뒤 'N개 조사회사'도 소개 문장.
 // ③ PDF 리더: '<표1>' 제목, 줄 이름이 아래 줄에 따로 있는 뭉친 칸, 칸 이름에 %가 없는 정수 비율, T2·B2 → 보기 이름, '▩전체▩'.
 // ④ "지난해 12월 4주 차 조사와 비교하면 … 6%p 늘었다"는 지난 조사 대비 증감(앞 문장 14%·8% 차이로 맞춘 거짓 초록 막기).
+// ⑤ 2차 의견(JIBS): "18~29세의 탄핵 기각 응답률이 65%"는 조사 응답률이 아니다, "국민의힘 지지층의 92%는 기각해야"는 앞 구절 '파면' 칸을 이어받지 않는다.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
@@ -39,4 +40,8 @@ assert.ok(at(newsworks, "36%", 8, "잘하고있다") && !newsworks.some(f => f.a
 // ④ 지난해 조사 대비 6%p는 증감(비해당), 초록 아님
 const six = bulkyo.find(f => f.article?.quote === "6%p");
 assert.equal(six.status, "비해당", "지난해 조사와 비교한 6%p");
+// ⑤ 응답 이름 뒤 '응답률'·숫자 뒤 응답 이름: 빨강이 아니다
+const jibs = lists.jibs;
+assert.ok(!jibs.some(f => f.article?.quote === "65%" && RED.includes(f.status)), "기각 응답률 65%는 조사 응답률 아님");
+assert.ok(!jibs.some(f => f.article?.quote === "92%" && RED.includes(f.status)), "92%는 기각 칸(파면 이어받기 아님)");
 console.log("feedback_1224 ok");
