@@ -109,7 +109,7 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
       const x=await fetch('/api/reviews/'+old.id);const d=await x.json();if(!x.ok)throw Error(d.error);
       groupIds(d).forEach(id=>seen.add(id));first??=d;if(d.ai?.reason==='rules_only')rulesOnly??=d.id;if(d.pruned)pruned=true;
       const c=await countsOf(d);for(const key in sums)sums[key]+=c[key]||0;if(!openId&&(c.red||c.missing))openId=c.openId;details+=c.detail;}
-    cell.innerHTML=`${badges(sums)}${details}<br><span class="muted" style="font-size:11px">이미 검토함(${esc(new Date(when).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}))}) — 건너뜀(AI·접속 안 함)</span>${pruned?' <span class="muted" style="font-size:11px">· 7일 지나 자세한 결과는 정리됨</span>':rulesOnly?'':' <span class="aichip">AI 확인함</span>'}`;
+    cell.innerHTML=`${badges(sums)}${details}<br><span class="muted" style="font-size:11px">이미 검토함(${esc(new Date(when).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}))}) — 저장된 결과입니다. 다시 검토하려면 왼쪽 칸을 체크하세요</span>${pruned?' <span class="muted" style="font-size:11px">· 7일 지나 자세한 결과는 정리됨</span>':rulesOnly?'':' <span class="aichip">AI 확인함</span>'}`;
     tr.querySelector('.autoopen').innerHTML=`<button type="button">결과 열기</button>`;
     tr.querySelector('.autoopen button').onclick=async()=>{const x=openId&&openId!==first.id?await fetch('/api/reviews/'+openId):null;await showReview(x?.ok?await x.json():first);$('comparePanel').scrollIntoView({block:'start'});};window.sheetButton?.(tr.querySelector('.autoopen'),openId||first.id);
     if(rulesOnly)aiButton(tr,rulesOnly,cell,'',model);
@@ -213,7 +213,7 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
         const box=tr.querySelector('.autopick');
         if(f){dup++;if(box){box.checked=false;box.dataset.insheet='1';}tr.style.background='#eeeeee';
           tr.children[2].insertAdjacentHTML('beforeend',`<span class="insheet"><br><span class="badge review" style="font-size:11px" title="${esc(f.title)}">시트에 이미 있음 · ${esc(f.checker||'?')} · ${f.row}번째 줄${f.how==='title'?' (제목이 같음)':''}${f.registration?' · '+esc(f.registration):''}</span></span>`);}
-        else{fresh++;if(byButton&&box&&!box.disabled){box.checked=true;picked++;}
+        else{fresh++;if(byButton&&box&&!box.disabled&&!box.dataset.reviewed){box.checked=true;picked++;}
           tr.children[2].insertAdjacentHTML('beforeend',`<span class="insheet"><br><span class="badge good" style="font-size:11px">시트에 없음(새 기사)</span></span>`);}});
       pickCount();
       note().innerHTML=`<b>구글 시트와 비교: 찾은 기사 ${articles.length}건 중 겹침 ${dup}건 · 새 기사 ${fresh}건</b>${byButton?(picked?` — 아직 검토 안 한 새 기사 ${picked}건을 체크했습니다. [고른 기사 검토]를 누르면 검토합니다.`:' — 새로 검토할 기사는 없습니다.'):' (겹치는 기사는 회색 줄 · [모두 고르기]에서 빠짐)'} <span class="muted">시트 ${d.rows.toLocaleString()}줄 확인 (${new Date().toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'})})</span>`;
@@ -282,7 +282,8 @@ async function mapThree(items,work){const out=new Array(items.length);let next=0
       for(const [k,a] of articles.entries()){
         const tr=rowOf(k),cell=tr.querySelector('.autostate'),box=tr.querySelector('.autopick'),key=sameUrl(a.url);
         const olds=a.which.map(s=>surveys[s].before[key]);
-        if(olds.every(Boolean)){try{await showSaved(tr,cell,olds,model);box.checked=false;box.disabled=true;continue;}catch{}}
+        // 다시 검토(2026-12-24 담당자 "한 번 검토해도 또 검토할 수 있게"): 체크 상자는 잠그지 않고 비워 둔다 — 담당자가 체크해야만 다시 검토(비용).
+        if(olds.every(Boolean)){try{await showSaved(tr,cell,olds,model);box.checked=false;box.dataset.reviewed='1';continue;}catch{}}
         cell.innerHTML=a.offTopic?'<span class="badge review">주제 확인 필요</span><br><span class="muted" style="font-size:11px">제목·요약에 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율 내용이 없음 — 고르면 검토</span>'
           :a.early?'<span class="badge issue">지정일시 전 게재</span><br><span class="muted" style="font-size:11px">다른 조사이거나 사전 공표일 수 있음 — 고르면 검토</span>'
           :`<span class="muted">고르면 검토${a.weak?' (근거 약함 · AI 없이 규칙만)':''}</span>`;
