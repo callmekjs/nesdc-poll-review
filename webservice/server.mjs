@@ -22,6 +22,7 @@ import { applyAiCellPicks } from "./lib/aicells.mjs";
 import { labelGrayCauses } from "./lib/graycause.mjs";
 import { greenNamedCells } from "./lib/namedcells.mjs";
 import { greenGaps } from "./lib/gapgreens.mjs";
+import { greenGroupCells } from "./lib/groupcells.mjs";
 import { guardForeignBlocks } from "./lib/foreignblock.mjs";
 import { matchInitialByRule, maskedCandidates, applyInitialPicks, markUnmatched, initialSummary } from "./lib/initialcompare.mjs";
 import { redOff, redNumberTargets, redMissingTargets, applyRedNumberPicks, applyRedMissingAnswers } from "./lib/aired.mjs";
@@ -439,6 +440,7 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   // AI보다 먼저 돌려 AI에게 묻는 숫자를 줄인다(토큰 절약).
   greenNamedCells(findings, pdfs.statistics, article.text);
   greenGaps(findings, article.text);
+  greenGroupCells(findings, pdfs.statistics, article.text);
   // 먼저 보여 주기(2026-12-05 속도): AI를 기다리지 않고 프로그램 판정을 바로 화면에 보낸다. 아래 AI 단계가 findings를
   // 고치므로 지금 모습을 복사해 넘긴다(최종 결과에는 영향 없음).
   if (onPreview) { try { onPreview(structuredClone({ article, findings })); } catch (error) { console.error("[먼저 보여 주기 실패]", error.message); } }
@@ -544,6 +546,7 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   if (pageRead?.cells) greenNamedCells(findings, pdfs.statistics, article.text);
   // 격차(%p) 마지막 확인(lib/gapgreens.mjs): 확인이 다 끝난 뒤 초록인 두 숫자의 차이와 정확히 같을 때만 초록.
   greenGaps(findings, article.text);
+  greenGroupCells(findings, pdfs.statistics, article.text);
   // 다른 조사·지난 회차를 설명하는 괄호 속 숫자(lib/foreignblock.mjs): AI까지 끝난 뒤 초록·빨강을 거둬 연보라로(2026-12-23 QA).
   guardForeignBlocks(findings, article.text, pdfs);
   labelGrayCauses(findings, { statistics: pdfs.statistics, articleText: article.text, aiUsed: ai?.numberCheck?.state === "used" });

@@ -18,6 +18,7 @@ import { createStore } from "../webservice/lib/storage.mjs";
 import { reviewSources } from "../webservice/lib/review.mjs";
 import { greenNamedCells } from "../webservice/lib/namedcells.mjs";
 import { greenGaps } from "../webservice/lib/gapgreens.mjs";
+import { greenGroupCells } from "../webservice/lib/groupcells.mjs";
 import { surveyProfile } from "../webservice/lib/surveys.mjs";
 import { labelGrayCauses } from "../webservice/lib/graycause.mjs";
 import { guardForeignBlocks } from "../webservice/lib/foreignblock.mjs";
@@ -85,6 +86,7 @@ for (const c of list) {
   const findings = reviewSources({ article: { text: c.result.article.text }, pdfs, kind: c.result.kind || "citation", siblings });
   greenNamedCells(findings, pdfs.statistics, c.result.article.text); // 서버와 같은 순서(2026-12-17 회색 2단계)
   greenGaps(findings, c.result.article.text);
+  greenGroupCells(findings, pdfs.statistics, c.result.article.text);
   guardForeignBlocks(findings, c.result.article.text, pdfs);
   if (causes) {
     labelGrayCauses(findings, { statistics: pdfs.statistics, articleText: c.result.article.text, aiUsed: false });

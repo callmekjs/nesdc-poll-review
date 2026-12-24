@@ -12,6 +12,7 @@ import { spawnSync } from "node:child_process";
 import { reviewSources } from "../webservice/lib/review.mjs";
 import { greenNamedCells } from "../webservice/lib/namedcells.mjs";
 import { greenGaps } from "../webservice/lib/gapgreens.mjs";
+import { greenGroupCells } from "../webservice/lib/groupcells.mjs";
 import { labelGrayCauses, GROUP_LABELS } from "../webservice/lib/graycause.mjs";
 import { segments } from "../webservice/lib/numbers.mjs";
 
@@ -76,6 +77,7 @@ for (const r of reviews.values()) {
   const now = reviewSources({ article: { text }, pdfs, kind: r.kind || "citation", siblings: [] });
   greenNamedCells(now, pdfs.statistics, text);
   greenGaps(now, text);
+  greenGroupCells(now, pdfs.statistics, text);
   const nowAt = new Map(now.filter(f => f.article).map(f => [`${f.article.start}|${f.article.quote}`, f]));
   const own = stored.filter(f => isPct(f) && (!f.scope || f.scope === "own") && !f.outsidePdf);
   numbers += own.length;
