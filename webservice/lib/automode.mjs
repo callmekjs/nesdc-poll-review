@@ -3,6 +3,7 @@
 // 찾은 기사마다 지금의 검토(/api/reviews)를 그대로 돌린다. 켜기: NESDC_AUTO_MODE=1 (운영 서버에서는 꺼 둠).
 import { surveyProfile } from "./surveys.mjs";
 import { POLLSTERS } from "./pollsters.mjs";
+import { addUsage } from "./ai.mjs";
 
 export const AUTO_LIMIT = 10; // 한 번에 검토할 기사 수 상한(언론사에 반복 접속하지 않게)
 
@@ -313,7 +314,7 @@ export async function findArticlesWithAi(facts, { request, model, exclude = [] }
   });
   const answer = answerOf(data);
   return { articles: cleanArticles(answer?.articles), searches: (data?.output || []).filter(o => o.type === "web_search_call").length,
-    usage: { prompt: data?.usage?.input_tokens || 0, completion: data?.usage?.output_tokens || 0 } };
+    usage: addUsage({}, data) };
 }
 
 // ---------------------------------------------------------------- 네이버 뉴스 검색(NAVER API HUB, 2026-12-13)
