@@ -589,7 +589,7 @@ def word_grid_crosstab(page, table, grid, words, above, page_number, table_index
             if parsed["unit"] in ("%", "명"):
                 cells.append((column, parsed, hits[0]["rect"]))
         label = _label_from_chars(chars, before) or " ".join(w["text"] for w in before)
-        label = re.sub(r"[▣■□◆◇●○]", "", label)
+        label = re.sub(r"[\u25A0-\u25FF]", "", label)  # 장식 도형 전체(▣·▩·◈ 등, 2026-12-24)
         label = re.sub(r"(?<=[가-힣])\s*[/.·ㆍ]\s*(?=[가-힣])", "·", label).strip(" ·/")
         if not cells:
             if label:
@@ -1014,7 +1014,7 @@ def stacked_rows_crosstab(table, grid, words, above, page_number, table_index):
     for r in range(1, table.row_count):
         labels = [" ".join(p.split()) for p in str(grid[r][1] or "").split("\n") if p.strip()] or \
                  [" ".join(str(grid[r][0] or "").split())]
-        labels = [re.sub(r"^[▣■□◆◇●○◈\s]+|[▣■□◆◇●○◈\s]+$", "", l) or l for l in labels]
+        labels = [re.sub(r"^[\u25A0-\u25FF\s]+|[\u25A0-\u25FF\s]+$", "", l) or l for l in labels]
         _, top, _, bottom = table.rows[r].bbox
         inside = [w for w in words if top - 1 <= (w["rect"][1] + w["rect"][3]) / 2 <= bottom + 1]
         lines = [line for _, line in _word_lines(inside) if any((w["rect"][0] + w["rect"][2]) / 2 >= body_left for w in line)]
@@ -1077,10 +1077,25 @@ def stacked_body_rows(grid, header_rows, label_columns, allowed=True):
     """점선으로만 나뉜 줄들이 표 찾기에서 한 줄로 합쳐져 칸마다 '27.9\\n33.3\\n…'처럼 뭉친 경우(리얼미터 17383, 2026-12-04)
     줄 이름 칸과 숫자 칸의 줄 수가 모두 같을 때만 그 수만큼 줄을 나눈다. 하나라도 다르면 나누지 않는다(칸 밀림 방지).
     (row_index, row, (k, n) 또는 None)을 내놓는다."""
+    split = lambda cell: [x.strip() for x in str(cell or "").split("\n") if x.strip()]
+    skip = set()
     for row_index, row in enumerate(grid[header_rows:], start=header_rows):
+        if row_index in skip:
+            continue
         label_col = 1 if label_columns == 2 and len(row) > 1 and row[1] else 0
         labels = [x.strip() for x in str(row[label_col] or "").split("\n") if x.strip()]
         n = len(labels)
+        # 케이스탯리서치(2026-12-24 NBS 17424): 숫자는 첫 줄 칸에 '14\n15'로 뭉쳤는데 줄 이름(남자·여자)은 표 찾기가 아래 줄로
+        # 따로 나눴다. 숫자 칸이 모두 같은 m개로 뭉쳤고, 바로 아래 m-1줄이 이름만 있고 숫자 칸이 모두 비었을 때만 그 이름을 차례로 잇는다.
+        if allowed and n == 1:
+            sizes = {len(split(cell)) for cell in row[label_columns:] if split(cell)}
+            m = sizes.pop() if len(sizes) == 1 else 0
+            below = grid[row_index + 1:row_index + m]
+            if m >= 2 and len(below) == m - 1 and all(len(r) > label_col and len(split(r[label_col])) == 1
+                                                     and not any(split(c) for c in r[label_columns:]) for r in below):
+                labels += [split(r[label_col])[0] for r in below]
+                n = m
+                skip.update(range(row_index + 1, row_index + m))
         stacks = []
         ok = n >= 2
         for cell in row[label_columns:]:
@@ -1104,6 +1119,29 @@ def stacked_body_rows(grid, header_rows, label_columns, allowed=True):
                 if parts:
                     sub[col] = parts[k]
             yield row_index, sub, (k, n)
+
+
+def box_label(label, headers=()):
+    """"T2(①+②)"·"B2(③+④)"(위·아래 두 보기의 합, 2026-12-24 케이스탯리서치 NBS 17424)를 그 두 보기가 뜻하는 이름으로 바꾼다.
+    기사는 "긍정 평가 36%"로 쓰는데 칸 이름이 T2면 같은 뜻 단어장이 쓰이지 않는다. 예전 NBS 양식(17399)처럼 '잘하고있다'·
+    '잘못하고있다'로 맞춘다. 보기 이름으로 뜻을 정할 수 없으면 원래 이름 그대로(방향·호감 질문의 합을 '긍정'으로 섞지 않게)."""
+    box = re.fullmatch(r"([TB])2\(\+\)", label)
+    if not box:
+        return label
+    marks = "①②" if box.group(1) == "T" else "③④"
+    parts = [re.sub(r"\s+", "", h) for h in headers if any(m in h for m in marks) and "+" not in h]
+    joined = "".join(parts)
+    if len(parts) != 2:
+        return label
+    if box.group(1) == "T":
+        for word, name in (("잘하", "잘하고있다"), ("올바른방향", "올바른방향"), ("호감이", "호감"), ("신뢰", "신뢰한다"), ("찬성", "찬성"), ("만족", "만족")):
+            if all(word in p for p in parts):
+                return name
+    else:
+        for word, name in (("잘못된방향", "잘못된방향"), ("잘못", "잘못하고있다"), ("호감이가지않", "비호감"), ("신뢰하지않", "신뢰하지않는다"), ("반대", "반대"), ("불만", "불만족")):
+            if all(word in p for p in parts):
+                return name
+    return label
 
 
 def sub_cell_rect(rect, words, raw, k, n):
@@ -1240,7 +1278,8 @@ def extract_range(raw, start, end):
                 if not title_match:
                     # 리서치웰(2026-12-15 17401): "【표3-1】 차기지도자_여당그룹"처럼 꺾쇠 괄호·'번호-번호' 제목. 한 표가 두 쪽에
                     # 이어지면 【표3-1】·【표3-2】로 같은 제목이 찍힌다. 놓치면 제목 없는 표가 되어 두 쪽의 같은 칸을 구분하지 못해 회색이었다.
-                    title_match = list(re.finditer(r"[\[【]\s*표\s*\d+(?:\s*-\s*\d+)?\s*[\]】]\s*([^\n]+)", above))
+                    # 케이스탯리서치(2026-12-24 NBS 17424): "<표1> 국정운영 평가"·"<표3-3> …"처럼 홑화살괄호 제목도 같다.
+                    title_match = list(re.finditer(r"[\[【<〈]\s*표\s*\d+(?:\s*-\s*\d+)?\s*[\]】>〉]\s*([^\n]+)", above))
                 if not title_match:
                     # "교차표1_정당 지지도"처럼 '교차표/표+번호+밑줄' 형식(미디어토마토 17322). 같은 줄 앞에
                     # "단위: %"가 함께 인쇄되므로 그 뒤의 제목만 잡는다. 이걸 놓치면 9쪽의 표가 전부
@@ -1269,7 +1308,11 @@ def extract_range(raw, start, end):
                         table_title = in_cell.group(1).strip()
                 label_columns = 2 if table.col_count >= 4 else 1
                 # 줄 나누기는 제목이 있고 숫자 칸 이름이 깨끗한(숫자 없는) 표에서만(갤럽 표준오차 쪽처럼 칸 이름이 깨진 표 제외)
-                clean_headers = bool(table_title) and all(h and not re.search(r"\d", h) for h in headers[label_columns:])
+                # "T2 (①+②)"·"B2 (③+④)"(긍정·부정 합 칸, 17424)의 숫자는 칸 이름의 일부다.
+                clean_headers = bool(table_title) and all(h and not re.search(r"\d", re.sub(r"\b[TB]\d\b", "", h)) for h in headers[label_columns:])
+                # 칸 이름에 %가 없고 숫자도 "14"처럼 정수뿐인 표(17424 케이스탯리서치): 사례수 칸이 있는 표의 0~100 숫자는 응답 비율이다
+                # (word_grid_crosstab과 같은 판단). 사례수 칸 자체는 "(494)" 괄호라 명으로 따로 읽힌다.
+                count_table = bool(table_title) and any("사례수" in re.sub(r"\s+", "", h) for h in headers[label_columns:])
                 for row_index, row, sub in stacked_body_rows(grid, header_rows, label_columns, clean_headers):
                     label = str((row[1] if label_columns == 2 and len(row) > 1 and row[1] else row[0]) or "").strip().replace("\n", " ")
                     if not label:
@@ -1286,12 +1329,14 @@ def extract_range(raw, start, end):
                                 parsed["unit"] = "명"
                             elif "." in parsed["raw"] and 0 <= parsed["value"] <= 100:
                                 parsed["unit"] = "%"
+                            elif count_table and 0 <= parsed["value"] <= 100:
+                                parsed["unit"] = "%"
                         if parsed["unit"] not in ("%", "명"):
                             continue
                         rect = table.rows[row_index].cells[col_index] if row_index < len(table.rows) else None
                         if rect and sub:
                             rect = sub_cell_rect(rect, words, parsed["raw"], *sub)
-                        column_label = re.sub(r"[①-⑳]", "", headers[col_index]).replace(" ", "")
+                        column_label = box_label(re.sub(r"[①-⑳]", "", headers[col_index]).replace(" ", ""), headers)
                         values.append({
                             **parsed, "context": f"{table_title} / {label} / {column_label}",
                             "table_title": table_title, "row_label": label, "column_label": column_label,

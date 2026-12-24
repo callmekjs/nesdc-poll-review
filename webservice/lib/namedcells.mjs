@@ -16,7 +16,7 @@ const ELIGIBLE = new Set(["unresolved_cell", "ambiguous_cell", "ambiguous_group_
   "poll_scope_uncertain"]);
 const TOTAL = /^(?:전체|전체합계|합계|계|총계|소계)$/;
 const META_COLUMN = /^(?:비율|사례수|조사완료사례수|가중값적용사례수|가중적용사례수|계|합계|전체)$/;
-const bare = s => squeeze(s).replace(/[▣◈■□◆◇●○※*]/g, "");
+const bare = s => squeeze(s).replace(/[\u25A0-\u25FF※*]/g, "");
 const bareColumn = s => squeeze(s).replace(/^[+＋]/, "").replace(/(?:\(합\)|%)+$/, "");
 
 // 표 제목의 주제 낱말: 띄어쓰기로 나눈 낱말에서 조사·괄호를 떼고, 표를 가리키지 않는 질문 투 낱말은 뺀다(2자 이상).
@@ -255,7 +255,7 @@ function greenJointLists(findings, tables, sentences, articleText) {
         let row = null, rowEnd = -1;
         for (const r of t.rows) {
           if (TOTAL.test(bare(r))) continue;
-          const forms = rowFormsPlus(String(r).replace(/[▣◈■□◆◇●○※*]/g, "").trim()).filter(form => form.length >= 2);
+          const forms = rowFormsPlus(String(r).replace(/[\u25A0-\u25FF※*]/g, "").trim()).filter(form => form.length >= 2);
           // ▲ 토막의 줄 이름은 ▲ 바로 뒤에 온다("▲서울 잘함 33.1%": 결과표에 '잘함' 줄(국정 긍정 응답자)이 따로 있어도 줄은 '서울').
           const end = triangle ? Math.max(-1, ...forms.filter(form => head.startsWith(form)).map(form => form.length)) : lastAt(head, forms);
           if (end > rowEnd) { row = r; rowEnd = end; }

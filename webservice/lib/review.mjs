@@ -145,7 +145,8 @@ function registeredName(pdfs, id) {
 function nameForms(core) {
   const stem = core.match(/^(.{3,}?)(?:여론조사연구소|조사연구소|연구소)$/)?.[1]
     // "코리아리서치인터내셔널" → 기사 "코리아리서치"(2026-12-14 담당자 의견, NBS 17399).
-    || core.match(/^(.{4,}?)(?:인터내셔널|인터네셔널)$/)?.[1];
+    // 등록현황 오타 "코리아리서치인터내서널"(2026-12-24 NBS 17424 담당자 의견)도 같은 끝말이다.
+    || core.match(/^(.{4,}?)인터[내네][셔서]널$/)?.[1];
   return stem ? [core, stem] : [core];
 }
 // "여론조사꽃이 지난 20일부터 … 실시한"처럼 이름이 같은 문장의 주어로 조사를 실시한 경우도 소개로 본다.
@@ -163,6 +164,8 @@ function findNameInArticle(text, core, cue, conducted = null, source = null) {
   const found = forms.map(form => findNameForm(text, form, cue, conducted, source)).filter(Boolean);
   return found.find(f => f.introduced) || found[0] || null;
 }
+// 기관 목록 뒤 "4개 여론조사 기관이"·"4개 조사회사가"·"4개사"(NBS 공동 조사).
+const FIRM_COUNT = /^(?:등)?\d+개(?:여론)?조사(?:전문)?(?:기관|회사|업체)|^(?:등)?\d+개(?:사|회사|업체|기관)/;
 function findNameForm(text, core, cue, conducted, source) {
   let compact = "";
   const map = [];
@@ -186,7 +189,10 @@ function findNameForm(text, core, cue, conducted, source) {
     || (conducted && listEnd(at) > at + core.length && (conducted.test(compact.slice(listEnd(at), listEnd(at) + 70)) || source?.test(compact.slice(listEnd(at), listEnd(at) + 50))
       || /^(?:은|는|이|가)[^.]{0,30}(?:공개|발표)/.test(compact.slice(listEnd(at), listEnd(at) + 40))
       // "NBS는 엠브레인퍼블릭·…·한국리서치 4개 여론조사 기관이 … 자체 정례 시행한다"(2026-12-14 프레시안)
-      || /^(?:등)?\d+개(?:여론)?조사(?:전문)?기관|^(?:등)?\d+개사/.test(compact.slice(listEnd(at), listEnd(at) + 20))))
+      // "… 4개 조사회사가 지난 21~23일 … 실시한"(2026-12-24 불교21 17424)처럼 '조사회사·조사업체'도 같다.
+      || FIRM_COUNT.test(compact.slice(listEnd(at), listEnd(at) + 20))))
+    // 목록의 마지막 이름("…·코리아리서치·한국리서치 4개 조사회사가", 2026-12-24 불교21 17424)은 뒤로 이어지는 이름이 없으므로 앞이 목록 이음표일 때 본다.
+    || (conducted && /[·,、/]$/.test(compact.slice(Math.max(0, at - 1), at)) && FIRM_COUNT.test(compact.slice(at + core.length, at + core.length + 20)))
     // "한국갤럽은 지난 8~10일 전국 만 18살 이상 1003명에게 ‘…’를 물은 결과"(2026-12-13 한겨레·뉴스케이프 17400)도 조사기관 소개다.
     || (conducted && NAME_ASKED.test(compact.slice(at + core.length, at + core.length + 160)))
     || source?.test(compact.slice(at + core.length, at + core.length + 50)));
@@ -395,7 +401,9 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
       if (registered) {
         // "뉴데일리가 리서치웰에 의뢰해 지난 9~10일 …"(2026-12-15 한국경제 17401): 이름 바로 뒤 '에 의뢰'도 조사기관 소개다(뒤 글자 맨 앞만, 앞뒤를 이은 문자열의 공백 뒤).
         const AGENCY_CUE = /조사기관|여론조사|전문기관|의뢰로|실시|자체조사|조사(?:했|한|를|결과|에서|\()| (?:에|에게|측에)의뢰/;
-        const parts = item.id === "requester" && !registered.self ? registered.core.split(/[\/,、]|및/).filter(part => part.length >= 3) : [];
+        // 공동 의뢰 회사 나누기: "(주)엠브레인퍼블릭, 케이스탯리서치, …"(2026-12-24 NBS 17424)처럼 쉼표로 이은 이름은 core에서 쉼표가
+        // 지워져 한 덩어리가 되므로, 원래 표기(raw)에서 먼저 나눈 뒤 법인 표기를 뗀다.
+        const parts = item.id === "requester" && !registered.self ? registered.raw.split(/[\/,、]|및/).map(coreName).filter(part => part.length >= 3) : [];
         const findName = source => {
           if (item.id === "agency" || registered.self) return findNameInArticle(source, registered.core, AGENCY_CUE, NAME_CONDUCTED, NAME_SOURCE);
           if (parts.length < 2) return findNameInArticle(source, registered.core, /의뢰/, REQUESTER_ASKED);

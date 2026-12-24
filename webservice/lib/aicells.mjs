@@ -339,7 +339,7 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "", { al
     const at = sentenceOf(f);
     if (at < 0) return false;
     const win = squeeze(articleText.slice(sentences[at].start, sentences[at].end));
-    const bareRow = squeeze(row).replace(/[▣◈■□◆◇●○※*]/g, "");
+    const bareRow = squeeze(row).replace(/[\u25A0-\u25FF※*]/g, "");
     const bareColumn = squeeze(column).replace(/^[+＋]/, "").replace(/(?:\(합\)|%)+$/, "");
     const said = cellNamedIn(win, table.title, bareColumn, TOTAL_ROW.test(bareRow) ? "전체" : row);
     let columnNamed = said.columnNamed;

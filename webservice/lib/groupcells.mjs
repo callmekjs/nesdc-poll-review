@@ -11,7 +11,7 @@ const ELIGIBLE = new Set(["unresolved_cell", "ambiguous_cell", "ambiguous_group_
   "unresolved_response", "cell_location_unverified", "cell_connection_uncertain"]);
 const COUNT_COLUMN = /^(?:조사완료사례수|가중(?:값)?적용사례수|사례수)$/;
 const TOTAL = /^(?:전체|전체합계|합계|계|총계|소계)$/;
-const name = s => squeeze(String(s || "")).replace(/[▣◈■□◆◇●○※*%]/g, "").replace(/[·ㆍ・,]/g, "/");
+const name = s => squeeze(String(s || "")).replace(/[\u25A0-\u25FF※*%]/g, "").replace(/[·ㆍ・,]/g, "/");
 
 function tablesOf(statistics) {
   const tables = new Map();
