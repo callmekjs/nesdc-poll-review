@@ -406,6 +406,9 @@ async function mapLimit(items, limit, work) {
   return results;
 }
 
+// 조사별 검토를 동시에 몇 개 돌릴지(2026-12-24 담당자 결정 3→6). AI에게 묻는 양은 같고 기다리는 시간만 준다.
+// 너무 크면 OpenAI가 한꺼번에 몰린 요청을 거절할 수 있어 6으로 둔다. 바꾸려면 NESDC_SURVEY_LANES.
+const SURVEY_LANES = Math.max(1, Number(process.env.NESDC_SURVEY_LANES) || 6);
 const PDF_ROLES = ["registration", "questionnaire", "statistics"];
 const isPdf = file => file.raw.subarray(0, 5).equals(Buffer.from("%PDF-"));
 
@@ -841,7 +844,7 @@ app.post("/api/reviews", async (req, res) => {
         ai: { state: "pending", model: aiModel, suggestions: [] }, priorCases, created_at: article.captured_at, timings: {},
         registration_number: profiles[0].number, files: fileMeta(0) };
     };
-    const reviewed = await withModel(aiModel, () => mapLimit(surveyPdfs, 3, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, statisticsFile: surveyFiles[k].statistics, profile: profiles[k],
+    const reviewed = await withModel(aiModel, () => mapLimit(surveyPdfs, SURVEY_LANES, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, statisticsFile: surveyFiles[k].statistics, profile: profiles[k],
       siblings: profiles.filter((_, other) => other !== k), kind, wirelessPercentage, priorCases, timed,
       onPreview: k === 0 && progressId ? onPreview : null, useAi, initial: initials[k] })));
     // 같은 그림에서 다른 조사 탭이 일치를 확인한 숫자는 이 탭에서 연보라(함께 실린 다른 조사 값)로 둔다.
