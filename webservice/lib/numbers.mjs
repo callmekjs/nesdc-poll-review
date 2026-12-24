@@ -1841,7 +1841,7 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
         if (prev.index < sentence.start || prev.unit !== "%") break;
         const gap = articleText.slice(prev.index + prev.raw.length, end);
         // 쉼표·가운뎃점·vs로 나열한 경우만("34.4%에서 20.7%로"의 뒤 값은 이번 값).
-        if (!/^[^.%\d]{0,14}$/.test(gap) || !/^\s*(?:,|·|ㆍ|vs\.?|대\s)/.test(gap) || /이번|현재|최근|올해|반면|하지만|그러나/.test(gap)) break;
+        if (!/^[^.%\d]{0,14}$/.test(gap) || !/^\s*(?:,|·|ㆍ|vs\.?|대\s)/.test(gap) || /이번|현재|최근|올해|반면|하지만|그러나/.test(gap) || /주|월|차/.test(gap)) break;
         const p = articlePeriod(articleText.slice(sentence.start, prev.index), ownDates);
         if (p) { period = p.current ? null : p; break; }
         at--; end = prev.index;
@@ -3270,9 +3270,50 @@ const WEEK_NEAR = /(?:^|[^가-힣])(전주|지난\s*주)\s*(?:\(|에는|엔|에|
 // "지난주 긍정평가 48.9%, 부정평가 48.8%"(2026-12-22 담당자 17412 중앙신문)처럼 '지난주'와 숫자 사이에 짧은 이름이 껴도 지난 시점이다('전주'는 지명과 겹쳐 빼고).
 const LAST_WEEK_NEAR = /(?:^|[^가-힣])(지난\s*주)\s*(?:조사|에는|엔|에|는|은)?([^.%\d]{1,8})$/;
 const NOT_PERIOD_GAP = /대비|보다|비해|비교|이후|부터/;
+// 주차 시점(2026-12-24 AI 맥락 점검: "6월 4주 조사에서 민주당은 41%"·"12월 1주(40%)"·"지난 12월 2주 차 조사에서 35%"가 회색).
+// 달 이름이 있는 주차만 본다. 이번 조사 주보다 앞선 주일 때만 지난 시점이고(날짜로 계산), 이번 조사 주면 이번 값이다.
+const WEEK_OF_MONTH_NEAR = /(?:(20\d{2})\s*년\s*)?(?:지난\s*)?(\d{1,2})\s*월\s*(?:(\d)\s*주|(첫째|첫|둘째|셋째|넷째|다섯째)\s*주)\s*(?:차)?([^.%\d]{0,14})$/;
+// "11월 4주차 41%에서 12월 1주차 40%, 2주차 35%"처럼 달을 생략한 주차는 같은 글(숫자 앞) 안의 가장 가까운 달 이름을 쓴다.
+const BARE_WEEK_NEAR = /(?:^|[\s,·(])(\d|첫째|첫|둘째|셋째|넷째|다섯째)\s*주\s*(?:차)?([^.%\d]{0,6})$/;
+// "전주(민주당 34%·국민의힘 30%)": 괄호 안에 짧은 이름이 낀 지난주 값('전주'는 지명과 겹쳐 괄호가 바로 붙을 때만).
+const WEEK_PAREN_NAME = /(?:^|[^가-힣])(전주|지난\s*주)\s*\(\s*[가-힣]{1,8}\s*$/;
+function weekOfMonth(year, month, day) {
+  const offset = (new Date(year, month - 1, 1).getDay() + 6) % 7;
+  const byFirst = Math.ceil((day + offset) / 7);
+  return [byFirst, offset <= 3 ? byFirst : byFirst - 1];
+}
+// 기사 속 주차가 이번 조사 주보다 앞서면 true, 이번 조사 주면 false, 못 정하면 null.
+function weekIsPast(year, month, week, own) {
+  const dates = (own?.dates || []).filter(d => d.month && d.day && d.year && d.year > 2000);
+  if (!dates.length || !(month >= 1 && month <= 12) || !(week >= 1 && week <= 5)) return null;
+  if (dates.some(d => d.month === month && (!year || d.year === year) && weekOfMonth(d.year, month, d.day).includes(week))) return false;
+  const first = dates.reduce((a, d) => (d.year * 10000 + d.month * 100 + d.day < a.year * 10000 + a.month * 100 + a.day ? d : a));
+  if (year) return year * 100 + month < first.year * 100 + first.month || (year === first.year && month === first.month && week < Math.min(...weekOfMonth(first.year, month, first.day))) ? true : null;
+  const back = (first.month - month + 12) % 12;
+  if (back > 0 && back <= 11) return true;
+  return week < Math.min(...weekOfMonth(first.year, month, first.day)) ? true : null;
+}
+function weekPeriod(before, own) {
+  const m = before.match(WEEK_OF_MONTH_NEAR);
+  let year = null, month = null, week = null, gap = "", label = "";
+  if (m) { year = m[1] ? Number(m[1]) : null; month = Number(m[2]); week = m[3] ? Number(m[3]) : WEEK_ORDINAL[m[4]]; gap = m[5]; label = m[0].slice(0, m[0].length - m[5].length).trim(); }
+  else {
+    const b = before.match(BARE_WEEK_NEAR);
+    if (!b) return null;
+    const head = before.slice(0, b.index + 1);
+    const months = [...head.matchAll(/(\d{1,2})\s*월/g)];
+    if (!months.length) return null;
+    month = Number(months.at(-1)[1]); week = /^\d$/.test(b[1]) ? Number(b[1]) : WEEK_ORDINAL[b[1]]; gap = b[2]; label = `${month}월 ${week}주`;
+  }
+  if (NOT_PERIOD_GAP.test(gap) || /이번|현재|금주|올해/.test(gap)) return null;
+  const past = weekIsPast(year, month, week, own);
+  if (past === null) return null;
+  // week: 주차 시점은 월별 줄과 맞추지 않는다(periodRowFor). 지난 주차면 결과표에 그 값이 없으니 '다른 시점'(연보라)이 된다.
+  return past ? { current: false, relative: null, week, year, month, sameAsNow: false, part: null, label } : { current: true, relative: null, week, year, month, sameAsNow: false, part: null, label };
+}
 // "직전 조사와 같은 50%"는 이번 값이 지난번과 같다는 말이다(2026-12-04 연합인포맥스). 월별 줄이 있는 표는 지난 줄과, 없는 표는 이번 값으로 비교한다.
 const SAME_AS_BEFORE = /같은|동일한|똑같은/;
-export function articlePeriod(before, own) {
+export function articlePeriod(before, own, { weeks = true } = {}) {
   const ownMonth = own?.dates?.find(d => d.month);
   if (!ownMonth) return null;
   const relative = before.match(RELATIVE_NEAR);
@@ -3283,6 +3324,10 @@ export function articlePeriod(before, own) {
   }
   const week = before.match(WEEK_NEAR) || (() => { const m = before.match(LAST_WEEK_NEAR); return m && !NOT_PERIOD_GAP.test(m[2]) && !SAME_AS_BEFORE.test(m[2]) && !/이번|현재|이어|최근|[와과]\s*$/.test(m[2]) ? m : null; })();
   if (week) return { current: false, relative: "previous", sameAsNow: false, part: null, label: week[1] };
+  const paren = before.match(WEEK_PAREN_NAME);
+  if (paren) return { current: false, relative: "previous", sameAsNow: false, part: null, label: paren[1] };
+  const weekly = weeks ? weekPeriod(before, own) : null;
+  if (weekly) return weekly;
   if (relative && !NOT_PERIOD_GAP.test(relative[3])) return { current: false, relative: "previous", sameAsNow: SAME_AS_BEFORE.test(relative[3]), part: relative[2] || null, label: `${relative[1]}${relative[2] ? ` ${relative[2]}` : ""}` };
   const m = before.match(MONTH_NEAR);
   if (!m || NOT_PERIOD_GAP.test(m[7])) return null;
@@ -3349,7 +3394,7 @@ export function isPastPoint(label, pdfs) {
 }
 export function periodRowName(table, label, pdfs) {
   const own = registeredDates(pdfs);
-  const period = articlePeriod(String(label || "").trim(), own);
+  const period = articlePeriod(String(label || "").trim(), own, { weeks: false });
   if (!period) return null;
   if (!period.current) return periodRowFor(table, period, own);
   const current = [...new Set(table.cells.filter(c => isCurrentPeriod(periodOfRow(c.row_label || c.row), own)).map(c => c.row))];
@@ -3362,7 +3407,7 @@ export function periodRowFor(table, period, own) {
     const p = periodOfRow(c.row_label || c.row);
     if (p && !rows.some(r => r.key === c.row)) rows.push({ key: c.row, ...p, current: isCurrentPeriod(p, own) });
   }
-  if (!rows.length) return null;
+  if (!rows.length || period.week) return null;
   const order = r => r.year * 10000 + (r.first === null ? r.labelMonth * 100 : r.month * 100 + r.first);
   rows.sort((a, b) => order(a) - order(b));
   const now = rows.findIndex(r => r.current);
