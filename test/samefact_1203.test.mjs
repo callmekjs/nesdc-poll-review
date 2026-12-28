@@ -38,4 +38,20 @@ assert.deepEqual(run("민주당은 31.8%였다. 서울에서 민주당은 31.8%�
   assert.deepEqual([a1.status, a2.status], [G, G], a2.detail);
 }
 
+// NBS(케이스탯 양식) 긍정·부정 합계 칸 'T2 (①+②)'·'B2 (③+④)'와 '긍정 평가'·'부정 평가' 줄(국정 평가별 집단)이 함께 있는 표(2026-12-28 17424).
+// 제목·첫 문단·본문에서 "긍정 평가 36%"를 되풀이해도 같은 사실이다. 다른 줄(30대) 이름이 붙은 문장은 계속 겹침.
+{
+  const nbs = (row, column, value, y) => ({ ...cell(row, column, value, y), table_title: "국정운영 평가", table_id: "8:0" });
+  const t3 = buildAiTables({ statistics: { table_values: [nbs("전체", "T2 (①+②)", 36, 10), nbs("전체", "B2 (③+④)", 56, 20),
+    nbs("긍정 평가", "T2 (①+②)", 100, 30), nbs("부정 평가", "B2 (③+④)", 100, 40), nbs("30대", "T2 (①+②)", 36, 50)] } });
+  const text = "이재명 대통령 국정운영 긍정 평가 36%…취임 이후 최저\n이재명 대통령의 국정운영 긍정 평가가 36%로 집계됐다. 부정 평가는 56%였다. 합친 부정 평가는 56%였다.";
+  let from = 0; const fs = ["36%", "36%", "56%", "56%"].map((q, n) => { const f = gray(text, q, n, from); from = f.article.end; return f; });
+  applyAiCellPicks(fs, fs.map((f, n) => ({ id: f.id, table_id: 0, row: "전체", column: n < 2 ? "T2 (①+②)" : "B2 (③+④)" })), t3, text);
+  assert.deepEqual(fs.map(f => f.status), [G, G, G, G], fs.map(f => f.detail).join(" / "));
+  const text2 = "국정운영 긍정 평가는 36%였다. 30대 긍정 평가도 36%였다.";
+  const a = gray(text2, "36%", 0), b = gray(text2, "36%", 1, a.article.end);
+  applyAiCellPicks([a, b], [a, b].map(f => ({ id: f.id, table_id: 0, row: "전체", column: "T2 (①+②)" })), t3, text2);
+  assert.deepEqual([a.status, b.status], [Y, Y]);
+}
+
 console.log("같은 사실 두 번 언급 시험 통과");

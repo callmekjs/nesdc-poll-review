@@ -99,6 +99,12 @@ export const tablesForPrompt = tables => tables.map(({ id, title, page, rows, co
 const cellKey = pdf => pdf && `${pdf.page}/${(pdf.rect || []).join(",")}`;
 // AI는 앞 200자·뒤 150자를 보므로, 그 안의 같은 값 숫자를 따라 고를 수 있다(앞 숫자를 잘못 복사한 기사 오류와 같은 모양).
 const NEARBY = 300;
+// 긍정·부정 합계 칸 이름(NBS 'T2 (①+②)'·'B2 (③+④)', 'Top2'·'Bottom2'). squeeze한 이름에 쓴다.
+const POSITIVE_SUM = /^(?:T2|TOP2)(?:\(①\+②\))?$|^\(?①\+②\)?$/i;
+const NEGATIVE_SUM = /^(?:B2|BOTTOM2)(?:\(③\+④\))?$|^\(?③\+④\)?$/i;
+// 긍정·부정 칸(또는 같은 뜻 줄) 이름의 방향. 아니면 null.
+const polarityOf = name => { const n = String(name || "").replace(/\s/g, "").replace(/^[+＋]/, "").replace(/(?:\(합\)|%)+$/, "");
+  return /^(?:잘하고있다|잘한다|잘함|긍정(?:평가)?)$/.test(n) || POSITIVE_SUM.test(n) ? "+" : /^(?:잘못하고있다|잘못한다|잘못함|부정(?:평가)?)$/.test(n) || NEGATIVE_SUM.test(n) ? "-" : null; };
 
 // 정당 지지도 표의 정당 칸인데 그 정당 이름(줄임말 포함)이 같은 문장·앞 문장에 없으면 true (2026-11-25 경기일보).
 // "▲경기·인천(44%)의 지지율"을 AI가 정당 지지도 표 '인천/경기 / 더불어민주당'(44%)에 맞춰 우연히 값이 같아 거짓 초록이 됐다.
@@ -331,7 +337,10 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "", { al
     const prefix = squeeze(lastNumber ? head.slice(lastNumber.index + lastNumber[0].length) : head);
     const col = lastName(prefix, table.columns, columnFormsOf);
     if (col && col.name !== column) return true;
-    const rowLast = lastName(prefix, table.rows.filter(r => !TOTAL_ROW.test(squeeze(r))), r => [squeeze(r.replace(/#\d+$/, ""))], col?.end ?? -1);
+    // NBS 표에는 '긍정 평가'·'부정 평가' 줄(국정 평가별 집단)도 있다. "국정운영 긍정 평가가 36%"의 '긍정 평가'는 고른 칸이
+    // 긍정 합계 칸(T2·잘함)이면 그 칸 이름이지 다른 줄 이름이 아니다(2026-12-28 17424). 그 줄만 빼고 본다("30대 긍정 평가도 36%"의 30대는 계속 본다).
+    const sameSense = r => polarityOf(column) && polarityOf(r) === polarityOf(column);
+    const rowLast = lastName(prefix, table.rows.filter(r => !TOTAL_ROW.test(squeeze(r)) && !sameSense(r)), r => [squeeze(r.replace(/#\d+$/, ""))], col?.end ?? -1);
     return Boolean(rowLast && rowLast.name !== row);
   };
   // 표기 차이: 조원씨앤아이 '▣ 전체 ▣'는 전체 줄, 한길리서치 '+잘함%'·'+잘못함%'는 긍정·부정 칸이다(표 제목이 '통계표'뿐이라도).
@@ -343,8 +352,10 @@ export function applyAiCellPicks(findings, picks, tables, articleText = "", { al
     const bareColumn = squeeze(column).replace(/^[+＋]/, "").replace(/(?:\(합\)|%)+$/, "");
     const said = cellNamedIn(win, table.title, bareColumn, TOTAL_ROW.test(bareRow) ? "전체" : row);
     let columnNamed = said.columnNamed;
-    if (!columnNamed && /^(?:잘하고있다|잘한다|잘함|긍정(?:평가)?)$/.test(bareColumn)) columnNamed = /긍정|지지율|지지도|잘하고있|잘한다/.test(win);
-    if (!columnNamed && /^(?:잘못하고있다|잘못한다|잘못함|부정(?:평가)?)$/.test(bareColumn)) columnNamed = /부정|잘못하고있|잘못한다/.test(win);
+    // NBS(케이스탯 양식) 'T2 (①+②)'·'B2 (③+④)'는 긍정·부정 합계 칸이다(2026-12-28 17424: "지지율 36%"를 제목·첫 문단·본문에서
+    // 되풀이했는데 이 칸 이름을 긍정 칸으로 몰라 '같은 사실 되풀이'로 인정하지 못하고 AI가 고른 맞는 칸을 버렸다).
+    if (!columnNamed && (/^(?:잘하고있다|잘한다|잘함|긍정(?:평가)?)$/.test(bareColumn) || POSITIVE_SUM.test(bareColumn))) columnNamed = /긍정|지지율|지지도|잘하고있|잘한다/.test(win);
+    if (!columnNamed && (/^(?:잘못하고있다|잘못한다|잘못함|부정(?:평가)?)$/.test(bareColumn) || NEGATIVE_SUM.test(bareColumn))) columnNamed = /부정|잘못하고있|잘못한다/.test(win);
     return columnNamed && (said.rowNamed || TOTAL_ROW.test(bareRow));
   };
   const sameFactTwice = (a, b, table, row, column) => Boolean(articleText) && table && sentenceOf(a) !== sentenceOf(b)
