@@ -1,5 +1,6 @@
 // 2026-12-07 담당자 의견: "실패: 기사 페이지를 불러오지 못했습니다 (HTTP 404)", "한국경제에서 가입하라고 해서 PDF도 못 만든다.
 // 내가 가서 copy paste하게 만들어서 pdf1~3 비교가 가능하게". 기사 본문 붙여넣기 칸(누구나 보임)과 서버 처리를 확인한다.
+import { serverSource } from "./serversource.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -35,7 +36,7 @@ const text = readFileSync(join(root, "test", "fixtures", "feedback-1207", "17393
 }
 // 3) 서버·화면 연결: 붙여 넣은 글이 있으면 사이트에 접속하지 않고, 못 불러오면 붙여넣기 칸을 안내한다
 {
-  const server = readFileSync(join(root, "webservice", "server.mjs"), "utf8");
+  const server = serverSource();
   const html = readFileSync(join(root, "webservice", "public", "index.html"), "utf8");
   assert.match(server, /const pasted = pastedArticle\(req\.body\?\.articleText, articleUrl\)/);
   assert.match(server, /if \(pasted\) return pasted;\s*if \(articleUrl\)/);

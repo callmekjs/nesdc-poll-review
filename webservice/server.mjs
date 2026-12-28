@@ -1,5 +1,4 @@
 import "./lib/env.mjs";
-import { sheetIndex, lookup as lookupSheet } from "./lib/sheetindex.mjs";
 import express from "express";
 import { launchBrowser } from "./lib/browser.mjs";
 import { assertPublicUrl, guardedGoto } from "./lib/urlguard.mjs";
@@ -7,16 +6,15 @@ import { findCareerLines, readBodyLimited } from "./lib/careers.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { spawn } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
-import { mkdir, writeFile, readFile, readdir, rm, statfs } from "node:fs/promises";
+import { mkdir, writeFile, readFile, rm, statfs } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
 import { NOISE_SELECTORS, bodyLooksWrong, readArticleInPage, trimArticleHead, trimArticleTail } from "./lib/articletext.mjs";
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
-import { computeAccuracy } from "./lib/accuracy.mjs";
 import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, pairInitialWithAi, recheckMissingWithAi, groundedArticleQuote, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
   MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel, fetchResponses } from "./lib/ai.mjs";
-import { articleKey, articleTime, registrationFacts, findArticlesWithAi, findInitialWithAi, findArticlesWithNaver, mergeArticles, naverReady, guessKind, sameSurveyHints, topicsOf, articleType, autoStrict, inArea, localOther, AUTO_LIMIT } from "./lib/automode.mjs";
+import { articleKey, naverReady } from "./lib/automode.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
 import { applyAiCellPicks } from "./lib/aicells.mjs";
 import { labelGrayCauses } from "./lib/graycause.mjs";
@@ -24,11 +22,9 @@ import { greenNamedCells } from "./lib/namedcells.mjs";
 import { greenGaps } from "./lib/gapgreens.mjs";
 import { greenGroupCells } from "./lib/groupcells.mjs";
 import { guardForeignBlocks } from "./lib/foreignblock.mjs";
-import { matchInitialByRule, maskedCandidates, applyInitialPicks, markUnmatched, initialSummary } from "./lib/initialcompare.mjs";
 import { redOff, redNumberTargets, redMissingTargets, applyRedNumberPicks, applyRedMissingAnswers } from "./lib/aired.mjs";
 import { applyImageReadings, markSiblingImageValues, imagesToRescue, mergeImageRescue } from "./lib/aiimages.mjs";
 import { IMAGE_LIMITS, collectArticleImages, enlargeForAi, imageType, loadImagesInPage, watchImageResponses } from "./lib/articleimages.mjs";
-import { verifiedNumericLocation } from "./lib/numeric_examples.mjs";
 import { createLogin, passwordProblem } from "./lib/auth.mjs";
 import { feedbackAgent } from "./lib/feedbacktoken.mjs";
 import { aiCostItems, createAiLedger } from "./lib/aibudget.mjs";
@@ -36,13 +32,14 @@ import { createErrorLog, aiProblems } from "./lib/errorlog.mjs";
 import { createActivityStore } from "./lib/activity.mjs";
 import { surveyProfile, surveySpans } from "./lib/surveys.mjs";
 import { SURVEY_LIMITS, surveyProblems } from "./public/surveygroups.mjs";
-import { noteContext, cleanNoteText, bundleEntries } from "./lib/feedbackbundle.mjs";
 import { pdfHealth, recordHealthNote } from "./lib/pdfhealth.mjs";
-import { makeZip } from "./lib/zip.mjs";
 import { createStore } from "./lib/storage.mjs";
 import { pruneOldReviews } from "./lib/retention.mjs";
 import { pastedArticle, PASTE_HINT } from "./lib/pastedarticle.mjs";
-import { sheetRow, checkSheetRow, sheetCounts, sheetUrlKey } from "./lib/sheetrow.mjs";
+import { registerSheetRoutes } from "./routes/sheet.mjs";
+import { registerFeedbackRoutes } from "./routes/feedback.mjs";
+import { registerRecordRoutes } from "./routes/records.mjs";
+import { registerAutoRoutes } from "./routes/auto.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const dataDir = process.env.NESDC_DATA_DIR || join(root, "data");
@@ -121,10 +118,11 @@ if (authProblem) { console.error(authProblem); process.exit(1); }
 const RULE_VERSION = "review-2";
 // 네이버 상태(2026-12-14): 로그인 없이 웹 서버의 네이버 키가 쓰이는지 확인하려고 상태 확인 주소 머리말에 됨·안 됨만 적는다.
 // 키 값은 절대 내보내지 않는다. 이름에 NAVER가 든 설정 '이름'만(오타 확인용), 마지막 검색 결과(건수·HTTP 번호)만.
-let lastNaver = "not_run";
+// 네이버 마지막 호출 결과(자동 모드 창구 routes/auto.mjs가 바꾸고 /healthz가 읽는다 — 그래서 상자에 담아 함께 본다)
+const naverStatus = { last: "not_run" };
 const naverHealth = () => {
   const names = Object.keys(process.env).filter(k => /naver/i.test(k)).map(k => k.replace(/[^\x21-\x7e]/g, "?")).sort().join(",") || "none";
-  return `key=${naverReady() ? "yes" : "no"}; names=${names}; last=${lastNaver}`;
+  return `key=${naverReady() ? "yes" : "no"}; names=${names}; last=${naverStatus.last}`;
 };
 // 저장 공간(2026-12-16 ENOSPC): 남은 MB·전체 MB만 머리말에 적어 로그인 없이 확인한다. 1분마다 잰다.
 let diskHealth = "unknown";
@@ -596,180 +594,7 @@ app.get("/api/models", (_req, res) => res.json({ default: defaultModel(), choice
 
 // 검토 진행 상황(2026-11-27): 화면이 보낸 진행 번호로 지금 하고 있는 단계와 걸린 시간을 알려 준다(1초마다 물어봄).
 const progress = new Map();
-// 자동·반자동 모드(12-14 담당자 요청으로 기본 켜짐). 끄려면 NESDC_AUTO_MODE=0.
-const autoModeOn = () => process.env.NESDC_AUTO_MODE !== "0";
-const AUTO_REVIEW_LIMIT = Number(process.env.NESDC_AUTO_REVIEW_LIMIT) || 50; // 한 번에 검토할 기사 수 상한
-app.get("/api/auto/available", (_req, res) => res.json({ on: autoModeOn(), ai: Boolean(process.env.OPENAI_API_KEY), naver: naverReady(), limit: AUTO_LIMIT, reviewLimit: AUTO_REVIEW_LIMIT }));
-// _1을 읽고(프로그램) AI 웹 검색으로 기사 후보를 찾는다. 기사 검토는 화면이 후보마다 /api/reviews를 하나씩 부른다.
-app.post("/api/auto/find", async (req, res) => {
-  if (!autoModeOn()) return res.status(404).json({ error: "자동 모드가 꺼져 있습니다." });
-  try {
-    if (!process.env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY가 없어 AI 웹 검색을 할 수 없습니다.");
-    const registration = uploaded(req.body?.registration, "registration");
-    if (!registration || !isPdf(registration)) throw new Error("등록현황 _1.pdf를 올려 주세요.");
-    const pdfs = { registration: await pdfExtract(registration) };
-    const facts = registrationFacts(pdfs);
-    if (!facts.agency) throw new Error("등록현황에서 조사기관 이름을 읽지 못했습니다.");
-    const model = pickModel(req.body?.model);
-    const t = performance.now();
-    // 이미 검토한 기사(2026-12-14 담당자 요청): 같은 등록번호로 검토한 주소는 결과 목록에서 빼고, AI 검색에는 '이 주소는 빼고 다른 기사'로 알린다.
-    const strict = autoStrict(); // 제한 보류 중(기본)이면 이미 검토한 기사도 목록에 남긴다(화면이 저장 결과를 보여 줌, 다시 검토 안 함).
-    const reviewedUrls = strict && facts.number ? db.prepare("SELECT DISTINCT article_url FROM reviews WHERE registration_number=? AND article_url IS NOT NULL").all(facts.number).map(r => r.article_url) : [];
-    const reviewedKeys = new Set(reviewedUrls.map(sameUrl));
-    // 네이버 뉴스 목록(열쇠가 있으면)과 AI 웹 검색을 동시에 돌려 합친다. 한쪽이 실패해도 다른 쪽 결과는 쓴다.
-    // 토큰 아끼기(2026-12-14 담당자 요청): 인용 기사는 네이버 뉴스 목록(AI 토큰 없음)으로 찾고, AI 웹 검색은 네이버 열쇠가 없거나
-    // 실패했거나 0건일 때만 쓴다. 최초 공표 글(조사기관·매체 홈페이지 보고서 등)은 네이버 뉴스에 없어 AI 찾기를 그대로 쓴다.
-    const [initial, naver] = await Promise.all([
-      findInitialWithAi(facts, { request: fetchResponses, model }).catch(error => [{ error: error.message }]),
-      findArticlesWithNaver(facts).catch(error => ({ articles: [], state: "error", error: error.message, calls: 0 })),
-    ]);
-    try { aiLedger.record([...aiCostItems({ model, usage: initial.usage, searches: initial.searches }, model, "autoInitial")], "auto_search"); }
-    catch (error) { logError("ai-ledger", error); }
-    lastNaver = naver.state === "used" ? `used(raw ${naver.raw}, kept ${naver.articles.length})` : naver.state === "no_key" ? "no_key"
-      : `error(${/HTTP\s*(\d+)/.exec(naver.error || "")?.[1] || "network"})`;
-    const ai = naver.state === "used" && naver.articles.length
-      ? { articles: [], searches: 0, usage: {}, skipped: true }
-      : await findArticlesWithAi(facts, { request: fetchResponses, model, exclude: reviewedUrls }).catch(error => ({ articles: [], error: error.message, searches: 0, usage: {} }));
-    if (!ai.skipped) { try { aiLedger.record(aiCostItems({ model, usage: ai.usage, searches: ai.searches }, model, "autoSearch"), "auto_search"); } catch (error) { logError("ai-ledger", error); } }
-    // 순서(2026-12-15 담당자: "_1의 최초 공표 시점부터 찾아 줘"): 최초 공표 글 → 이번 조사 근거가 분명한 기사를 지정일시부터 게재 시각 순
-    // → 근거 약한 기사(해설·칼럼 등) → 지정일시보다 먼저 실린 기사(다른 조사·사전 공표일 수 있어 자동 검토 않고 '사람 확인'). 시각 모르는 AI 후보는 각 무리의 뒤.
-    // 전에는 제목에 기관 이름이 있는 기사를 먼저 놓았는데, 네이버가 제목을 잘라('[아경-리…') 최초 기사가 뒤로 밀려 쓰지 않는다.
-    const time = articleTime;
-    const designated = facts.designated ? Date.parse(`${facts.designated.replace(" ", "T")}:00+09:00`) : null;
-    // 주제가 다른 기사(정당 지지도·차기 대선 후보·차기 총선이 제목·요약에 없음, 2026-12-16 담당자 결정)는 맨 뒤.
-    // 결과 보도(공표 항목 보임) → 그 밖 → 사설·칼럼 순(2026-12-16). 근거 약한 기사도 공표 항목이 보이면 약한 기사 중 앞쪽.
-    const rank = a => (a.offTopic ? 8 : 0) + (designated && time(a) < designated ? 4 : 0) + (a.weak ? (a.type === "report" ? 2 : 3) : 0) + (a.type === "opinion" ? 0.5 : a.type === "report" ? 0 : 0.25);
-    // _1 매체명에 적힌 매체가 최초 공표, 나머지는 인용(담당자 기준). 매체 주소는 _1에 적힌 주소 + AI가 찾은 공식 주소.
-    const mediaHosts = initial.map(i => i.domain).filter(Boolean);
-    // 최초 공표 글 날짜 확인(2026-12-22 담당자: 폴리뉴스 조사에서 10월 27일 글이 최초로 나옴): AI가 찾은 글이나 최초 매체의 기사라도
-    // 게재 시각이 지정일시보다 하루 넘게 앞서거나 30일 넘게 뒤면 지난(또는 다른) 회차 글이다 — 최초로 쓰지 않는다.
-    const DAY = 86_400_000;
-    const offWindow = a => Boolean(designated && Number.isFinite(time(a)) && (time(a) < designated - DAY || time(a) > designated + 30 * DAY));
-    // AI가 말한 날짜보다 그 글 화면의 게재 시각(meta article:published_time·datePublished)을 믿는다(AI 토큰 없음, 매체마다 한 번).
-    // AI가 날짜를 안 주거나 잘못 줘도 지난 회차 글을 걸러 낸다. 화면에 시각이 없으면 AI 날짜·주소 속 날짜를 쓴다.
-    await Promise.all(initial.map(async i => { if (i.article) { const at = await pagePublished(i.article.url); if (at && Number.isFinite(Date.parse(at))) i.article.published = at; } }));
-    for (const i of initial) if (i.article && offWindow(i.article)) {
-      i.error = `AI가 찾은 최초 공표 글(${String(i.article.published).slice(0, 10)})이 지정일시(${facts.designated})와 맞지 않아 뺐습니다: ${i.article.url}`;
-      i.article = null;
-    }
-    const initialArticles = initial.map(i => i.article).filter(Boolean);
-    // 지역 조사(2026-12-16 17406)면 AI가 찾은 인용 기사도 제목·근거에 지역 이름이 있어야 한다(최초 공표 글은 그대로).
-    const merged = mergeArticles(initialArticles, naver.articles, ai.articles.filter(a => inArea(facts, `${a.title || ""} ${a.evidence || ""}`, a.title || "") && !localOther(facts, a.title || "", a.evidence || "")));
-    const articles = merged.filter(a => !reviewedKeys.has(sameUrl(a.url)))
-      .map(a => ({ ...a, kind: guessKind(facts, a, mediaHosts) }))
-      .map(a => ({ ...a, early: Boolean(designated && a.source !== "ai" && a.source !== "initial" && time(a) < designated) }))
-      // 최초 매체의 기사라도 날짜가 지정일시와 멀면(지난 회차) 최초 공표로 앞에 두지 않고 인용 후보로 돌린다(지정일시 전이면 위 '지정일시 전' 표시).
-      .map(a => a.kind === "initial" && offWindow(a) ? { ...a, kind: "citation", pastInitial: true } : a)
-      // 최초 공표 글은 등록된 조사 그 자체라 주제로 거르지 않는다.
-      .map(a => { const topics = a.kind === "initial" ? [] : topicsOf(a.title, a.evidence); return { ...a, topics, type: a.kind === "initial" ? "" : articleType(a.title, a.evidence), ...(strict && a.kind !== "initial" && !topics.length ? { offTopic: true } : {}) }; })
-      .sort((a, b) => (a.kind === "initial" ? 0 : 1) - (b.kind === "initial" ? 0 : 1) || rank(a) - rank(b) || time(a) - time(b));
-    if (!merged.length && (naver.error || ai.error)) throw new Error([naver.error, ai.error].filter(Boolean).join(" / "));
-    res.json({ facts, articles, strict, offTopic: articles.filter(a => a.offTopic).length, alreadyReviewed: merged.length - articles.length, reviewLimit: AUTO_REVIEW_LIMIT, model, seconds: Math.round((performance.now() - t) / 1000),
-      naver: { state: naver.state, calls: naver.calls, raw: naver.raw, names: naver.names, error: naver.error, count: naver.articles.length, dropped: naver.dropped || 0 },
-      searches: ai.searches, usage: ai.usage, aiCount: ai.articles.length, aiError: ai.error, aiSkipped: Boolean(ai.skipped),
-      initial: initial.map(i => ({ media: i.media, domain: i.domain, url: i.article?.url || null, error: i.error })) });
-  } catch (error) { failRequest(req, res, error); }
-});
-// 최초 공표가 PDF 보고서(예: 한국갤럽 데일리 오피니언)면 기사 화면으로 못 연다. 서버가 내려받아 '기사 PDF'로 넘긴다(공개 주소만, 20MB까지).
-async function downloadPdf(url) {
-  let current = await assertPublicUrl(url);
-  for (let hop = 0; hop <= 5; hop++) {
-    const response = await fetch(current, { redirect: "manual", signal: AbortSignal.timeout(30000), headers: { "user-agent": "Mozilla/5.0 (compatible; poll-review)" } });
-    if (response.status >= 300 && response.status < 400 && response.headers.get("location")) { current = await assertPublicUrl(new URL(response.headers.get("location"), current).href); continue; }
-    if (!response.ok) throw new Error(`PDF를 받지 못했습니다(HTTP ${response.status}).`);
-    const raw = await readBodyLimited(response, 20_000_000, true);
-    if (!raw || raw.subarray(0, 5).toString() !== "%PDF-") throw new Error("PDF 파일이 아니거나 20MB를 넘습니다.");
-    return { name: decodeURIComponent(new URL(current).pathname.split("/").pop() || "initial.pdf").slice(0, 120), raw };
-  }
-  throw new Error("주소 이동이 너무 많습니다.");
-}
-// 글 화면의 게재 시각(2026-12-22 최초 공표 글 날짜 확인). 공개 주소만(리다이렉트도 단계마다 검사), 앞부분 300KB만 읽는다. 못 읽으면 "".
-async function pagePublished(url) {
-  try {
-    let current = await assertPublicUrl(url), response = null;
-    for (let hop = 0; hop <= 5; hop++) {
-      response = await fetch(current, { redirect: "manual", signal: AbortSignal.timeout(15000), headers: { "user-agent": "Mozilla/5.0 (compatible; poll-review)" } });
-      if (response.status >= 300 && response.status < 400 && response.headers.get("location")) { current = await assertPublicUrl(new URL(response.headers.get("location"), current).href); response = null; continue; }
-      break;
-    }
-    if (!response?.ok) return "";
-    const html = (await response.text()).slice(0, 300_000);
-    return (/<meta[^>]+property=["']article:published_time["'][^>]*content=["']([^"']+)["']/i.exec(html)
-      || /<meta[^>]+content=["']([^"']+)["'][^>]*property=["']article:published_time["']/i.exec(html)
-      || /"datePublished"\s*:\s*"([^"]+)"/.exec(html))?.[1]?.slice(0, 40) || "";
-  } catch { return ""; }
-}
-// 최초 공표 기사 읽기(2026-12-16, lib/initialcompare.mjs): 기사 주소와 같은 방법으로 본문을 읽고, 같은 주소는 1시간 재사용한다
-// (자동 모드에서 수십 건이 같은 최초 공표 기사를 기준으로 쓴다). 못 읽으면 { url, error }.
-const initialCache = new Map();
-function readInitialArticle(url) {
-  const key = articleKey(url);
-  const hit = initialCache.get(key);
-  if (hit && Date.now() - hit.at < 3600_000) return hit.promise;
-  const promise = (async () => {
-    try {
-      if (/\.pdf(?:$|[?#])/i.test(url)) {
-        const { name, raw } = await downloadPdf(url);
-        const extracted = await pdfExtract({ name, raw, sha256: createHash("sha256").update(raw).digest("hex") });
-        return { url, title: name, text: extracted.pages.map(p => p.text).join("\n") };
-      }
-      const captured = await captureUrl(safeUrl(url));
-      return { url, title: captured.title || "", text: captured.text || "" };
-    } catch (error) { initialCache.delete(key); return { url, error: String(error.message || error).slice(0, 200) }; }
-  })();
-  if (initialCache.size > 50) initialCache.clear();
-  initialCache.set(key, { at: Date.now(), promise });
-  return promise;
-}
-// 1단계(프로그램)는 늘, 2단계(AI)는 AI를 쓰는 검토에서 남은 숫자만. 판정(색)은 바꾸지 않고 initialCompare 표시만 붙인다.
-function compareInitialRules(findings, articleText, initial) {
-  if (!initial?.text) return [];
-  return matchInitialByRule(findings, articleText, initial.text);
-}
-async function compareInitialAi(findings, articleText, initial, left, timed) {
-  const asked = left.filter(f => !f.initialCompare && f.status === "추가 확인 필요").slice(0, 36);
-  if (!asked.length) return null;
-  const answer = await timed("ai_initial", () => pairInitialWithAi(articleText, asked, maskedCandidates(initial.text)));
-  if (answer.state !== "used") return { state: answer.state, reason: answer.reason };
-  return { state: "used", model: answer.model, usage: answer.usage, ...applyInitialPicks(findings, answer.picks, initial.text, asked, articleText) };
-}
-function finishInitial(findings, initial, left, check) {
-  if (!initial) return null;
-  if (!initial.text) return { url: initial.url, error: initial.error || "본문을 읽지 못했습니다." };
-  markUnmatched(findings, left);
-  // AI 확인으로 초록이 된 숫자 등 회색이 아닌 숫자에는 표시를 두지 않는다(회색 숫자만 비교).
-  for (const f of findings) if (f.initialCompare && f.status !== "추가 확인 필요") delete f.initialCompare;
-  return { url: initial.url, title: initial.title, text: initial.text.slice(0, 20000), counts: initialSummary(findings), ...(check ? { ai: check } : {}) };
-}
-
-app.post("/api/auto/pdf", async (req, res) => {
-  if (!autoModeOn()) return res.status(404).json({ error: "자동 모드가 꺼져 있습니다." });
-  try {
-    const { name, raw } = await downloadPdf(String(req.body?.url || ""));
-    res.json({ name, base64: raw.toString("base64") });
-  } catch (error) { failRequest(req, res, error); }
-});
-app.post("/api/auto/hints", (req, res) => {
-  if (!autoModeOn()) return res.status(404).json({ error: "자동 모드가 꺼져 있습니다." });
-  res.json(sameSurveyHints(req.body?.facts || {}, req.body?.text || ""));
-});
-// 이어서 하기(2026-12-14 담당자 요청): 자동 검토를 멈췄다가 다시 돌릴 때, 같은 등록번호로 이미 검토한 기사 주소는 다시 검토하지 않는다.
-// 주소마다 가장 최근 검토 id를 돌려준다(주소 끝 '/'·'#…' 차이는 같은 기사로 본다).
-// 같은 기사 주소: 앞의 www.·m.·mobile., 끝의 /·#…, 유입 표시(utm_…·input 등)는 빼고 비교한다.
-const sameUrl = articleKey;
-app.post("/api/auto/reviewed", (req, res) => {
-  if (!autoModeOn()) return res.status(404).json({ error: "자동 모드가 꺼져 있습니다." });
-  const number = String(req.body?.number || "").trim();
-  const wanted = new Set((Array.isArray(req.body?.urls) ? req.body.urls : []).slice(0, 2000).map(sameUrl).filter(Boolean));
-  const found = {};
-  if (number && wanted.size) {
-    for (const row of db.prepare("SELECT id, created_at, article_url FROM reviews WHERE registration_number=? AND article_url IS NOT NULL ORDER BY created_at DESC").all(number)) {
-      const key = sameUrl(row.article_url);
-      if (wanted.has(key) && !found[key]) found[key] = { id: row.id, created_at: row.created_at };
-    }
-  }
-  res.json({ reviewed: found });
-});
+const { compareInitialRules, finishInitial, compareInitialAi, readInitialArticle } = registerAutoRoutes(app, { uploaded, isPdf, pdfExtract, pickModel, db, fetchResponses, aiLedger, logError, naverStatus, failRequest, captureUrl, safeUrl, pairInitialWithAi });
 app.get("/api/progress/:id", (req, res) => {
   const entry = progress.get(req.params.id);
   res.set("Cache-Control", "no-store").json(entry ? { elapsed: Math.round((performance.now() - entry.started) / 1000), active: [...entry.active.keys()], preview: Boolean(entry.preview) } : { unknown: true });
@@ -1050,318 +875,10 @@ app.get("/api/reviews/:id/images/:index", async (req, res) => {
     res.set("X-Content-Type-Options", "nosniff").type(type).send(raw);
   } catch { res.sendStatus(404); }
 });
-app.post("/api/reviews/:id/feedback", (req, res) => {
-  const row = db.prepare("SELECT result_json FROM reviews WHERE id=?").get(req.params.id);
-  if (!row) return res.sendStatus(404);
-  const result = store.readResult(row.result_json);
-  const { finding_id, corrected_status, error_type, corrected_quote, note, verified, corrected_cell } = req.body || {};
-  const original = result.findings.find(f => f.id === finding_id);
-  if (!original || !["충족·일치", "누락 의심", "수치 불일치", "내용 불일치", "추가 확인 필요", "비해당", "추출 실패"].includes(corrected_status)) return res.status(400).json({ error: "수정 항목과 판정을 확인하세요." });
-  const quote = String(corrected_quote || "").slice(0, 500);
-  if (verified && (!quote || ![result.article.text, ...Object.values(result.pdfs).flatMap(pdf => pdf.pages.map(p => p.text))].some(text => text.includes(quote)))) return res.status(400).json({ error: "검증된 사례에는 원문에 실제로 있는 근거 구절이 필요합니다." });
-  const wrongLocation = JSON.stringify({ article: original.article, pdf: original.pdf });
-  let correctedLocation = null;
-  if (corrected_cell) {
-    const location = verified === true && verifiedNumericLocation(result, original, corrected_cell, corrected_status);
-    if (!location) return res.status(400).json({ error: "근거 확인을 체크하고, 판정과 맞는 문항의 비율 셀을 선택하세요." });
-    correctedLocation = JSON.stringify(location);
-  } else if (quote) {
-    const articleIndex = result.article.text.indexOf(quote);
-    if (articleIndex >= 0) correctedLocation = JSON.stringify({ source: "article", start: articleIndex, end: articleIndex + quote.length });
-    else for (const [role, pdf] of Object.entries(result.pdfs)) {
-      const page = pdf.pages.find(p => p.text.includes(quote));
-      if (page) { correctedLocation = JSON.stringify({ source: role, page: page.number }); break; }
-    }
-  }
-  const item = { id: randomUUID(), review_id: req.params.id, finding_id, created_at: new Date().toISOString(), corrected_status,
-    error_type: String(error_type || "").slice(0, 100), corrected_quote: quote, note: String(note || "").slice(0, 1000),
-    verified: verified ? 1 : 0, wrong_location: wrongLocation, corrected_location: correctedLocation };
-  db.prepare("INSERT INTO feedback (id, review_id, finding_id, created_at, corrected_status, error_type, corrected_quote, note, verified, wrong_location, corrected_location) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(...Object.values(item));
-  res.json(item);
-});
-
-app.post("/api/reviews/:id/complete", (req, res) => {
-  if (!db.prepare("SELECT 1 FROM reviews WHERE id=?").get(req.params.id)) return res.sendStatus(404);
-  const completedAt = req.body?.completed === false ? null : new Date().toISOString();
-  const missed = Number(req.body?.missed_count ?? 0);
-  if (!Number.isInteger(missed) || missed < 0 || missed > 1000) return res.status(400).json({ error: "표시 못한 개수는 0 이상의 정수로 적어 주세요." });
-  db.prepare("UPDATE reviews SET completed_at=?, missed_count=? WHERE id=?").run(completedAt, completedAt ? missed : 0, req.params.id);
-  res.json({ id: req.params.id, completed_at: completedAt, missed_count: completedAt ? missed : 0 });
-});
-const noteRow = row => ({ id: row.id, review_id: row.review_id, created_at: row.created_at, text: row.text, context: JSON.parse(row.context_json || "{}"),
-  exported_at: row.exported_at || null, delivered_at: row.delivered_at || null });
-function reviewNotes(id) { return db.prepare("SELECT * FROM notes WHERE review_id=? ORDER BY created_at DESC").all(id).map(noteRow); }
-function noteCounts(agent = false) {
-  const pending = agent ? "delivered_at IS NULL" : "exported_at IS NULL AND delivered_at IS NULL";
-  return db.prepare("SELECT COUNT(*) AS total, COALESCE(SUM(" + pending + "), 0) AS fresh FROM notes").get();
-}
-app.post("/api/reviews/:id/notes", (req, res) => {
-  const row = db.prepare("SELECT result_json FROM reviews WHERE id=?").get(req.params.id);
-  if (!row) return res.status(404).json({ error: "검토 이력이 없습니다." });
-  try {
-    const text = cleanNoteText(req.body?.text);
-    const findingId = typeof req.body?.finding_id === "string" ? req.body.finding_id : null;
-    const note = { id: randomUUID(), review_id: req.params.id, created_at: new Date().toISOString(), text,
-      context: noteContext(store.readResult(row.result_json), findingId, req.body?.view), exported_at: null, delivered_at: null };
-    db.prepare("INSERT INTO notes (id, review_id, created_at, text, context_json) VALUES (?, ?, ?, ?, ?)").run(note.id, note.review_id, note.created_at, note.text, JSON.stringify(note.context));
-    res.json({ note, counts: noteCounts() });
-  } catch (error) { failRequest(req, res, error); }
-});
-app.delete("/api/reviews/:id/notes/:noteId", (req, res) => {
-  const done = db.prepare("DELETE FROM notes WHERE id=? AND review_id=?").run(req.params.noteId, req.params.id);
-  if (!done.changes) return res.status(404).json({ error: "의견을 찾지 못했습니다." });
-  res.json({ counts: noteCounts() });
-});
-app.get("/api/notes/counts", (req, res) => res.json(noteCounts(req.feedbackAgent)));
-app.post("/api/feedback-bundle/received", (req, res) => {
-  if (!req.feedbackAgent) return res.sendStatus(403);
-  const ids = req.body?.note_ids;
-  if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))) {
-    return res.status(400).json({ error: "의견 번호를 확인하세요." });
-  }
-  const mark = db.prepare("UPDATE notes SET delivered_at=? WHERE id=? AND delivered_at IS NULL");
-  const receivedAt = new Date().toISOString();
-  db.exec("BEGIN");
-  try {
-    for (const id of new Set(ids)) mark.run(receivedAt, id);
-    db.exec("COMMIT");
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
-  res.json({ ok: true });
-});
-// 의견 꾸러미 내려받기: scope "new"는 아직 안 내려받은 의견이 있는 사례만, "all"은 의견·담당자 수정이 있는 모든 사례.
-// 같은 기사의 다른 조사(묶음)도 함께 넣어 기사 전체를 재현할 수 있게 한다.
-const BUNDLE_FILE = { registration: "registration.pdf", questionnaire: "questionnaire.pdf", statistics: "statistics.pdf", articlePdf: "article.pdf", articleHtml: "article.html" };
-async function reviewFiles(id) {
-  const names = await readdir(join(dataDir, id)).catch(() => []);
-  const files = [];
-  for (const name of names.sort()) {
-    const raw = await readFile(join(dataDir, id, name)).catch(() => null);
-    if (!raw) continue;
-    if (BUNDLE_FILE[name]) files.push({ name: BUNDLE_FILE[name], data: raw });
-    else if (/^image-\d$/.test(name)) { const type = imageType(raw); if (type) files.push({ name: `${name}.${type.split("/")[1].replace("jpeg", "jpg")}`, data: raw }); }
-  }
-  return files;
-}
-// 검토 꾸러미 zip(review.json·PDF·그림). 묶음 검토면 같은 묶음의 다른 조사도 함께 넣는다.
-async function reviewBundleZip({ ids, notes = [], corrections = [], scope, exportedAt }) {
-  const getReview = db.prepare("SELECT id, created_at, registration_number, article_url, model, completed_at, missed_count, result_json FROM reviews WHERE id=?");
-  const rows = new Map();
-  for (const id of ids) {
-    const row = getReview.get(id);
-    if (!row) continue;
-    rows.set(id, row);
-    for (const member of store.readResult(row.result_json, { withPdfs: false }).group?.members || []) if (!rows.has(member.id)) { const sib = getReview.get(member.id); if (sib) rows.set(member.id, sib); }
-  }
-  const cases = [];
-  for (const row of rows.values()) {
-    const { result_json, ...review } = row;
-    const result = store.readResult(result_json);
-    const siblings = (result.group?.members || []).filter(m => m.id !== review.id).map(m => rows.get(m.id)).filter(Boolean);
-    cases.push({ review, result, siblings, notes: notes.filter(n => n.review_id === review.id),
-      corrections: corrections.filter(c => c.review_id === review.id), files: await reviewFiles(review.id) });
-  }
-  return { zip: makeZip(bundleEntries({ exportedAt, scope, cases })), count: cases.length };
-}
-app.post("/api/feedback-bundle", async (req, res) => {
-  const scope = req.body?.scope === "all" && !req.feedbackAgent ? "all" : "new";
-  const where = scope === "all" ? "" : req.feedbackAgent ? "WHERE delivered_at IS NULL"
-    : "WHERE exported_at IS NULL AND delivered_at IS NULL";
-  const notes = db.prepare("SELECT * FROM notes " + where + " ORDER BY created_at").all().map(noteRow);
-  const corrections = db.prepare("SELECT * FROM feedback ORDER BY created_at").all();
-  const ids = new Set(notes.map(n => n.review_id));
-  if (scope === "all") for (const fix of corrections) ids.add(fix.review_id);
-  if (!ids.size) return res.status(404).json({ error: scope === "new" ? "새로 쓴 의견이 없습니다." : "내려받을 의견이 없습니다." });
-  try {
-    const exportedAt = new Date().toISOString();
-    const { zip } = await reviewBundleZip({ ids, notes, corrections, scope, exportedAt });
-    if (!req.feedbackAgent) {
-      const mark = db.prepare("UPDATE notes SET exported_at=COALESCE(exported_at, ?) WHERE id=?");
-      // 수동 내려받기 상태는 자동 수집 여부와 별도로 기록한다.
-      res.once("finish", () => { for (const note of notes) mark.run(exportedAt, note.id); });
-    }
-    const stamp = exportedAt.slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
-    res.set("Content-Disposition", `attachment; filename="feedback-${stamp}.zip"`).type("application/zip").send(zip);
-  } catch (error) { logError("feedback-bundle", error); res.status(500).json({ error: "꾸러미를 만들지 못했습니다." }); }
-});
+const { reviewNotes, reviewBundleZip } = registerFeedbackRoutes(app, { db, store, failRequest, dataDir, logError });
 // 행동 기록(2026-12-08): 화면이 쓰고(로그인), Claude가 의견 전용 열쇠로 읽는다. 검토 꾸러미는 의견 없이도 받는다(최대 10건).
-// 구글 시트 '공표' 탭 기록(2026-12-22). 동료와 함께 쓰는 실무 시트라 담당자가 내용을 보고 단추를 눌렀을 때만 쓴다.
-// - 자동·반자동 모드에서 검토가 끝난 기사는 '시트 기록 대기 목록'에 쌓이고, 담당자가 고른 것을 [선택한 N건 시트에 기록] 한 번으로 쓴다.
-// - 시트 쪽 Apps Script(docs/sheet-apps-script.gs): 같은 URL 찾기, 동료가 쓰는 줄 아래 빈 줄에 추가(골든룰),
-//   A열에 '먼저 검토한 사람 이름'이 뜬 '이 서버가 쓴 줄'만 담당자 단추로 지우기.
-db.exec(`CREATE TABLE IF NOT EXISTS sheet_log (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, url_key TEXT NOT NULL, review_id TEXT, status TEXT NOT NULL,
-    sheet_row INTEGER, row_json TEXT, already TEXT
-  ); CREATE INDEX IF NOT EXISTS sheet_log_key ON sheet_log(url_key);`);
-const SHEET_PENDING_DAYS = 3;
-// 시트 연결(12-23) 전에 한 검토는 대기 목록에 안 보인다(2026-12-23 담당자: "이전에 했던 건 나오지 않게, 헷갈려") — 이 시각 뒤 검토만
-const SHEET_QUEUE_FROM = process.env.NESDC_SHEET_QUEUE_FROM || "2026-12-23T07:10:00.000Z";
-const sheetReady = () => Boolean(process.env.NESDC_SHEET_URL && process.env.NESDC_SHEET_KEY);
-async function callSheet(body) {
-  const response = await fetch(process.env.NESDC_SHEET_URL, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
-    body: JSON.stringify({ ...body, key: process.env.NESDC_SHEET_KEY }), redirect: "follow", signal: AbortSignal.timeout(60000) });
-  const text = await response.text();
-  try { return JSON.parse(text); } catch { throw new Error(`시트 응답을 읽지 못했습니다(${response.status}).`); }
-}
-function sheetResults(id) {
-  const row = db.prepare("SELECT result_json FROM reviews WHERE id=?").get(id);
-  if (!row) return null;
-  const result = store.readResult(row.result_json, { withPdfs: false });
-  const others = (result.group?.members || []).filter(m => m.id !== id)
-    .map(m => db.prepare("SELECT result_json FROM reviews WHERE id=?").get(m.id)).filter(Boolean)
-    .map(r => store.readResult(r.result_json, { withPdfs: false }));
-  return [result, ...others];
-}
-const sheetLogged = key => db.prepare("SELECT status, sheet_row, already, review_id FROM sheet_log WHERE url_key=? ORDER BY id DESC LIMIT 1").get(key);
-function sheetLog(entry) {
-  db.prepare("INSERT INTO sheet_log (at, url_key, review_id, status, sheet_row, row_json, already) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .run(new Date().toISOString(), entry.key, entry.review_id || null, entry.status, entry.sheet_row ?? null, entry.row ? JSON.stringify(entry.row) : null, entry.already || null);
-}
-// 한 줄 쓰기(담당자 승인 뒤에만 불림). 결과: { ok, sheetRow, already } 또는 { ok:false, error, duplicate }
-async function writeSheetRow(reviewId, input) {
-  if (!sheetResults(reviewId)) return { ok: false, error: "검토 이력이 없습니다." };
-  const { row, error } = checkSheetRow(input);
-  if (error) return { ok: false, error };
-  const answer = await callSheet({ action: "append", row });
-  const key = sheetUrlKey(row.url);
-  if (!answer.ok) {
-    if (answer.duplicate) sheetLog({ key, review_id: reviewId, status: "duplicate", sheet_row: answer.duplicate.row });
-    return { ok: false, error: answer.error || "시트에 쓰지 못했습니다.", duplicate: answer.duplicate || null };
-  }
-  sheetLog({ key, review_id: reviewId, status: "written", sheet_row: answer.row, row, already: answer.already || null });
-  activity.add("server", [{ type: "sheet_row", review_id: reviewId, detail: { row: answer.row, codes: row.codes, already: answer.already || null } }]);
-  return { ok: true, sheetRow: answer.row, already: answer.already || null };
-}
-// 시트에 쓰는 것은 담당자가 [작성] 단추를 누르고 확인 창까지 눌렀을 때뿐이다(2026-12-22 담당자: "작성 버튼을 눌러야 적어야 해, 나한테 허락을 받아야").
-// 검토가 끝났다고 저절로 쓰지 않는다. 검토가 끝난 기사는 '시트 기록 대기 목록'에 쌓인다.
-const humanOnly = (req, res) => {
-  if (req.feedbackAgent) { res.sendStatus(403); return false; } // 자동 도구(의견 열쇠)는 쓰지도 지우지도 못함
-  if (!sheetReady()) { res.status(400).json({ error: "시트 기록이 아직 설정되지 않았습니다." }); return false; }
-  if (req.body?.confirmed !== true) { res.status(400).json({ error: "담당자 확인 없이 시트를 바꾸지 않습니다." }); return false; }
-  return true;
-};
-app.get("/api/sheet/available", (_req, res) => res.json({ on: sheetReady() }));
-// 자동 모드가 찾은 기사 중 이미 시트에 적힌 기사 찾기(2026-12-23 담당자): 시트를 링크 공개 CSV로 한 번 읽어(읽기만) 주소·제목으로 맞춘다.
-app.post("/api/sheet/lookup", async (req, res) => {
-  const items = (Array.isArray(req.body?.items) ? req.body.items : []).slice(0, 2000).map(i => ({ url: String(i?.url || ""), title: String(i?.title || "") }));
-  try { const index = await sheetIndex({ fresh: req.body?.fresh === true }); res.json({ rows: index.rows, found: lookupSheet(index, items) }); }
-  catch (error) { failRequest(req, res, error, 502); }
-});
-// 시트 기록 대기 목록: 최근 3일 검토 중 URL이 있고 아직 기록·'기록 안 함'·중복 처리하지 않은 기사(여러 조사 기사는 한 줄)
-app.get("/api/sheet/pending", async (_req, res) => {
-  const recent = new Date(Date.now() - SHEET_PENDING_DAYS * 86400e3).toISOString();
-  const since = recent > SHEET_QUEUE_FROM ? recent : SHEET_QUEUE_FROM;
-  const rows = db.prepare("SELECT id, created_at, article_url FROM reviews WHERE created_at >= ? AND article_url IS NOT NULL AND article_url <> '' ORDER BY created_at DESC LIMIT 400").all(since);
-  const seen = new Set(), items = [];
-  for (const r of rows) {
-    const key = sheetUrlKey(r.article_url);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    if (sheetLogged(key)) continue; // 기록함·기록 안 함·이미 시트에 있음·중복이라 지움 → 다시 안 보임
-    try {
-      const results = sheetResults(r.id);
-      if (!results?.[0]?.findings) continue; // 정리된(7일 지난) 검토
-      items.push({ review_id: r.id, created_at: r.created_at, key, row: sheetRow(results), counts: sheetCounts(results), registration: results.map(x => x.registration_number).filter(Boolean) });
-    } catch (error) { logError("sheet-pending", error); }
-    if (items.length >= 100) break;
-  }
-  let checkError = null;
-  if (sheetReady() && items.length) {
-    try {
-      const answer = await callSheet({ action: "checkMany", urls: items.map(i => i.row.url) });
-      if (!answer.ok) checkError = answer.error;
-      else items.forEach((item, k) => { item.found = answer.found?.[k] || null; if (answer.outlets?.[k]) item.row.outlet = answer.outlets[k]; });
-    } catch (error) { checkError = error.message; }
-  }
-  // A열에 '먼저 검토한 사람 이름'이 뜬 채로 남아 있는 줄(이 서버가 쓴 줄, 아직 안 지움)
-  const alerts = db.prepare(`SELECT l.review_id, l.sheet_row, l.already, l.row_json, l.at FROM sheet_log l WHERE l.status='written' AND l.already IS NOT NULL AND l.at >= ?
-    AND NOT EXISTS (SELECT 1 FROM sheet_log r WHERE r.url_key=l.url_key AND r.id > l.id) ORDER BY l.id DESC LIMIT 50`).all(recent)
-    .map(a => ({ review_id: a.review_id, row: a.sheet_row, already: a.already, at: a.at, title: JSON.parse(a.row_json || "{}").title || "" }));
-  const writtenToday = db.prepare("SELECT COUNT(*) AS n FROM sheet_log WHERE status='written' AND at >= ?").get(new Date(Date.now() - 86400e3).toISOString()).n;
-  res.json({ on: sheetReady(), days: SHEET_PENDING_DAYS, items, alerts, writtenToday, checkError });
-});
-// 담당자가 고른 여러 건을 한 번에 기록(차례대로 하나씩, 골든룰은 Apps Script가 매번 확인)
-app.post("/api/sheet/write", async (req, res) => {
-  if (!humanOnly(req, res)) return;
-  const list = Array.isArray(req.body.items) ? req.body.items.slice(0, 100) : [];
-  if (!list.length) return res.status(400).json({ error: "기록할 기사를 고르지 않았습니다." });
-  const results = [];
-  for (const item of list) {
-    try { results.push({ review_id: item.review_id, ...(await writeSheetRow(String(item.review_id || ""), item.row)) }); }
-    catch (error) { results.push({ review_id: item.review_id, ok: false, error: `시트에 쓰지 못했습니다: ${error.message}` }); break; }
-  }
-  res.json({ results });
-});
-// '기록 안 함': 대기 목록에서 뺀다(시트는 건드리지 않음)
-app.post("/api/sheet/skip", (req, res) => {
-  if (req.feedbackAgent) return res.sendStatus(403);
-  const key = sheetUrlKey(req.body?.url);
-  if (!key) return res.status(400).json({ error: "기사 URL이 없습니다." });
-  sheetLog({ key, review_id: req.body?.review_id || null, status: "skipped" });
-  res.json({ ok: true });
-});
-// A열에 이름이 뜬 줄(이미 다른 사람이 검토한 공표) 지우기: 담당자 단추 + 확인 창 뒤에만, 이 서버가 쓴 그 줄만.
-app.post("/api/sheet/remove", async (req, res) => {
-  if (!humanOnly(req, res)) return;
-  const mine = db.prepare("SELECT * FROM sheet_log WHERE review_id=? AND status='written' ORDER BY id DESC LIMIT 1").get(String(req.body.review_id || ""));
-  if (!mine || Number(req.body.row) !== mine.sheet_row || !mine.already) return res.status(400).json({ error: "이 프로그램이 쓴 줄 중 A열에 이름이 뜬 줄만 지울 수 있습니다. 시트에서 직접 확인해 주세요." });
-  const row = JSON.parse(mine.row_json || "{}");
-  try {
-    const answer = await callSheet({ action: "remove", row: mine.sheet_row, url: row.url, checker: row.checker, title: row.title });
-    if (!answer.ok) return res.status(409).json({ error: answer.error || "지우지 못했습니다." });
-    sheetLog({ key: mine.url_key, review_id: mine.review_id, status: "removed_duplicate", sheet_row: mine.sheet_row, already: answer.already || mine.already });
-    activity.add("server", [{ type: "sheet_row_removed", review_id: mine.review_id, detail: { row: mine.sheet_row, already: answer.already || null } }]);
-    res.json({ ok: true, removed: answer.removed, already: answer.already || mine.already });
-  } catch (err) { res.status(502).json({ error: `시트에서 지우지 못했습니다: ${err.message}` }); }
-});
-// 검토 화면 한 건 미리보기·기록(같은 안전장치)
-app.get("/api/reviews/:id/sheet-row", async (req, res) => {
-  const results = sheetResults(req.params.id);
-  if (!results) return res.status(404).json({ error: "검토 이력이 없습니다." });
-  const row = sheetRow(results);
-  let found = null, checkError = null;
-  if (sheetReady() && row.url) {
-    try {
-      const answer = await callSheet({ action: "check", url: row.url });
-      if (answer.ok) { found = answer.found || null; if (answer.outlet) row.outlet = answer.outlet; } // 시트에서 동료들이 쓰는 언론사 이름
-      else checkError = answer.error;
-    } catch (error) { checkError = error.message; }
-  }
-  res.json({ on: sheetReady(), row, found, checkError, logged: row.url ? sheetLogged(sheetUrlKey(row.url)) || null : null });
-});
-app.post("/api/reviews/:id/sheet-row", async (req, res) => {
-  if (!humanOnly(req, res)) return;
-  try {
-    const out = await writeSheetRow(req.params.id, req.body.row);
-    res.status(out.ok ? 200 : 409).json(out);
-  } catch (err) { res.status(502).json({ error: `시트에 쓰지 못했습니다: ${err.message}` }); }
-});
-app.post("/api/activity", (req, res) => {
-  if (req.feedbackAgent) return res.sendStatus(403);
-  res.json({ saved: activity.add(req.body?.session, req.body?.events) });
-});
-app.get("/api/activity", (req, res) => res.set("Cache-Control", "no-store").json(activity.after(req.query.after)));
-app.post("/api/review-bundle", async (req, res) => {
-  const ids = Array.isArray(req.body?.ids) ? [...new Set(req.body.ids.map(String))] : [];
-  if (!ids.length || ids.length > 10 || req.body.ids.length > 10) return res.status(400).json({ error: "검토 id를 1~10개 보내 주세요." });
-  try {
-    const exportedAt = new Date().toISOString();
-    const { zip, count } = await reviewBundleZip({ ids, scope: "live", exportedAt });
-    if (!count) return res.status(404).json({ error: "그 검토가 없습니다." });
-    res.type("application/zip").send(zip);
-  } catch (error) { logError("review-bundle", error); res.status(500).json({ error: "꾸러미를 만들지 못했습니다." }); }
-});
-// AI 비용 장부(2026-12-28): 최근 날짜별·기능별 추정 금액. scripts/ai-cost.mjs가 의견 열쇠로 읽는다.
-// 서버 오류 기록장(2026-12-28, lib/errorlog.mjs): 최근 hours시간(기본 24, 최대 168). scripts/health-check.mjs가 의견 열쇠로 읽는다.
-app.get("/api/errors", (req, res) => res.set("Cache-Control", "no-store").json({ errors: errorLog.recent(Math.min(168, Math.max(1, Number(req.query.hours) || 24))) }));
-app.get("/api/ai-cost", (req, res) => res.set("Cache-Control", "no-store").json(aiLedger.report(Math.min(60, Math.max(1, Number(req.query.days) || 14)))));
-app.get("/api/accuracy", (_req, res) => {
-  const reviews = db.prepare("SELECT id, created_at, registration_number, article_url, completed_at, missed_count, result_json FROM reviews ORDER BY created_at DESC").all()
-    .map(({ result_json, ...row }) => ({ ...row, result: store.readResult(result_json, { withPdfs: false }) }));
-  res.json(computeAccuracy(reviews, db.prepare("SELECT review_id, finding_id, created_at, corrected_status, error_type, note FROM feedback").all()));
-});
+registerSheetRoutes(app, { db, store, activity, failRequest, logError });
+registerRecordRoutes(app, { activity, reviewBundleZip, logError, errorLog, aiLedger, db, store });
 
 const port = Number(process.env.PORT || 4000);
 const host = process.env.HOST || "127.0.0.1";

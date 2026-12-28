@@ -1,4 +1,5 @@
 // 2026-12-22 담당자: 자동 모드에서 폴리뉴스 조사의 최초 공표로 10월 27일 글이 나옴 → 최초 공표 글 날짜 확인.
+import { serverSource } from "./serversource.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { articleTime } from "../webservice/lib/automode.mjs";
@@ -15,7 +16,7 @@ assert.equal(articleTime({ url: "https://www.polinews.co.kr/news/articleView.htm
 assert.equal(articleTime({ url: "https://www.edaily.co.kr/News/Read?newsId=02430486645680816" }), Infinity);
 assert.equal(articleTime({}), Infinity);
 
-const server = readFileSync(new URL("../webservice/server.mjs", import.meta.url), "utf8");
+const server = serverSource();
 assert.ok(server.includes("const time = articleTime;"), "정렬·지정일시 전 판단도 같은 날짜 읽기");
 assert.ok(server.includes("time(a) < designated - DAY || time(a) > designated + 30 * DAY"), "지정일시보다 하루 넘게 앞서거나 30일 넘게 뒤면 최초 아님");
 assert.ok(server.includes("if (i.article && offWindow(i.article))"), "AI가 찾은 최초 글도 날짜 확인");

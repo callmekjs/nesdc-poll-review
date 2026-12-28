@@ -1,4 +1,5 @@
 // 2026-12-06 담당자 결정 "1번 해줘": mini가 고른 뒤에도 회색인 숫자만 gpt-5에게 다시 묻는다. 다시 묻기 답은 초록만, 빨강 금지.
+import { serverSource } from "./serversource.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { rescueModel } from "../webservice/lib/ai.mjs";
@@ -32,6 +33,6 @@ assert.equal(stats.confirmed, 1, JSON.stringify(stats));
 assert.equal(findings[0].status, "충족·일치");
 assert.equal(findings[0].aiRescued, "gpt-5");
 assert.match(findings[0].detail, /gpt-5, 다시 묻기/);
-const server = readFileSync(new URL("../webservice/server.mjs", import.meta.url), "utf8");
+const server = serverSource();
 assert.match(server, /applyAiCellPicks\(findings, again\.picks, again\.tables, article\.text, \{ allowRed: false, rescue, ownNames \}\)/);
 console.log("ai_rescue_1206 ok");

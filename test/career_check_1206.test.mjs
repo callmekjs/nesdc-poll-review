@@ -1,5 +1,6 @@
 // 2026-12-06 담당자 의견(강원일보 17070 질문지 문6): 후보 보기의 '현/전 경력'이 사실인지 AI가 인터넷으로 반드시 확인.
 // 설계 docs/superpowers/specs/2026-12-06-candidate-career-check-design.md
+import { serverSource } from "./serversource.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { findCareerLines, groundCareerAnswer } from "../webservice/lib/careers.mjs";
@@ -93,7 +94,7 @@ assert.match((await import("../webservice/lib/ai.mjs")).CAREER_SYSTEM || "", /�
 console.log("career_check_1206 task3 ok");
 
 // Task 4: 서버 연결
-const server = readFileSync(new URL("../webservice/server.mjs", import.meta.url), "utf8");
+const server = serverSource();
 assert.match(server, /checkCareersWithAi\(/, "검토 때 경력 확인 호출");
 assert.match(server, /suggestion\.careerCheck =/, "결과 저장");
 assert.match(server, /async function loadCareerPage[\s\S]{0,600}assertPublicUrl\(/, "근거 페이지는 공개 주소만");

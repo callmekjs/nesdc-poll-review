@@ -1,4 +1,5 @@
 // 2026-12-22 구글 시트 '공표' 탭 기록 — 미리보기 한 줄 만들기와 안전장치.
+import { serverSource } from "./serversource.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { sheetRow, checkSheetRow, cleanTitle, koreaDate, reviewCodes } from "../webservice/lib/sheetrow.mjs";
@@ -45,7 +46,7 @@ assert.equal(checkSheetRow({ title: "=IMPORTXML(1)", url: "https://a.kr", codes:
 assert.equal(checkSheetRow({ title: "a\nb", url: "https://a.kr" }).row.title, "a b");
 
 // 서버: 담당자 확인(confirmed) 없이는 쓰지 않고, 자동 도구(열쇠)로는 쓸 수 없다. 시트 쪽 코드에는 지우기·고치기가 없다.
-const server = readFileSync(new URL("../webservice/server.mjs", import.meta.url), "utf8");
+const server = serverSource();
 assert.ok(server.includes("if (answer.outlet) row.outlet = answer.outlet"));
 const script = readFileSync(new URL("../docs/sheet-apps-script.gs", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, "");
 assert.doesNotMatch(script, /deleteRows|clear\(|clearContent|deleteColumn|insertRow|getRange\([^)]*\)\.setValue\(/);
@@ -87,7 +88,7 @@ console.log("sheet_row_1222 golden ok");
 
 // 담당자 결정(2026-12-22 최종): 검토가 끝나도 저절로 쓰지 않는다. [작성] 단추 + 확인 창(confirmed:true)을 거친 요청만 쓴다.
 {
-  const server2 = readFileSync(new URL("../webservice/server.mjs", import.meta.url), "utf8");
+  const server2 = serverSource();
   assert.doesNotMatch(server2, /autoSheetWrite|NESDC_SHEET_AUTO/);
   const appendCalls = [...server2.matchAll(/action: "append"/g)].length;
   assert.equal(appendCalls, 1, "시트에 쓰는 곳은 writeSheetRow 한 곳뿐");
