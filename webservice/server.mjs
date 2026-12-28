@@ -241,6 +241,13 @@ async function getBrowser() {
   }
   return sharedBrowser;
 }
+// 꺼 달라는 신호(SIGTERM·SIGINT — Railway가 새 버전으로 바꿀 때, 시험이 서버를 끌 때)를 받으면 브라우저를 닫고 오류 기록장을 저장한 뒤 끝낸다(2026-12-28).
+// 전에는 브라우저(Chromium)가 남아 리눅스에서 서버를 끈 시험이 끝나지 않았다. 5초 안에 못 닫으면 그냥 끝낸다.
+for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => {
+  setTimeout(() => process.exit(0), 5000).unref();
+  Promise.resolve(sharedBrowser).then(browser => browser?.close()).catch(() => {})
+    .then(() => errorLog.flush()).catch(() => {}).finally(() => process.exit(0));
+});
 
 // 저장한 기사 HTML도 URL 수집과 같은 방식으로 본문만 읽는다(관련기사·광고·로딩 안내 제거).
 // 스크립트는 실행하지 않고 외부 요청(이미지 등)도 모두 막는다. 브라우저를 못 쓰면 글자만 뽑는다.
