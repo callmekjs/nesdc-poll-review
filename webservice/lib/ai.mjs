@@ -391,7 +391,26 @@ export function rescueModel(model = currentModel()) {
 // 숫자 하나의 질문(모델·지시문·표 목록·앞뒤 글·숫자)이 같으면 저장한 답을 그대로 쓴다. 지시문·표·모델·글 중 하나라도 바뀌면
 // 다른 질문이 되어 새로 묻는다. 답이 없던 숫자나 실패한 묶음은 저장하지 않는다(다음에 다시 묻는다). 저장소는 server.mjs가 넘긴다.
 export function confirmTaskKey(model, promptTables, task) {
-  return createHash("sha256").update(JSON.stringify([CONFIRM_VERSION, model, CONFIRM_SYSTEM, CONFIRM_SCHEMA, promptTables, task.before, task.target, task.after])).digest("hex");
+  // 넓은 문맥(제목·문단 첫 문장)을 함께 보낸 질문은 다른 질문이다. 끈 때는 예전 열쇠 그대로(저장된 답을 계속 쓴다).
+  const wide = task.title !== undefined || task.lead !== undefined ? [CONFIRM_WIDE_NOTE, task.title ?? "", task.lead ?? ""] : [];
+  return createHash("sha256").update(JSON.stringify([CONFIRM_VERSION, model, CONFIRM_SYSTEM, CONFIRM_SCHEMA, promptTables, task.before, task.target, task.after, ...wide])).digest("hex");
+}
+
+// 넓은 문맥(2026-12-28 담당자 승인한 개선 ② — 기본은 꺼 둠, NESDC_AI_WIDE_CONTEXT=1로 켬): AI까지 갔는데 회색인 숫자 대부분은
+// 숫자 문장에 표·응답 이름이 없다("50대가 49%"처럼 무슨 질문인지는 문단 앞에서 말함). 숫자 앞 200자에 문단 첫 문장이 안 들어가면
+// 그 문장(lead, 160자까지)을, 그리고 기사 제목(title, 100자까지)을 함께 보낸다. 칸은 여전히 프로그램이 값으로 다시 확인한다.
+export const wideContextOn = () => process.env.NESDC_AI_WIDE_CONTEXT === "1";
+const CONFIRM_WIDE_NOTE = "title은 기사 제목, lead는 그 숫자가 있는 문단의 첫 문장입니다. 무슨 질문의 수치인지 정할 때 참고만 하세요.";
+export function wideContext(text, start, window = 200) {
+  const title = (text.split("\n").find(line => line.trim()) || "").trim().slice(0, 100);
+  const paraStart = Math.max(text.lastIndexOf("\n", start - 1) + 1, 0);
+  let lead = "";
+  if (paraStart < start - window) {
+    const para = text.slice(paraStart, start);
+    const first = para.match(/^[\s\S]*?[.!?。](?=\s|$)/);
+    lead = (first ? first[0] : para).trim().slice(0, 160);
+  }
+  return { title, lead };
 }
 const CONFIRM_VERSION = 2; // 2: kind(지난 시점·다른 조사·증감·모르겠음) 추가
 
@@ -404,8 +423,12 @@ export async function confirmNumbersWithAi(article, findings, pdfs, { model: cho
   if (!targets.length || !tables.length) return { state: "skipped", model, asked: 0, picks: [], tables };
   if (!apiKey) return { state: "unavailable", model, asked: 0, picks: [], tables, reason: "OPENAI_API_KEY 환경 변수가 설정되지 않았습니다." };
   const promptTables = tablesForPrompt(tables);
+  const wide = wideContextOn();
   const tasks = targets.map(f => ({ id: f.id, before: article.text.slice(Math.max(0, f.article.start - 200), f.article.start),
-    target: f.article.quote, after: article.text.slice(f.article.end, f.article.end + 150) }));
+    target: f.article.quote, after: article.text.slice(f.article.end, f.article.end + 150),
+    ...(wide ? (({ lead }) => ({ lead }))(wideContext(article.text, f.article.start)) : {}) }));
+  const title = wide ? wideContext(article.text, 0).title : "";
+  if (wide) for (const task of tasks) task.title = title; // 열쇠용. 보낼 때는 묶음마다 한 번만 적는다.
   const keys = new Map(tasks.map(task => [task.id, confirmTaskKey(model, promptTables, task)]));
   const remembered = [];
   if (cache) for (const task of tasks) {
@@ -423,7 +446,8 @@ export async function confirmNumbersWithAi(article, findings, pdfs, { model: cho
       const response = await fetch(`${BASE}/chat/completions`, {
         method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
         body: JSON.stringify({ model, ...completionOptions(model, 1200),
-          messages: [{ role: "system", content: CONFIRM_SYSTEM }, { role: "user", content: JSON.stringify({ tables: promptTables, tasks: batch }) }],
+          messages: [{ role: "system", content: wide ? `${CONFIRM_SYSTEM} ${CONFIRM_WIDE_NOTE}` : CONFIRM_SYSTEM },
+            { role: "user", content: JSON.stringify(wide ? { title, tables: promptTables, tasks: batch.map(({ title: _t, lead, ...rest }) => lead ? { ...rest, lead } : rest) } : { tables: promptTables, tasks: batch }) }],
           response_format: { type: "json_schema", json_schema: { name: "cells", strict: true, schema: CONFIRM_SCHEMA } } }),
         signal: AbortSignal.timeout(60000),
       });
