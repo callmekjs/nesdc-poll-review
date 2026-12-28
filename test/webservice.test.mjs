@@ -42,7 +42,8 @@ globalThis.fetch = async (url, init) => {
   const n = ++generateCount; // 요청 순서(동시에 보내도 응답을 읽는 시점과 무관하게)
   return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify(n === 1
     ? { article_quote: "정당 지지도", pdf_quote: "없는 PDF 문구", note: "candidate" }
-    : { article_quote: "없는 날짜", pdf_quote: "없는 PDF 문구", note: "fabricated" }) } }] }) };
+    : { article_quote: "없는 날짜", pdf_quote: "없는 PDF 문구", note: "fabricated" }) } }],
+    usage: { prompt_tokens: 100, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 40 } } }) };
 };
 try {
   const ai = await suggestEvidence(article, pdfs, findings);
@@ -50,6 +51,8 @@ try {
   assert.equal(ai.model, "gpt-5.4-mini");
   assert.equal(ai.suggestions.length, 1);
   assert.equal(ai.suggestions[0].pdf_quote, null);
+  // 2026-12-28: 근거 찾기도 토큰 사용량을 남긴다(요청 2번 합계).
+  assert.deepEqual(ai.usage, { prompt: 200, completion: 20, cached: 80 });
   const updated = applyAiSuggestions(findings, ai, article, pdfs);
   assert.equal(updated.find(f => f.id === "check-questions").article.quote, "정당 지지도");
   assert.equal(updated.find(f => f.id === "check-questions").status, "추가 확인 필요");

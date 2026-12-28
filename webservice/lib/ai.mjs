@@ -92,6 +92,8 @@ export async function suggestEvidence(article, pdfs, findings, priorCases = []) 
     const model = currentModel();
     const suggestions = [];
     let invalid = false;
+    // 토큰 셈(2026-12-28): 근거 찾기도 다른 AI 기능처럼 사용량을 남긴다(빠져 있어 비용이 적게 잡혔다).
+    const usage = {};
     // 항목별 요청은 서로 독립이라 동시에 보낸다(검토 응답 속도, 2026-11-22). 결과는 항목 순서대로 처리한다.
     const answers = await Promise.all(relevant.map(async finding => {
       const referenceRole = finding.id === "check-questions" ? "questionnaire" : "registration";
@@ -115,6 +117,7 @@ export async function suggestEvidence(article, pdfs, findings, priorCases = []) 
       return { finding, referenceRole, reference, data: await response.json() };
     }));
     for (const { finding, referenceRole, reference, data } of answers) {
+      addUsage(usage, data);
       let item;
       try { item = JSON.parse(data.choices?.[0]?.message?.content || "{}"); }
       catch { invalid = true; continue; }
@@ -133,7 +136,7 @@ export async function suggestEvidence(article, pdfs, findings, priorCases = []) 
       suggestions.push({ id: finding.id, article_quote: articleQuote, pdf_quote: pdfQuote,
         note: String(item.note || "").slice(0, 240) });
     }
-    return { state: invalid && !suggestions.length ? "invalid_output" : "used", model, suggestions,
+    return { state: invalid && !suggestions.length ? "invalid_output" : "used", model, suggestions, usage,
       reason: invalid && !suggestions.length ? "모델이 유효한 JSON을 반환하지 않았습니다." : undefined };
   } catch (error) {
     return { state: "unavailable", model: currentModel(), reason: String(error.message || error), suggestions: [] };
