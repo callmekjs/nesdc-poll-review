@@ -66,25 +66,29 @@ export async function enlargeForAi(context, file) {
   finally { await page.close().catch(() => {}); }
 }
 
-/** 찾은 그림의 실제 파일을 모은다. 같은 그림은 한 번만 남긴다. */
+/** 찾은 그림의 실제 파일을 모은다. 같은 그림은 한 번만 남긴다.
+ * 못 가져온 그림 수(2026-12-28, 친구 점검표 R-06): 받지 못했거나·받다 오류·너무 큰 그림은 files.missed로 센다(그림 형식이 아닌 것·같은 그림은 빼고).
+ * 화면이 "그림 n개를 가져오지 못함"을 알려, 그림이 없던 기사와 구별한다. */
 export async function collectArticleImages(found, responses, check = assertPublicUrl) {
   const files = [];
+  files.missed = 0;
   const seen = new Set();
   for (const item of found) {
     if (files.length >= IMAGE_LIMITS.count) break;
     const response = responses.get(item.src);
-    if (!response?.ok()) continue;
+    if (!response?.ok()) { files.missed++; continue; }
     try {
       await check(response.url());
       const raw = await response.body();
       const type = imageType(raw);
-      if (!type || raw.length > IMAGE_LIMITS.bytes) continue;
+      if (!type) continue;
+      if (raw.length > IMAGE_LIMITS.bytes) { files.missed++; continue; }
       const sha256 = createHash("sha256").update(raw).digest("hex");
       if (seen.has(sha256)) continue;
       seen.add(sha256);
       files.push({ index: files.length, offset: item.offset, width: item.width, height: item.height,
         caption: item.caption, alt: item.alt, type, sha256, raw });
-    } catch { /* 이 그림만 건너뛴다. 기사 검토는 계속한다. */ }
+    } catch { files.missed++; /* 이 그림만 건너뛴다. 기사 검토는 계속한다. */ }
   }
   return files;
 }

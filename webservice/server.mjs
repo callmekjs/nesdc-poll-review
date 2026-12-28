@@ -31,6 +31,7 @@ import { IMAGE_LIMITS, collectArticleImages, enlargeForAi, imageType, loadImages
 import { verifiedNumericLocation } from "./lib/numeric_examples.mjs";
 import { createLogin, passwordProblem } from "./lib/auth.mjs";
 import { feedbackAgent } from "./lib/feedbacktoken.mjs";
+import { aiCostItems, createAiLedger } from "./lib/aibudget.mjs";
 import { createActivityStore } from "./lib/activity.mjs";
 import { surveyProfile, surveySpans } from "./lib/surveys.mjs";
 import { SURVEY_LIMITS, surveyProblems } from "./public/surveygroups.mjs";
@@ -317,10 +318,10 @@ async function captureUrl(url) {
     const foundImages = read.images.filter(image => image.offset >= shift && image.offset - shift <= text.length)
       .map(image => ({ ...image, offset: image.offset - shift }));
     if (!text) throw new Error("기사 본문을 읽지 못했습니다. 저장한 기사 PDF 또는 HTML로 검토하세요.");
-    const imageFiles = await collectArticleImages(foundImages, imageResponses).catch(() => []);
+    const imageFiles = await collectArticleImages(foundImages, imageResponses).catch(error => { console.error("[article-images]", error.message); return Object.assign([], { missed: foundImages.length }); });
     // 그림 확대는 그림마다 따로 빈 페이지에서 하므로 동시에 한다(2026-11-27 속도).
     await Promise.all(imageFiles.map(async file => { file.aiRaw = await enlargeForAi(context, file); }));
-    return { text, imageFiles, title: meta.title, outlet: meta.outlet, published_at: meta.published_at };
+    return { text, imageFiles, title: meta.title, outlet: meta.outlet, published_at: meta.published_at, ...(imageFiles.missed ? { imagesMissed: imageFiles.missed } : {}) };
   } finally { await context.close().catch(() => {}); }
 }
 
@@ -421,6 +422,22 @@ function aiPageCache(file) {
   return { get: async page => JSON.parse(await readFile(path(page), "utf8")), set: (page, tables) => writeFile(path(page), JSON.stringify(tables)) };
 }
 
+// AI 비용 장부·하루 상한(2026-12-28, lib/aibudget.mjs). 장부는 /data에 두어 서버를 다시 켜도 이어진다.
+const aiLedger = createAiLedger(join(dataDir, "ai-ledger.json"));
+const recordAiCost = (results, kind) => {
+  try {
+    const items = results.flatMap(r => [...aiCostItems(r.ai), ...aiCostItems(r.initialArticle, r.ai?.model, "initial")]);
+    return aiLedger.record(items, kind);
+  } catch (error) { console.error("[ai-ledger]", error.message); return 0; }
+};
+const budgetNote = hit => `오늘 AI 비용이 하루 상한(${hit.limitUsd}달러, 지금까지 약 ${hit.spentUsd}달러)에 닿아 AI 확인 없이 규칙만 검토했습니다. 한국 시간 0시에 풀립니다.`;
+
+// 경력 확인 답 저장소(2026-12-28, lib/ai.mjs careerCacheKey): 숫자 칸 답처럼 PDF 읽기 임시 사본 폴더에 둔다(7일 안 쓰면 정리). 끄려면 NESDC_AI_CAREER_CACHE=0.
+const careerCache = process.env.NESDC_AI_CAREER_CACHE === "0" ? null : {
+  get: async key => JSON.parse(await readFile(join(extractCacheDir, `career-${key}.json`), "utf8")),
+  set: async (key, answer) => { await mkdir(extractCacheDir, { recursive: true }); await writeFile(join(extractCacheDir, `career-${key}.json`), JSON.stringify(answer)); },
+};
+
 // AI 숫자 칸 고르기 답 저장소(2026-12-18, lib/ai.mjs confirmTaskKey): 같은 질문이면 저장한 답을 다시 쓴다(결과 일정·비용 절약).
 // PDF 읽기 임시 사본과 같은 곳에 두어 7일 동안 쓰지 않으면 정리된다(lib/retention.mjs). 끄려면 NESDC_AI_CONFIRM_CACHE=0.
 const confirmCache = process.env.NESDC_AI_CONFIRM_CACHE === "0" ? null : {
@@ -489,7 +506,7 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
     const [suggestion, numeric, confirm, imageRead, careerCheck] = await Promise.all([
       evidence, timed("ai_numeric", () => suggestNumericEvidence(aiArticle, findings, numericExamples)),
       timed("ai_confirm", () => confirmNumbersWithAi(askArticle, findings, pdfs, { cache: confirmCache })), imageReading,
-      careerLines.length ? timed("ai_career", () => checkCareersWithAi(careerLines, careerContext, { loadPage: loadCareerPage })).catch(error => ({ state: "unavailable", items: [], reason: String(error.message || error) })) : null,
+      careerLines.length ? timed("ai_career", () => checkCareersWithAi(careerLines, careerContext, { loadPage: loadCareerPage, cache: careerCache })).catch(error => ({ state: "unavailable", items: [], reason: String(error.message || error) })) : null,
     ]);
     if (careerCheck) suggestion.careerCheck = careerCheck;
     // 결과통계표가 없으면 AI 칸 고르기가 돌지 않으므로 최초 공표 짝 고르기를 바로 시작한다(아래에서 기다림). 있으면 칸 고르기 뒤 남은 회색만.
@@ -588,11 +605,14 @@ app.post("/api/auto/find", async (req, res) => {
       findInitialWithAi(facts, { request: fetchResponses, model }).catch(error => [{ error: error.message }]),
       findArticlesWithNaver(facts).catch(error => ({ articles: [], state: "error", error: error.message, calls: 0 })),
     ]);
+    try { aiLedger.record([...aiCostItems({ model, usage: initial.usage, searches: initial.searches }, model, "autoInitial")], "auto_search"); }
+    catch (error) { console.error("[ai-ledger]", error.message); }
     lastNaver = naver.state === "used" ? `used(raw ${naver.raw}, kept ${naver.articles.length})` : naver.state === "no_key" ? "no_key"
       : `error(${/HTTP\s*(\d+)/.exec(naver.error || "")?.[1] || "network"})`;
     const ai = naver.state === "used" && naver.articles.length
       ? { articles: [], searches: 0, usage: {}, skipped: true }
       : await findArticlesWithAi(facts, { request: fetchResponses, model, exclude: reviewedUrls }).catch(error => ({ articles: [], error: error.message, searches: 0, usage: {} }));
+    if (!ai.skipped) { try { aiLedger.record(aiCostItems({ model, usage: ai.usage, searches: ai.searches }, model, "autoSearch"), "auto_search"); } catch (error) { console.error("[ai-ledger]", error.message); } }
     // 순서(2026-12-15 담당자: "_1의 최초 공표 시점부터 찾아 줘"): 최초 공표 글 → 이번 조사 근거가 분명한 기사를 지정일시부터 게재 시각 순
     // → 근거 약한 기사(해설·칼럼 등) → 지정일시보다 먼저 실린 기사(다른 조사·사전 공표일 수 있어 자동 검토 않고 '사람 확인'). 시각 모르는 AI 후보는 각 무리의 뒤.
     // 전에는 제목에 기관 이름이 있는 기사를 먼저 놓았는데, 네이버가 제목을 잘라('[아경-리…') 최초 기사가 뒤로 밀려 쓰지 않는다.
@@ -752,7 +772,9 @@ app.post("/api/reviews", async (req, res) => {
   if (progressId) { if (progress.size > 200) progress.clear(); progress.set(progressId, tracker); }
   try {
     const { kind = "initial", url, files = {}, surveys: requested, wirelessPercentage: rawWireless, model: requestedModel } = req.body || {};
-    const useAi = req.body?.ai !== false;
+    // 하루 상한(lib/aibudget.mjs): 넘었으면 규칙만 검토(자동 모드처럼 [AI 확인]으로 나중에 이어 할 수 있음).
+    const budgetHit = req.body?.ai !== false && process.env.OPENAI_API_KEY ? aiLedger.overLimit() : null;
+    const useAi = req.body?.ai !== false && !budgetHit;
     const aiModel = pickModel(requestedModel);
     if (!["initial", "citation"].includes(kind)) throw new Error("검토 모드를 확인하세요.");
     const articleUrl = url ? safeUrl(url) : null;
@@ -855,7 +877,8 @@ app.post("/api/reviews", async (req, res) => {
       agency: profiles[k].agency, requester: profiles[k].requester,
       hasStatistics: Boolean(surveyPdfs[k].statistics),
       issues: review.findings.filter(f => f.status === "수치 불일치" || f.status === "내용 불일치").length })) } : null;
-    const results = reviewed.map((review, k) => ({ id: ids[k], kind, article: review.article, pdfs: surveyPdfs[k], findings: review.findings, ai: review.ai,
+    const results = reviewed.map((review, k) => ({ id: ids[k], kind, article: review.article, pdfs: surveyPdfs[k], findings: review.findings,
+      ai: budgetHit ? { ...review.ai, budget: { ...budgetHit, note: budgetNote(budgetHit) } } : review.ai,
       ...(review.initialArticle ? { initialArticle: review.initialArticle } : {}),
       priorCases, created_at: article.captured_at, timings, registration_number: profiles[k].number, ...(group ? { group } : {}),
       // 결과통계표 읽기 건강 검사(lib/pdfhealth.mjs): 이상하면 화면 안내 + 자동 의견.
@@ -884,6 +907,7 @@ app.post("/api/reviews", async (req, res) => {
       await Promise.all(reviewDirs.map(dir => rm(dir, { recursive: true, force: true }).catch(() => {})));
       throw error;
     }
+    recordAiCost(results, "review");
     // 표를 제대로 못 읽은 결과통계표는 의견 꾸러미에 자동 의견을 남긴다(같은 PDF는 한 번만). 실패해도 검토 결과는 그대로 보여 준다.
     results.forEach((result, k) => {
       try { recordHealthNote(db, { ...result, agency: profiles[k].agency }, { id: randomUUID() }); }
@@ -909,6 +933,8 @@ app.post("/api/reviews/:id/ai", async (req, res) => {
     if (!row) return res.status(404).json({ error: "검토 이력이 없습니다." });
     const result = store.readResult(row.result_json);
     if (result.ai?.reason !== "rules_only") return res.json(result); // 이미 AI까지 한 검토
+    const budgetHit = aiLedger.overLimit();
+    if (budgetHit) return res.status(429).json({ error: budgetNote(budgetHit).replace("AI 확인 없이 규칙만 검토했습니다", "AI 확인을 하지 않았습니다") });
     const memberIds = result.group?.members?.length > 1 ? result.group.members.map(m => m.id) : [id];
     const members = memberIds.map(memberId => {
       if (memberId === id) return { id, result };
@@ -951,6 +977,7 @@ app.post("/api/reviews/:id/ai", async (req, res) => {
       updated.forEach((u, k) => { if (members[k].result.ai?.reason === "rules_only") write.run(store.packResult(u), u.ai.model || aiModel, members[k].id); });
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
+    recordAiCost(updated.filter((_, k) => members[k].result.ai?.reason === "rules_only"), "ai_button");
     res.json(updated[memberIds.indexOf(id)]);
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
@@ -1307,6 +1334,8 @@ app.post("/api/review-bundle", async (req, res) => {
     res.type("application/zip").send(zip);
   } catch (error) { console.error("[review-bundle]", error); res.status(500).json({ error: "꾸러미를 만들지 못했습니다." }); }
 });
+// AI 비용 장부(2026-12-28): 최근 날짜별·기능별 추정 금액. scripts/ai-cost.mjs가 의견 열쇠로 읽는다.
+app.get("/api/ai-cost", (req, res) => res.set("Cache-Control", "no-store").json(aiLedger.report(Math.min(60, Math.max(1, Number(req.query.days) || 14)))));
 app.get("/api/accuracy", (_req, res) => {
   const reviews = db.prepare("SELECT id, created_at, registration_number, article_url, completed_at, missed_count, result_json FROM reviews ORDER BY created_at DESC").all()
     .map(({ result_json, ...row }) => ({ ...row, result: store.readResult(result_json, { withPdfs: false }) }));

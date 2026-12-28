@@ -620,27 +620,39 @@ function careerAnswerOf(data) {
  * @param {{surveyDate?:string, region?:string}} context
  * @param {{loadPage:(url:string)=>Promise<string|null>, request?:(body:object)=>Promise<object>}} deps
  */
-export async function checkCareersWithAi(lines, context = {}, { loadPage, request = fetchResponses, deadlineMs = limitFrom("NESDC_AI_CAREER_TIMEOUT_MS", 120000) } = {}) {
+// 경력 확인 답 저장(2026-12-28, 친구 점검표 C-05): 모델·지시문·선거·지역·조사일·후보·정당·경력이 모두 같으면 저장한 결과를 다시 쓴다
+// (같은 조사를 다시 검토할 때 웹 검색을 반복하지 않음). 확실한 결과(확인됨·다르게 나옴)만 저장한다 — '못 찾음'은 페이지가 잠깐 안 열려서일 수 있어 다음에 다시 묻는다. 저장소는 server.mjs가 넘긴다.
+const CAREER_CACHE_VERSION = 1;
+export function careerCacheKey(model, input) {
+  return createHash("sha256").update(JSON.stringify([CAREER_CACHE_VERSION, model, CAREER_SYSTEM, input])).digest("hex");
+}
+export async function checkCareersWithAi(lines, context = {}, { loadPage, request = fetchResponses, deadlineMs = limitFrom("NESDC_AI_CAREER_TIMEOUT_MS", 120000), cache = null } = {}) {
   const model = currentModel();
   const unchecked = (line, reason) => ({ ...line, status: "확인 못 함", quote: "", url: "", note: "", reason });
   if (!lines?.length) return { state: "skipped", model, items: [], searches: 0 };
   if (process.env.NESDC_AI_CAREER_CHECK === "0") return { state: "off", model, items: lines.map(l => unchecked(l, "경력 확인 기능이 꺼져 있습니다.")), searches: 0 };
   if (!process.env.OPENAI_API_KEY) return { state: "unavailable", model, items: lines.map(l => unchecked(l, "OPENAI_API_KEY가 없어 확인하지 못했습니다.")), searches: 0 };
   const usage = { prompt: 0, completion: 0 };
-  let searches = 0, failed = 0;
+  let searches = 0, failed = 0, cached = 0;
   const checkOne = async line => {
     if (line.overLimit) return unchecked(line, "경력 줄이 30개를 넘어 이 줄은 확인하지 않았습니다.");
     try {
+      const input = JSON.stringify({ 선거: line.election, 지역: context.region || "", 조사일: context.surveyDate || "", 후보: line.name, 정당: line.party || "", 질문지_경력: `${line.tense} ${line.career}` });
+      const key = cache ? careerCacheKey(model, input) : null;
+      const saved = key ? await cache.get(key).catch(() => null) : null;
+      if (saved) { cached++; return { ...line, ...saved }; }
       const data = await request({
         model, instructions: CAREER_SYSTEM, ...( /^(?:gpt-[5-9]|o\d)/.test(model) ? { reasoning: { effort: "low" } } : {}),
         tools: [{ type: "web_search", user_location: { type: "approximate", country: "KR" } }],
-        input: JSON.stringify({ 선거: line.election, 지역: context.region || "", 조사일: context.surveyDate || "", 후보: line.name, 정당: line.party || "", 질문지_경력: `${line.tense} ${line.career}` }),
+        input,
       });
       addUsage(usage, data);
       const { answer, searches: n } = careerAnswerOf(data);
       searches += n;
       const page = answer?.url && answer.verdict !== "not_found" ? await loadPage(answer.url).catch(() => null) : null;
-      return { ...line, ...groundCareerAnswer(line, answer, page) };
+      const grounded = groundCareerAnswer(line, answer, page);
+      if (key && (grounded.status === "확인됨" || grounded.status === "다르게 나옴")) await cache.set(key, grounded).catch(() => {});
+      return { ...line, ...grounded };
     } catch (error) {
       failed++;
       return unchecked(line, `AI 확인 중 오류: ${String(error.message || error)}`);
@@ -655,5 +667,5 @@ export async function checkCareersWithAi(lines, context = {}, { loadPage, reques
   await Promise.race([work, new Promise(resolve => { timer = setTimeout(() => { timedOut = true; resolve(); }, deadlineMs); })]);
   clearTimeout(timer);
   for (let k = 0; k < lines.length; k++) items[k] ||= unchecked(lines[k], `경력 확인 시간 상한(${Math.round(deadlineMs / 1000)}초)을 넘어 이 줄은 확인하지 못했습니다.`);
-  return { state: failed === lines.length ? "unavailable" : "used", model, items, usage, searches };
+  return { state: failed === lines.length ? "unavailable" : "used", model, items, usage, searches, ...(cached ? { cached } : {}) };
 }

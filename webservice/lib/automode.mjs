@@ -238,6 +238,8 @@ export const INITIAL_SYSTEM = "선관위에 등록된 여론조사의 '최초 �
 /** 최초 공표 글과 매체 도메인을 AI 웹 검색으로 찾는다(매체 하나당 한 번). */
 export async function findInitialWithAi(facts, { request, model }) {
   const results = [];
+  // 비용 장부(2026-12-28, lib/aibudget.mjs)용: 배열에 사용량·검색 횟수를 붙여 둔다(목록 모양은 그대로).
+  results.usage = {}; results.searches = 0;
   for (const part of mediaParts(facts.media).slice(0, 3)) {
     const data = await request({
       model, instructions: INITIAL_SYSTEM, ...(/^(?:gpt-[5-9]|o\d)/.test(model) ? { reasoning: { effort: "low" } } : {}),
@@ -245,6 +247,8 @@ export async function findInitialWithAi(facts, { request, model }) {
       input: JSON.stringify({ 최초공표매체: part.name, 매체주소: part.url || "", 지정일시: facts.designated, 조사기관: facts.agency, ...aliasInput(facts),
         조사일: facts.surveyDays.join(", "), 표본수: facts.sample, 조사명: facts.title }),
     });
+    addUsage(results.usage, data);
+    results.searches += (data?.output || []).filter(o => o.type === "web_search_call").length;
     const answer = answerOf(data) || {};
     const domain = /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(String(answer.domain || "").replace(/^https?:\/\/|\/.*$/g, "")) ? String(answer.domain).replace(/^https?:\/\/|\/.*$/g, "") : null;
     const [article] = cleanArticles([{ url: answer.url, title: answer.title || `${part.name} 최초 공표`, outlet: part.name, published: answer.published, evidence: "등록현황(_1) 공표·보도 매체명에 적힌 매체", source: "initial" }], 1);

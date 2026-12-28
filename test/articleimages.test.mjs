@@ -144,6 +144,8 @@ else {
     assert.ok(files[0].raw.length > 100);
     const blocked = await collectArticleImages(read.images, responses, async () => { throw new Error("내부망"); });
     assert.equal(blocked.length, 0, "내부 주소로 끝난 그림은 저장하지 않음");
+    assert.equal(files.missed, 0, "다 받은 기사는 못 가져온 그림 0");
+    assert.equal(blocked.missed, 2, "2026-12-28: 받지 못한 그림 수를 센다(화면 알림)");
   } finally { await browser.close(); }
 }
 console.log("articleimages tests passed");
