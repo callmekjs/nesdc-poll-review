@@ -38,9 +38,14 @@ export function ownPollNames(pdfs) {
   };
   let requester = between("조사의뢰자", "조사기관명");
   if (requester?.includes(":")) requester = requester.slice(requester.lastIndexOf(":") + 1).trim();
-  const names = [between("조사기관명", "공동조사기관명"), requester, between("공표·보도 매체명", "최초 공표")]
+  // 공동조사기관도 이번 조사 이름이다(2026-12-28 NBS 17399 JIBS: '공동조사기관명 케이스탯리서치'를 읽지 않아 기사 끝 조사 방법 문장의
+  // '케이스탯리서치'를 다른 조사로 보고, 제목·첫 문단 숫자 전부가 '어느 조사인지 모름'이 되어 AI에게도 묻지 않았다).
+  // 다음 항목 이름(조사지역·조사일시·공표·보도 매체명 등)이 나오면 거기서 끊는다. '없음'·'-'은 이름이 아니다.
+  const joint = String(between("공동조사기관명", "조사지역", 80) || "").split(/조사지역|조사일시|조사대상|조사의뢰자|조사기관명|공표\s*·?\s*보도|최초\s*공표/)[0].trim();
+  const names = [between("조사기관명", "공동조사기관명"), joint && !/^(?:없음|해당\s*없음|-)$/.test(joint) ? joint : null, requester, between("공표·보도 매체명", "최초 공표")]
     // "올리서치 (www.allResearch.kr)"처럼 매체명에 붙은 주소는 뺀다(2026-11-22, 17361)
-    .flatMap(n => String(n || "").replace(/\(?\s*(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}[^\s)]*\s*\)?/gi, " ").split(/[,、]/)).map(core).filter(n => n.length >= 2);
+    // "코리아리서치인터내셔널/(주)엠브레인퍼블릭"처럼 '/'로 이어 적은 여러 기관도 하나씩 나눈다(2026-12-28 NBS 의뢰자 칸).
+    .flatMap(n => String(n || "").replace(/\(?\s*(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}[^\s)]*\s*\)?/gi, " ").split(/[,、/]/)).map(core).filter(n => n.length >= 2);
   // 2026-12-02 위키트리(갤럽 17380): '한국갤럽조사연구소 자체조사', '한국갤럽 홈페이지', '보도자료' 같은 이름은 기사에 그대로 안 나오고
   // 다른 조사 문장에도 걸릴 수 있다. 일반 낱말을 떼고, 이름에 든 알려진 기관 이름('한국갤럽', '갤럽')을 함께 쓴다.
   const cleaned = names.map(n => n.replace(GENERIC_NAME_TAIL, "")).filter(n => n.length >= 2 && !GENERIC_NAME.test(n));
@@ -59,6 +64,9 @@ function isOwn(name, own) {
   if (members) return members.filter(m => own.some(o => o.includes(m))).length >= 2;
   return own.some(o => o === name || o.includes(name) || name.includes(o));
 }
+
+// "폴리뉴스·KNA25 공동 의뢰"(2026-12-28 뉴스핌 한길 17420): '의뢰' 앞의 '공동·단독·직접' 같은 말은 의뢰자 이름이 아니다.
+const NOT_A_NAME = /^(?:공동|단독|직접|별도|추가|정식|함께|외부|자체|각각|공식)$/;
 
 /**
  * @param {string} text 기사 본문
@@ -80,7 +88,7 @@ export function pollScope(text, sentences, own) {
       const n = core(m[1]); if (n.length >= 2 && !isOwn(n, own)) found.add(n);
     }
     // "의뢰기관: 아시아경제"처럼 '의뢰기관·의뢰자·의뢰처'는 항목 이름이라 앞 낱말("그래픽=이주희 기자 의뢰기관")은 의뢰자가 아니다(2026-12-05 시사위크 그림).
-    for (const m of s.matchAll(/([가-힣A-Za-z]{2,12})\s*(?:[>》〉]\s*)?의뢰(?!\s*(?:기관|자|처|인|사)\s*[:：=])/g)) { const n = core(m[1]); if (n.length >= 2 && !isOwn(n, own) && !/조사|여론|기관|업체|회사|언론사|매체|정당|후보|기자$/.test(n)) found.add(n); }
+    for (const m of s.matchAll(/([가-힣A-Za-z]{2,12})\s*(?:[>》〉]\s*)?의뢰(?!\s*(?:기관|자|처|인|사)\s*[:：=])/g)) { const n = core(m[1]); if (n.length >= 2 && !isOwn(n, own) && !/조사|여론|기관|업체|회사|언론사|매체|정당|후보|기자$/.test(n) && !NOT_A_NAME.test(n)) found.add(n); }
     // 이름 일부만 겹치는 경우(예: 'KSOI'가 '한국사회여론연구소(KSOI)' 안에) 정리
     return [...found].filter(n => ![...found].some(o => o !== n && o.includes(n)));
   };

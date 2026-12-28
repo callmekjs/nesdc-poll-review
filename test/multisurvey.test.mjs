@@ -267,6 +267,31 @@ assert.equal(judged(ars, [catiProfile]).find(item => item.id === "check-date").s
   assert.ok(view.includes("리서치뷰"), JSON.stringify(view));
 }
 
+// 2026-12-28 NBS 17399(JIBS): 공동조사기관명(케이스탯리서치)도 이번 조사 이름이다. '/'로 이어 적은 의뢰자도 하나씩 나눈다.
+// '공동조사기관명 없음'은 이름이 아니고, 뒤 항목 글자가 이름에 섞이지 않는다.
+{
+  const reg = text => ({ registration: { pages: [{ number: 1, text, words: [] }] } });
+  const nbs = ownPollNames(reg("조사의뢰자 코리아리서치인터내셔널/(주)엠브레인퍼블릭 조사기관명 (주)한국리서치 공동조사기관명 케이스탯리서치 조사지역 전국"));
+  for (const n of ["케이스탯리서치", "케이스탯", "엠브레인퍼블릭", "한국리서치"]) assert.ok(nbs.includes(n), `${n} 없음: ${JSON.stringify(nbs)}`);
+  const none = ownPollNames(reg("조사의뢰자 리서치뷰 조사기관명 (주)리서치뷰 공동조사기관명 없음 공표·보도 매체명 보도자료 최초 공표"));
+  assert.ok(!none.some(n => /없음|공표|매체/.test(n)), JSON.stringify(none));
+  // 공동 조사기관이 기사 끝 조사 방법 문장에만 나와도, 앞 제목·첫 문단 숫자는 이번 조사 숫자다.
+  const text = "李 대통령 지지율 43% 제자리. 이재명 대통령의 국정 지지율이 43%에 머물렀다. 이번 조사는 엠브레인퍼블릭·케이스탯리서치·코리아리서치·한국리서치가 진행했다.";
+  const r = reviewSources({ article: { text }, pdfs: reg("조사의뢰자 코리아리서치인터내셔널/(주)엠브레인퍼블릭 조사기관명 (주)한국리서치 공동조사기관명 케이스탯리서치 조사지역 전국"), kind: "citation", siblings: [] });
+  for (const f of r.filter(x => x.article?.quote === "43%")) assert.notEqual(f.scope, "unknown", JSON.stringify(f.scope));
+}
+
+// 2026-12-28 뉴스핌(한길 17420): "폴리뉴스·KNA25 공동 의뢰"의 '공동'은 다른 의뢰자 이름이 아니다.
+{
+  const reg = text => ({ registration: { pages: [{ number: 1, text, words: [] }] } });
+  const pdfs = reg("조사의뢰자 폴리뉴스, KNA25 조사기관명 한길리서치 공동조사기관명 없음 조사지역 전국");
+  const text = "李대통령 지지율 34.1%. 한길리서치는 이같은 정기조사(폴리뉴스·KNA25 공동 의뢰, 20~21일 조사)를 했다. 정당 지지도는 민주당 34.1%였다. 직전 조사(쿠키뉴스 의뢰)와 비교했다.";
+  const r = reviewSources({ article: { text }, pdfs, kind: "citation", siblings: [] });
+  const party = r.find(x => x.article && text.slice(x.article.start - 8, x.article.start).includes("민주당"));
+  assert.ok(party, "민주당 34.1% 판정 없음");
+  assert.equal(party.scope, "own", JSON.stringify(party.scope));
+}
+
 // 2026-12-03 굿모닝충청: 리얼미터 ARS(1003명)·여론조사꽃 ARS(1008명)·여론조사꽃 전화면접(1004명) 세 조사.
 // 'ARS'·'여론조사꽃'은 각각 두 조사에 해당하지만, 둘이 겹치는 조사(꽃 ARS)로 좁혀 나눈다. 좁혀지지 않으면 어느 조사인지 모름.
 {
