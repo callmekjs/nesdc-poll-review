@@ -28,7 +28,7 @@ if (!browser) {
       const path = new URL(route.request().url()).pathname;
       if (path === "/") return route.fulfill({ contentType: "text/html", body: read("webservice/public/index.html") });
       if (path.startsWith("/pdfjs/")) return route.fulfill({ contentType: "text/javascript", body: read(`viewer/vendor${path}`) });
-      if (/^\/(?:surveygroups\.mjs|accuracy\.js)$/.test(path)) return route.fulfill({ contentType: "text/javascript", body: read(`webservice/public${path}`) });
+      if (/^\/(?:surveygroups\.mjs|accuracy\.js|review\.js|sheetlog\.js|automode\.js)$/.test(path)) return route.fulfill({ contentType: "text/javascript", body: read(`webservice/public${path}`) });
       if (/\/files\//.test(path)) return route.fulfill({ contentType: "application/pdf", body: pdf });
       if (path === "/api/reviews") return route.fulfill({ json: [] });
       return route.fulfill({ status: 404, json: {} });

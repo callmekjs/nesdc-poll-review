@@ -1332,7 +1332,8 @@ function pairedColumns(text, compact, map, sentence, numbers, tableMentions, num
   return null;
 }
 
-export function compareNumbers(articleText, pdfs, locate = () => null, surveys = null) {
+/** 숫자 대조 ① 준비: 결과표 읽기·표 이름 찾기·문장 나누기·기사 숫자 뽑기·다른 조사 문장 찾기. 결과표를 전혀 못 읽었으면 { early }. */
+function prepareNumberCheck(articleText, pdfs, locate, surveys) {
   const statistics = pdfs.statistics;
   const ownDates = registeredDates(pdfs);
   const tables = buildTables(statistics, ownDates);
@@ -1340,8 +1341,8 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
   const percentCells = (statistics?.table_values || []).filter(c => c.unit === "%");
   const integerStats = percentCells.length >= 20 && percentCells.filter(c => /\.\d/.test(String(c.raw))).length <= percentCells.length * 0.02;
   if (!tables.length && statistics?.pages?.length && statistics.pages.every(page => page.method !== "text")) {
-    return [{ id: "number-extraction", item: "기사·통계표 수치", status: "추출 실패", article: null, pdf: null,
-      detail: "결과통계표에서 검증 가능한 텍스트를 추출하지 못했습니다. 스캔 PDF의 OCR 상태를 확인하세요." }];
+    return { early: [{ id: "number-extraction", item: "기사·통계표 수치", status: "추출 실패", article: null, pdf: null,
+      detail: "결과통계표에서 검증 가능한 텍스트를 추출하지 못했습니다. 스캔 PDF의 OCR 상태를 확인하세요." }] };
   }
   const { str: compact, map } = compactMap(articleText);
   const sentences = segments(articleText);
@@ -1496,8 +1497,12 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
   const aiPageLater = []; // AI가 그림에서 구조를 읽은 표의 불일치: 같은 표·같은 열 다른 줄 2개 이상이 정확히 맞아야 빨강(아래 참고)
   const results = [];
   const related = relatedRanges(articleText);
+  return { articleText, pdfs, locate, surveys, statistics, ownDates, tables, percentCells, integerStats, compact, map, sentences, monthlyPages, labelForms, mentions, questionColumns, titleBigrams, titleWords, fullSpans, tokensOf, reassignedTitles, contexts, approvalContexts, registration, numbers, otherDateSentences, disjointDateSentences, ownNames, registeredSample, sentenceAt, otherBoxSentences, otherSurveyCited, COMMON_SURVEYS, otherSampleBlocks, resolved, confirmLater, aiPageLater, results, related };
+}
 
-  numbers.forEach((number, i) => {
+/** 숫자 대조 ② 기사 숫자 하나를 결과표·등록현황과 대조해 판정을 env.results에 넣는다(준비 결과 env를 함께 씀). */
+function compareOneNumber(number, i, env) {
+  const { articleText, locate, surveys, ownDates, tables, integerStats, compact, map, sentences, mentions, questionColumns, contexts, approvalContexts, registration, numbers, otherDateSentences, disjointDateSentences, ownNames, registeredSample, sentenceAt, otherBoxSentences, otherSurveyCited, COMMON_SURVEYS, otherSampleBlocks, resolved, confirmLater, aiPageLater, results, related } = env;
     if (related.some(([a, b]) => number.index >= a && number.index < b)) return;
     const anchor = { start: number.index, end: number.index + number.raw.length, quote: number.raw };
     const base = { id: `number-${i}`, item: "기사 수치", article: anchor, pdf: null, status: "추가 확인 필요",
@@ -2620,7 +2625,11 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     return push({ pdf, expected: cell.raw, difference: diff, comparisonReason: confident ? "pdf_rounding" : "cell_connection_uncertain",
       ...(onlyCrossTable ? { doubt: "cross_table" } : {}),
       detail: `${head} — 차이 ${Number(diff.toFixed(3))}${number.unit}. ${why}${rowNote}` });
-  });
+  }
+
+/** 숫자 대조 ③ 마무리: 이웃 숫자로 나중에 정하는 빨강, 지난 시점·다른 조사·사람 이름·나열 표 거르기, 여러 조사 기사 나누기. */
+function finishNumberCheck(env) {
+  const { articleText, pdfs, surveys, statistics, ownDates, tables, sentences, registration, numbers, otherDateSentences, ownNames, registeredSample, sentenceAt, resolved, confirmLater, aiPageLater, results } = env;
   for (const later of confirmLater) {
     const by = resolved.find(r => r.exact && r.index !== later.index && r.paragraph === later.paragraph
       && (r.sentence === later.sentence || r.sentence === later.sentence - 1)
@@ -2992,6 +3001,14 @@ export function compareNumbers(articleText, pdfs, locate = () => null, surveys =
     }
     return { ...f, scope: where };
   }));
+}
+
+export function compareNumbers(articleText, pdfs, locate = () => null, surveys = null) {
+  // 세 단계로 나눔(2026-12-28 구조 정리, 판정 변화 없음): ① 준비 → ② 숫자마다 대조 → ③ 마무리 거르기
+  const env = prepareNumberCheck(articleText, pdfs, locate, surveys);
+  if (env.early) return env.early;
+  env.numbers.forEach((number, i) => compareOneNumber(number, i, env));
+  return finishNumberCheck(env);
 }
 
 // (2026-12-08 리얼미터 17393) 결과표(_3)에 대통령 국정 평가 문항이 없고, 기사에 등록 표본과 다른 'N명'이 국정·대통령 낱말과 같은 문장에

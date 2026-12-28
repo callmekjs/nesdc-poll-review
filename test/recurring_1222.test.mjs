@@ -1,4 +1,5 @@
 // 2026-12-22 담당자 결정: 되풀이되던 문제 가~라를 구조로 고침.
+import { screenSource, squeezeCode } from "./serversource.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { compareNumbers } from "../webservice/lib/numbers.mjs";
@@ -11,11 +12,11 @@ const approval = { table_values: [cell("국정 평가", "전체", "긍정평가"
 const one = (text, quote) => compareNumbers(text, { statistics: approval, registration }).find(x => x.article?.quote === quote);
 
 // 가: 어림 표현은 화면에서 '못 읽은 회색'과 따로 보인다(판정은 그대로), 자동 모드 목록의 회색 수에서도 뺀다.
-const html = readFileSync(new URL("../webservice/public/index.html", import.meta.url), "utf8");
-assert.match(html, /function approxNum\(f\)\{return f\.status==='추가 확인 필요'&&!outsidePdf\(f\)&&f\.comparisonReason==='approximate_expression';\}/);
-assert.match(html, /approxNum\(f\)\?'approx'/);
+const html = screenSource(), code = screenSource({ compact: true });
+assert.ok(code.includes(squeezeCode("function approxNum(f){return f.status==='추가 확인 필요'&&!outsidePdf(f)&&f.comparisonReason==='approximate_expression';}")));
+assert.ok(code.includes(squeezeCode("approxNum(f)?'approx'")));
 assert.match(html, /<span class="mark approx">어림 표현<\/span>/);
-const auto = readFileSync(new URL("../webservice/public/automode.js", import.meta.url), "utf8");
+const auto = squeezeCode(readFileSync(new URL("../webservice/public/automode.js", import.meta.url), "utf8"));
 assert.match(auto, /x\.comparisonReason!=='approximate_expression'/);
 
 // 다 ①: 소수점 없는 10 단위 숫자 + 아래로·위로·까지 오르내림은 기준선(어림 표현). 소수점 있는 값은 예전대로.

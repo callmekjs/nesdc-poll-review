@@ -1,6 +1,6 @@
 // 2026-12-06 담당자 의견(강원일보 17070 질문지 문6): 후보 보기의 '현/전 경력'이 사실인지 AI가 인터넷으로 반드시 확인.
 // 설계 docs/superpowers/specs/2026-12-06-candidate-career-check-design.md
-import { serverSource } from "./serversource.mjs";
+import { serverSource, screenSource, squeezeCode } from "./serversource.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { findCareerLines, groundCareerAnswer } from "../webservice/lib/careers.mjs";
@@ -106,12 +106,12 @@ assert.match(server, /async function loadCareerPage[\s\S]{0,2000}pdfExtractRaw\(
 console.log("career_check_1206 task4 ok");
 
 // Task 5: 화면 상자
-const html = readFileSync(new URL("../webservice/public/index.html", import.meta.url), "utf8");
+const html = screenSource(), code = screenSource({ compact: true });
 assert.match(html, /id="careerBox"/);
 assert.match(html, /function renderCareers\(/);
 assert.match(html, /target="_blank" rel="noopener noreferrer"/);
 for (const word of ["확인됨", "확인 필요", "못 찾음"]) assert.ok(html.includes(word), word);
-assert.match(html, /renderFindings\(\)\{renderChecklist\(\);renderCareers\(\);/);
+assert.ok(code.includes(squeezeCode("renderFindings(){renderChecklist();renderCareers();")));
 console.log("career_check_1206 task5 ok");
 
 // 최종 검토 1(2026-12-06): 핵심 낱말 검사가 느슨해 거짓 초록이 났던 4가지 → 모두 못 찾음
