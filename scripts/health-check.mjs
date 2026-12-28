@@ -1,7 +1,7 @@
 // 운영 서버 상태 경보(2026-12-18 담당자 요청). 평일 아침 예약 작업(nesdc-feedback-auto)이 의견 가져오기 전에 실행한다.
 //   node scripts/health-check.mjs
 // 확인하는 것: ① 남은 저장 공간(/healthz의 x-nesdc-disk) ② 지난 24시간 검토 오류 수·비율(/api/activity, 의견 전용 열쇠)
-//             ③ 기사 못 읽음(사이트가 막음·본문 대신 메뉴 읽음·브라우저 멈춤) 비율 ④ 저장 공간 없음(ENOSPC) 오류
+//             ③ 기사 못 읽음(사이트가 막음·본문 대신 메뉴 읽음·브라우저 멈춤) 비율 ④ 저장 공간 없음(ENOSPC) 오류 ⑤ 서버 오류 기록장(/api/errors)
 // 기준을 넘으면 '경고:' 줄을 찍고, 결과를 feedback-inbox/health-날짜.txt에 남긴다. 마지막 줄은 HEALTH_WARN=경고 수.
 // 서버에 연결하지 못하면 그것도 경고다. 설정: FEEDBACK_URL, FEEDBACK_TOKEN 또는 FEEDBACK_TOKEN_FILE, FEEDBACK_INBOX,
 //   HEALTH_MIN_FREE_MB(100), HEALTH_MAX_ERRORS(10), HEALTH_MAX_ERROR_RATE(0.2), HEALTH_MAX_READ_FAIL_RATE(0.15), HEALTH_HOURS(24)
@@ -16,7 +16,7 @@ const tokenFile = process.env.FEEDBACK_TOKEN_FILE || join(inbox, ".token");
 const num = (name, fallback) => { const v = Number(process.env[name]); return Number.isFinite(v) && process.env[name] !== "" ? v : fallback; };
 const MIN_FREE_MB = num("HEALTH_MIN_FREE_MB", 100), MAX_ERRORS = num("HEALTH_MAX_ERRORS", 10);
 const MAX_ERROR_RATE = num("HEALTH_MAX_ERROR_RATE", 0.2), MAX_READ_FAIL_RATE = num("HEALTH_MAX_READ_FAIL_RATE", 0.15);
-const HOURS = num("HEALTH_HOURS", 24);
+const HOURS = num("HEALTH_HOURS", 24), MAX_SERVER_ERRORS = num("HEALTH_MAX_SERVER_ERRORS", 30);
 
 const lines = [], warnings = [];
 const say = line => { lines.push(line); console.log(line); };
@@ -71,6 +71,26 @@ else {
   } catch (error) {
     warn(`오류 기록을 읽지 못했습니다: ${error.message}`);
   }
+}
+
+// ⑤ 서버 오류 기록장(2026-12-28, webservice/lib/errorlog.mjs): 검토 화면에 안 보이는 서버 안 오류(AI 단계 실패·그림 받기·PDF 읽기·처리 못 한 오류 등)
+if (token) {
+  try {
+    const response = await fetch(`${server}/api/errors?hours=${HOURS}`, { redirect: "manual", signal: AbortSignal.timeout(60_000), headers: { authorization: `Bearer ${token}` } });
+    if (response.status === 404) say("서버 오류 기록장: 아직 이 기능이 없는 서버입니다(배포 전).");
+    else if (!response.ok) throw new Error(`서버 응답 ${response.status}`);
+    else {
+      const { errors = [] } = await response.json();
+      const total = errors.reduce((n, e) => n + (e.count || 1), 0);
+      const crashes = errors.filter(e => e.where === "uncaught-exception" || e.where === "unhandled-rejection");
+      say(`서버 오류 기록장: 지난 ${HOURS}시간 ${total}건`);
+      const byPlace = {};
+      for (const e of errors) { const k = e.where; (byPlace[k] ||= { n: 0, sample: e.message }).n += e.count || 1; }
+      for (const [k, v] of Object.entries(byPlace).sort((a, b) => b[1].n - a[1].n).slice(0, 5)) say(`  ${v.n}건 | ${k} | ${v.sample.replace(/https?:\S+/g, "").slice(0, 60)}`);
+      if (crashes.length) warn(`처리하지 못한 오류가 ${crashes.reduce((n, e) => n + (e.count || 1), 0)}건 있습니다(서버가 꺼졌을 수 있음): ${crashes[0].message.slice(0, 80)} @ ${crashes[0].place?.[0] || "?"}`);
+      if (total >= MAX_SERVER_ERRORS) warn(`서버 오류가 ${total}건입니다(기준 ${MAX_SERVER_ERRORS}건).`);
+    }
+  } catch (error) { warn(`서버 오류 기록장을 읽지 못했습니다: ${error.message}`); }
 }
 
 say(warnings.length ? `서버 상태: 경고 ${warnings.length}건` : "서버 상태: 이상 없음");

@@ -32,6 +32,7 @@ import { verifiedNumericLocation } from "./lib/numeric_examples.mjs";
 import { createLogin, passwordProblem } from "./lib/auth.mjs";
 import { feedbackAgent } from "./lib/feedbacktoken.mjs";
 import { aiCostItems, createAiLedger } from "./lib/aibudget.mjs";
+import { createErrorLog, aiProblems } from "./lib/errorlog.mjs";
 import { createActivityStore } from "./lib/activity.mjs";
 import { surveyProfile, surveySpans } from "./lib/surveys.mjs";
 import { SURVEY_LIMITS, surveyProblems } from "./public/surveygroups.mjs";
@@ -63,6 +64,14 @@ db.exec(`PRAGMA journal_mode=WAL;
 // 담당자가 사례의 모든 판정을 확인했다는 표시 — 정확도 계산에 이 사례를 넣는다(2026-11-21).
 // 같은 PDF·추출 결과는 한 부만 저장한다(2026-11-29, lib/storage.mjs).
 const store = createStore({ db, dataDir });
+// 서버 오류 기록장(2026-12-28, lib/errorlog.mjs): 오류를 화면에 찍고 /data/errors.json에도 남긴다. 아침 점검(scripts/health-check.mjs)이 읽는다.
+const errorLog = createErrorLog(join(dataDir, "errors.json"));
+const logError = (where, error, extra) => errorLog.add(where, error, extra);
+// 요청 처리 실패: 화면에는 전과 같은 오류 문구(400)를 주고, 기록장에는 어느 주소에서 실패했는지 남긴다.
+const failRequest = (req, res, error, status = 400) => { logError(`${req.method} ${req.route?.path || req.path}`, error, req.params?.id ? { review: req.params.id } : null); res.status(status).json({ error: error.message }); };
+// 처리하지 못한 오류도 남긴다. 약속(Promise) 실패는 기록만 하고 서버를 계속 돌린다. 그 밖의 예상 못 한 오류는 기록한 뒤 전처럼 서버를 끝내 Railway가 다시 켜게 한다.
+process.on("unhandledRejection", error => logError("unhandled-rejection", error));
+process.on("uncaughtException", error => { logError("uncaught-exception", error); errorLog.flush().finally(() => process.exit(1)); });
 // 담당자 행동 기록(2026-12-08): 화면에 보이지 않고 Claude가 의견 전용 열쇠로 읽는다. 7일 지난 기록은 시작 때와 하루 한 번 지운다.
 // 저장 공간이 꽉 찬 채로 켜지면 아래의 기록 쓰기에서 멈춘다(2026-12-16 배포 직후 502). 그래서 7일 지난 자료 정리(파일부터 지움)를
 // 무엇보다 먼저 한다. 실패해도 서버는 켠다.
@@ -71,11 +80,11 @@ const RETAIN_DAYS = process.env.NESDC_RETAIN_DAYS === undefined || process.env.N
 // 기사 그림은 3일만 둔다(2026-12-18 담당자 결정: 저장 공간이 하루 약 40MB씩 줄어 이틀 안에 꽉 찰 상황). 끄려면 NESDC_IMAGE_RETAIN_DAYS=0.
 const IMAGE_RETAIN_DAYS = process.env.NESDC_IMAGE_RETAIN_DAYS === undefined || process.env.NESDC_IMAGE_RETAIN_DAYS === "" ? (process.env.NODE_ENV === "test" ? 0 : 3) : Number(process.env.NESDC_IMAGE_RETAIN_DAYS);
 const retain = () => pruneOldReviews({ db, dataDir, days: RETAIN_DAYS, imageDays: IMAGE_RETAIN_DAYS, log: message => console.log(message) })
-  .catch(error => console.error("[retention]", error.message));
+  .catch(error => logError("retention", error));
 await retain();
 const activity = createActivityStore(db);
-try { activity.prune(); } catch (error) { console.error("[activity]", error.message); }
-setInterval(() => { try { activity.prune(); } catch (error) { console.error("[activity]", error.message); } }, 86400_000).unref();
+try { activity.prune(); } catch (error) { logError("activity", error); }
+setInterval(() => { try { activity.prune(); } catch (error) { logError("activity", error); } }, 86400_000).unref();
 if (!db.prepare("PRAGMA table_info(reviews)").all().some(row => row.name === "completed_at")) db.exec("ALTER TABLE reviews ADD COLUMN completed_at TEXT");
 // 도구가 아예 표시하지 못한 수치·항목 수(담당자 입력) — 정확도의 분모·오답에 더한다.
 if (!db.prepare("PRAGMA table_info(reviews)").all().some(row => row.name === "missed_count")) db.exec("ALTER TABLE reviews ADD COLUMN missed_count INTEGER DEFAULT 0");
@@ -94,7 +103,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS failed_urls (
 const SHORT_ARTICLE = 300;
 function rememberFailedUrl(url, reason) {
   try { db.prepare("INSERT INTO failed_urls (created_at, url, reason) VALUES (?, ?, ?)").run(new Date().toISOString(), String(url).slice(0, 2000), String(reason).slice(0, 500)); }
-  catch (error) { console.error("[failed-urls]", error.message); }
+  catch (error) { logError("failed-urls", error); }
 }
 // 정답지 표(2026-11-26~12-07): 정답지 기능은 2026-12-07 담당자 결정으로 없앴다("AI가 못 읽으면 기사 본문 붙여넣기").
 // 예전에 저장한 정답지는 지우지 않고 표만 남겨 둔다(더 이상 검토에 쓰지 않음).
@@ -130,6 +139,15 @@ app.get("/healthz", (_req, res) => res.set({
 }).type("text/plain").send("ok"));
 // 배포 서비스(Railway 등)의 프록시 뒤에서 실제 접속 주소를 알기 위함(로그인 실패 횟수 제한에 사용).
 if (process.env.NODE_ENV === "production") app.set("trust proxy", 1);
+// 보안 머리말(2026-12-28, 친구 점검표 R-07): 다른 사이트가 우리 화면을 몰래 틀 안에 넣지 못하게(frame-ancestors),
+// 파일 종류를 브라우저가 멋대로 짐작하지 않게(nosniff), 기사 원본을 열 때 우리 주소를 남기지 않게(Referrer-Policy).
+// 화면 코드가 페이지 안 스크립트를 쓰므로 스크립트 제한(script-src)은 걸지 않는다. 기사 원본 틀(iframe)은 남의 사이트를 '우리가' 넣는 것이라 그대로 된다.
+app.disable("x-powered-by");
+app.use((_req, res, next) => {
+  res.set({ "X-Content-Type-Options": "nosniff", "X-Frame-Options": "SAMEORIGIN", "Content-Security-Policy": "frame-ancestors 'self'", "Referrer-Policy": "no-referrer" });
+  if (process.env.NODE_ENV === "production") res.set("Strict-Transport-Security", "max-age=15552000");
+  next();
+});
 app.use((req, _res, next) => { req.feedbackAgent = feedbackAgent(req); next(); });
 if (process.env.APP_PASSWORD) {
   const login = createLogin({ password: process.env.APP_PASSWORD, user: process.env.APP_USER || "nesdc" });
@@ -170,7 +188,7 @@ async function pdfExtract(file) {
   try { result = JSON.parse(await readFile(cacheFile, "utf8")); } catch { result = null; }
   if (!result) {
     result = await pdfExtractRaw(file);
-    await writeFile(cacheFile, JSON.stringify(result)).catch(error => console.error("[extract-cache]", error.message));
+    await writeFile(cacheFile, JSON.stringify(result)).catch(error => logError("extract-cache", error));
   }
   extractCache.set(file.sha256, result);
   if (extractCache.size > 30) extractCache.delete(extractCache.keys().next().value);
@@ -237,7 +255,7 @@ async function readSavedHtml(html) {
     await page.setContent(html, { waitUntil: "domcontentloaded", timeout: 15000 });
     const text = trimArticleTail((await page.evaluate(readArticleInPage, { selectors: ARTICLE_SELECTORS, noise: NOISE_SELECTORS })).trim()).text;
     if (text) return text;
-  } catch (error) { console.error("[saved-html]", error.message); }
+  } catch (error) { logError("saved-html", error); }
   finally { await context?.close().catch(() => {}); }
   return trimArticleTail(htmlToText(html)).text;
 }
@@ -250,7 +268,7 @@ async function openArticlePage(page, url) {
     return await guardedGoto(page, url, { waitUntil: "domcontentloaded", timeout: 30000 });
   } catch (first) {
     if (/기사 수집을 막았습니다|URL만 사용|내부 주소|도메인\(|내부망 IP/.test(first.message)) throw first;
-    console.error("[goto] 다시 시도:", url, first.message.split("\n")[0]);
+    logError("goto-retry", first, { url });
     try {
       const response = await guardedGoto(page, url, { waitUntil: "commit", timeout: 30000 });
       await page.waitForLoadState("domcontentloaded", { timeout: 15000 }).catch(() => {});
@@ -318,7 +336,7 @@ async function captureUrl(url) {
     const foundImages = read.images.filter(image => image.offset >= shift && image.offset - shift <= text.length)
       .map(image => ({ ...image, offset: image.offset - shift }));
     if (!text) throw new Error("기사 본문을 읽지 못했습니다. 저장한 기사 PDF 또는 HTML로 검토하세요.");
-    const imageFiles = await collectArticleImages(foundImages, imageResponses).catch(error => { console.error("[article-images]", error.message); return Object.assign([], { missed: foundImages.length }); });
+    const imageFiles = await collectArticleImages(foundImages, imageResponses).catch(error => { logError("article-images", error, { url }); return Object.assign([], { missed: foundImages.length }); });
     // 그림 확대는 그림마다 따로 빈 페이지에서 하므로 동시에 한다(2026-11-27 속도).
     await Promise.all(imageFiles.map(async file => { file.aiRaw = await enlargeForAi(context, file); }));
     return { text, imageFiles, title: meta.title, outlet: meta.outlet, published_at: meta.published_at, ...(imageFiles.missed ? { imagesMissed: imageFiles.missed } : {}) };
@@ -367,7 +385,7 @@ async function loadCareerPage(url) {
       return shown || text || null;
     } finally { await context?.close().catch(() => {}); }
   } catch (error) {
-    console.error("[career-page]", url, error.message);
+    logError("career-page", error, { url });
     return null;
   }
 }
@@ -394,7 +412,7 @@ app.post("/api/check", async (req, res) => {
     const { url, kind, wirelessPercentage, tableValues } = req.body || {};
     if (!url || !["initial", "citation", undefined].includes(kind)) return res.status(400).json({ error: "기사 URL과 검토 모드를 확인하세요." });
     res.json(await checkArticleUrl({ url: safeUrl(url), kind: kind || "initial", wirelessPercentage, tableValues: tableValues || [] }));
-  } catch (error) { res.status(400).json({ error: error.message }); }
+  } catch (error) { failRequest(req, res, error); }
 });
 
 // 동시에 처리할 개수를 제한한다(PDF 추출은 프로세스를 띄우므로 서버 메모리를 보호한다).
@@ -428,7 +446,7 @@ const recordAiCost = (results, kind) => {
   try {
     const items = results.flatMap(r => [...aiCostItems(r.ai), ...aiCostItems(r.initialArticle, r.ai?.model, "initial")]);
     return aiLedger.record(items, kind);
-  } catch (error) { console.error("[ai-ledger]", error.message); return 0; }
+  } catch (error) { logError("ai-ledger", error); return 0; }
 };
 const budgetNote = hit => `오늘 AI 비용이 하루 상한(${hit.limitUsd}달러, 지금까지 약 ${hit.spentUsd}달러)에 닿아 AI 확인 없이 규칙만 검토했습니다. 한국 시간 0시에 풀립니다.`;
 
@@ -463,7 +481,7 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   greenGroupCells(findings, pdfs.statistics, article.text);
   // 먼저 보여 주기(2026-12-05 속도): AI를 기다리지 않고 프로그램 판정을 바로 화면에 보낸다. 아래 AI 단계가 findings를
   // 고치므로 지금 모습을 복사해 넘긴다(최종 결과에는 영향 없음).
-  if (onPreview) { try { onPreview(structuredClone({ article, findings })); } catch (error) { console.error("[먼저 보여 주기 실패]", error.message); } }
+  if (onPreview) { try { onPreview(structuredClone({ article, findings })); } catch (error) { logError("preview", error); } }
   // 자동 모드 비용 줄이기(2026-12-13 담당자 결정): 많은 기사를 한꺼번에 볼 때는 규칙 판정만 하고 AI(근거 찾기·칸 고르기·그림·쪽 읽기)는
   // 담당자가 [AI 확인]을 누른 기사에만 돌린다(POST /api/reviews/:id/ai). 빨강은 원래 규칙이 정하므로 그대로이고, AI 초록만 나중에 붙는다.
   // 최초 공표 기사와 비교(2026-12-16) 1단계는 규칙만 검토에서도 한다(무료).
@@ -606,13 +624,13 @@ app.post("/api/auto/find", async (req, res) => {
       findArticlesWithNaver(facts).catch(error => ({ articles: [], state: "error", error: error.message, calls: 0 })),
     ]);
     try { aiLedger.record([...aiCostItems({ model, usage: initial.usage, searches: initial.searches }, model, "autoInitial")], "auto_search"); }
-    catch (error) { console.error("[ai-ledger]", error.message); }
+    catch (error) { logError("ai-ledger", error); }
     lastNaver = naver.state === "used" ? `used(raw ${naver.raw}, kept ${naver.articles.length})` : naver.state === "no_key" ? "no_key"
       : `error(${/HTTP\s*(\d+)/.exec(naver.error || "")?.[1] || "network"})`;
     const ai = naver.state === "used" && naver.articles.length
       ? { articles: [], searches: 0, usage: {}, skipped: true }
       : await findArticlesWithAi(facts, { request: fetchResponses, model, exclude: reviewedUrls }).catch(error => ({ articles: [], error: error.message, searches: 0, usage: {} }));
-    if (!ai.skipped) { try { aiLedger.record(aiCostItems({ model, usage: ai.usage, searches: ai.searches }, model, "autoSearch"), "auto_search"); } catch (error) { console.error("[ai-ledger]", error.message); } }
+    if (!ai.skipped) { try { aiLedger.record(aiCostItems({ model, usage: ai.usage, searches: ai.searches }, model, "autoSearch"), "auto_search"); } catch (error) { logError("ai-ledger", error); } }
     // 순서(2026-12-15 담당자: "_1의 최초 공표 시점부터 찾아 줘"): 최초 공표 글 → 이번 조사 근거가 분명한 기사를 지정일시부터 게재 시각 순
     // → 근거 약한 기사(해설·칼럼 등) → 지정일시보다 먼저 실린 기사(다른 조사·사전 공표일 수 있어 자동 검토 않고 '사람 확인'). 시각 모르는 AI 후보는 각 무리의 뒤.
     // 전에는 제목에 기관 이름이 있는 기사를 먼저 놓았는데, 네이버가 제목을 잘라('[아경-리…') 최초 기사가 뒤로 밀려 쓰지 않는다.
@@ -650,7 +668,7 @@ app.post("/api/auto/find", async (req, res) => {
       naver: { state: naver.state, calls: naver.calls, raw: naver.raw, names: naver.names, error: naver.error, count: naver.articles.length, dropped: naver.dropped || 0 },
       searches: ai.searches, usage: ai.usage, aiCount: ai.articles.length, aiError: ai.error, aiSkipped: Boolean(ai.skipped),
       initial: initial.map(i => ({ media: i.media, domain: i.domain, url: i.article?.url || null, error: i.error })) });
-  } catch (error) { res.status(400).json({ error: error.message }); }
+  } catch (error) { failRequest(req, res, error); }
 });
 // 최초 공표가 PDF 보고서(예: 한국갤럽 데일리 오피니언)면 기사 화면으로 못 연다. 서버가 내려받아 '기사 PDF'로 넘긴다(공개 주소만, 20MB까지).
 async function downloadPdf(url) {
@@ -729,7 +747,7 @@ app.post("/api/auto/pdf", async (req, res) => {
   try {
     const { name, raw } = await downloadPdf(String(req.body?.url || ""));
     res.json({ name, base64: raw.toString("base64") });
-  } catch (error) { res.status(400).json({ error: error.message }); }
+  } catch (error) { failRequest(req, res, error); }
 });
 app.post("/api/auto/hints", (req, res) => {
   if (!autoModeOn()) return res.status(404).json({ error: "자동 모드가 꺼져 있습니다." });
@@ -908,13 +926,14 @@ app.post("/api/reviews", async (req, res) => {
       throw error;
     }
     recordAiCost(results, "review");
+    for (const result of results) for (const problem of aiProblems(result.ai)) logError(`ai:${problem.step}`, problem.reason, { review: result.id });
     // 표를 제대로 못 읽은 결과통계표는 의견 꾸러미에 자동 의견을 남긴다(같은 PDF는 한 번만). 실패해도 검토 결과는 그대로 보여 준다.
     results.forEach((result, k) => {
       try { recordHealthNote(db, { ...result, agency: profiles[k].agency }, { id: randomUUID() }); }
-      catch (error) { console.error("[pdf-health]", error.message); }
+      catch (error) { logError("pdf-health", error); }
     });
     res.json(results[0]);
-  } catch (error) { res.status(400).json({ error: error.message }); }
+  } catch (error) { failRequest(req, res, error); }
   finally {
     for (const id of previewIds) previewFiles.delete(id);
     delete tracker.preview;
@@ -979,7 +998,7 @@ app.post("/api/reviews/:id/ai", async (req, res) => {
     } catch (error) { db.exec("ROLLBACK"); throw error; }
     recordAiCost(updated.filter((_, k) => members[k].result.ai?.reason === "rules_only"), "ai_button");
     res.json(updated[memberIds.indexOf(id)]);
-  } catch (error) { res.status(400).json({ error: error.message }); }
+  } catch (error) { failRequest(req, res, error); }
 });
 
 app.get("/api/failed-urls", (_req, res) => {
@@ -1086,7 +1105,7 @@ app.post("/api/reviews/:id/notes", (req, res) => {
       context: noteContext(store.readResult(row.result_json), findingId, req.body?.view), exported_at: null, delivered_at: null };
     db.prepare("INSERT INTO notes (id, review_id, created_at, text, context_json) VALUES (?, ?, ?, ?, ?)").run(note.id, note.review_id, note.created_at, note.text, JSON.stringify(note.context));
     res.json({ note, counts: noteCounts() });
-  } catch (error) { res.status(400).json({ error: error.message }); }
+  } catch (error) { failRequest(req, res, error); }
 });
 app.delete("/api/reviews/:id/notes/:noteId", (req, res) => {
   const done = db.prepare("DELETE FROM notes WHERE id=? AND review_id=?").run(req.params.noteId, req.params.id);
@@ -1165,7 +1184,7 @@ app.post("/api/feedback-bundle", async (req, res) => {
     }
     const stamp = exportedAt.slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
     res.set("Content-Disposition", `attachment; filename="feedback-${stamp}.zip"`).type("application/zip").send(zip);
-  } catch (error) { console.error("[feedback-bundle]", error); res.status(500).json({ error: "꾸러미를 만들지 못했습니다." }); }
+  } catch (error) { logError("feedback-bundle", error); res.status(500).json({ error: "꾸러미를 만들지 못했습니다." }); }
 });
 // 행동 기록(2026-12-08): 화면이 쓰고(로그인), Claude가 의견 전용 열쇠로 읽는다. 검토 꾸러미는 의견 없이도 받는다(최대 10건).
 // 구글 시트 '공표' 탭 기록(2026-12-22). 동료와 함께 쓰는 실무 시트라 담당자가 내용을 보고 단추를 눌렀을 때만 쓴다.
@@ -1228,7 +1247,7 @@ app.get("/api/sheet/available", (_req, res) => res.json({ on: sheetReady() }));
 app.post("/api/sheet/lookup", async (req, res) => {
   const items = (Array.isArray(req.body?.items) ? req.body.items : []).slice(0, 2000).map(i => ({ url: String(i?.url || ""), title: String(i?.title || "") }));
   try { const index = await sheetIndex({ fresh: req.body?.fresh === true }); res.json({ rows: index.rows, found: lookupSheet(index, items) }); }
-  catch (error) { res.status(502).json({ error: error.message }); }
+  catch (error) { failRequest(req, res, error, 502); }
 });
 // 시트 기록 대기 목록: 최근 3일 검토 중 URL이 있고 아직 기록·'기록 안 함'·중복 처리하지 않은 기사(여러 조사 기사는 한 줄)
 app.get("/api/sheet/pending", async (_req, res) => {
@@ -1245,7 +1264,7 @@ app.get("/api/sheet/pending", async (_req, res) => {
       const results = sheetResults(r.id);
       if (!results?.[0]?.findings) continue; // 정리된(7일 지난) 검토
       items.push({ review_id: r.id, created_at: r.created_at, key, row: sheetRow(results), counts: sheetCounts(results), registration: results.map(x => x.registration_number).filter(Boolean) });
-    } catch (error) { console.error("[sheet-pending]", error.message); }
+    } catch (error) { logError("sheet-pending", error); }
     if (items.length >= 100) break;
   }
   let checkError = null;
@@ -1332,9 +1351,11 @@ app.post("/api/review-bundle", async (req, res) => {
     const { zip, count } = await reviewBundleZip({ ids, scope: "live", exportedAt });
     if (!count) return res.status(404).json({ error: "그 검토가 없습니다." });
     res.type("application/zip").send(zip);
-  } catch (error) { console.error("[review-bundle]", error); res.status(500).json({ error: "꾸러미를 만들지 못했습니다." }); }
+  } catch (error) { logError("review-bundle", error); res.status(500).json({ error: "꾸러미를 만들지 못했습니다." }); }
 });
 // AI 비용 장부(2026-12-28): 최근 날짜별·기능별 추정 금액. scripts/ai-cost.mjs가 의견 열쇠로 읽는다.
+// 서버 오류 기록장(2026-12-28, lib/errorlog.mjs): 최근 hours시간(기본 24, 최대 168). scripts/health-check.mjs가 의견 열쇠로 읽는다.
+app.get("/api/errors", (req, res) => res.set("Cache-Control", "no-store").json({ errors: errorLog.recent(Math.min(168, Math.max(1, Number(req.query.hours) || 24))) }));
 app.get("/api/ai-cost", (req, res) => res.set("Cache-Control", "no-store").json(aiLedger.report(Math.min(60, Math.max(1, Number(req.query.days) || 14)))));
 app.get("/api/accuracy", (_req, res) => {
   const reviews = db.prepare("SELECT id, created_at, registration_number, article_url, completed_at, missed_count, result_json FROM reviews ORDER BY created_at DESC").all()
@@ -1346,10 +1367,10 @@ const port = Number(process.env.PORT || 4000);
 const host = process.env.HOST || "127.0.0.1";
 app.listen(port, host, () => console.log(`검토 웹서비스: http://${host}:${port}`));
 // 첫 검토가 브라우저 켜는 시간(수 초)을 기다리지 않도록 미리 켜 둔다. 실패해도 검토 때 다시 시도한다.
-getBrowser().catch(error => console.error("[browser]", error.message));
+getBrowser().catch(error => logError("browser", error));
 // 이미 쌓인 기록의 중복 사본을 한 부로 합친다(기록은 지우지 않음). NESDC_COMPACT=0이면 하지 않는다.
 // 7일 지난 검토 자료 정리(2026-12-16, lib/retention.mjs)를 먼저 해서 공간을 비운 뒤 중복을 합친다. 정리는 하루 한 번 더 한다.
 setTimeout(async () => {
-  if (process.env.NESDC_COMPACT !== "0") await store.compact({ log: message => console.log(message) }).catch(error => console.error("[storage]", error.message));
+  if (process.env.NESDC_COMPACT !== "0") await store.compact({ log: message => console.log(message) }).catch(error => logError("storage", error));
 }, 3000).unref();
 setInterval(retain, 86400_000).unref();
