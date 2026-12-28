@@ -21,14 +21,17 @@ const run = file => new Promise(resolve => {
   const child = spawn(process.execPath, [join("test", file)], { cwd: root, env: process.env });
   child.stdout.on("data", chunk => { output += chunk; });
   child.stderr.on("data", chunk => { output += chunk; });
-  child.on("close", code => resolve({ file, code, output, seconds: (Date.now() - started) / 1000 }));
+  // 시험 하나가 멈추면(네트워크 기다림 등) 전체가 끝나지 않으므로 한도(기본 5분, NESDC_TEST_TIMEOUT_MS)를 넘으면 끊고 실패로 센다.
+  const limit = Number(process.env.NESDC_TEST_TIMEOUT_MS) || 300_000;
+  const timer = setTimeout(() => { output += `\n시간 한도(${limit / 1000}초)를 넘어 끊었습니다.`; child.kill(); }, limit);
+  child.on("close", code => { clearTimeout(timer); resolve({ file, code: code ?? 1, output, seconds: (Date.now() - started) / 1000 }); });
 });
 
 const failed = [];
 const started = Date.now();
 for (const file of files) {
   const result = await run(file);
-  if (result.code === 0) console.log(`통과  ${file} (${result.seconds.toFixed(1)}초)`);
+  if (result.code === 0 && !/시간 한도/.test(result.output)) console.log(`통과  ${file} (${result.seconds.toFixed(1)}초)`);
   else { failed.push(result); console.log(`실패  ${file} (종료 코드 ${result.code})\n${result.output.trim().split("\n").slice(-30).join("\n")}\n`); }
 }
 const total = ((Date.now() - started) / 1000).toFixed(0);
