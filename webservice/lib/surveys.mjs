@@ -270,6 +270,37 @@ function respectiveOwners(text, sentences, markers) {
   return out;
 }
 
+// "연령별로는 18~29세(전화면접 35.5%, ARS 54.5%), 30대(52.9%, 51.0%), 70세이상(48.5%, 52.4%)에서 두 조사 모두"(2026-12-29 담당자 의견
+// 17426·17427 충청일보): 한 괄호 안에서 숫자마다 조사 표지(전화면접·ARS)를 붙여 순서를 밝히면, 같은 문장의 뒤 괄호(표지 없이 숫자만,
+// 숫자 수가 같음)도 같은 순서로 그 조사들의 숫자다. 반환: Map(숫자 시작 위치 → 조사 번호). 조건이 안 맞으면 정하지 않는다.
+function pairedParenOwners(text, sentences, markers) {
+  const out = new Map();
+  for (const s of sentences) {
+    const body = text.slice(s.start, s.end);
+    let order = null;
+    for (const p of body.matchAll(/\(([^()]{3,80})\)/g)) {
+      const inner = p[1], base = s.start + p.index + 1;
+      const nums = [...inner.matchAll(/\d+(?:\.\d+)?\s*%/g)];
+      if (nums.length < 2) { order = null; continue; }
+      const inside = markers.filter(m => m.at >= base && m.end <= base + inner.length);
+      if (inside.length) {
+        const owners = nums.map((n, i) => {
+          const from = i ? base + nums[i - 1].index + nums[i - 1][0].length : base, to = base + n.index;
+          const near = inside.filter(m => m.at >= from && m.end <= to);
+          return near.length === 1 && near[0].owners.size === 1 ? [...near[0].owners][0] : null;
+        });
+        order = owners.every(k => k !== null) && new Set(owners).size === owners.length ? owners : null;
+        if (order) nums.forEach((n, i) => out.set(base + n.index, order[i]));
+        continue;
+      }
+      // 표지 없는 괄호: 숫자·쉼표·가운뎃점만 있고 숫자 수가 앞 괄호와 같을 때만
+      if (order && nums.length === order.length && /^[\s\d.%,·ㆍ/]+$/.test(inner)) nums.forEach((n, i) => out.set(base + n.index, order[i]));
+      else order = null;
+    }
+  }
+  return out;
+}
+
 const blank = value => value.replace(/[^\n]/g, " ");
 const INACTIVE = text => ({ active: false, single: null, at: () => "own", ownText: text, identify: () => null });
 
@@ -311,7 +342,7 @@ function surveySpansCore(text, own, siblings) {
   if (!appearing.size) return { active: true, single: null, at: () => "unclear", mayBeOwn: () => true, ownText: blank(text), identify, others };
   // '인용된 여론조사들'·'각 여론조사'는 함께 넣은 조사 모두에 해당한다(기사에 이름이 그림에만 나온 조사 포함).
   const ranges = buildRanges(text, sentences, markers, appearing, new Set(surveys.map((_, k) => k)));
-  const respective = respectiveOwners(text, sentences, markers);
+  const respective = new Map([...pairedParenOwners(text, sentences, markers), ...respectiveOwners(text, sentences, markers)]);
   const at = index => respective.has(index) ? (respective.get(index) === 0 ? "own" : "other")
     : ownerOf(ranges.find(range => index >= range.start && index < range.end)?.owners);
   // 아직 하나로 좁혀지지 않았지만 이번 조사가 후보에 든 곳(예: 같은 기관의 두 조사를 함께 말한 '여론조사 꽃의 … 결과').

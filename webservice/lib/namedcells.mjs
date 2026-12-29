@@ -125,14 +125,27 @@ export function greenNamedCells(findings, statistics, articleText) {
       if (column && /^(?:지지층|지지자)/.test(prefix.slice(columnEnd))) continue;
       if (!column) {
         const said = t.columns.filter(col => !META_COLUMN.test(bareColumn(col)) && columnSaid(win, t.title, col, nearest ? bare(nearest) : "전체"));
-        if (said.length !== 1) continue;
-        column = said[0];
+        // 앞 문장까지 보면 칸 이름이 둘이어도("더불어민주당 후보를 선택한 비율은 … / 30대(52.9%) … 국민의힘 후보가 우세했다"),
+        // 이 문장에 나온 칸 이름이 하나뿐이면 그 칸이다(2026-12-29 충청일보 17426·17427).
+        const here = said.length > 1 ? said.filter(col => columnSaid(squeeze(articleText.slice(sentences[at].start, sentences[at].end)), t.title, col, nearest ? bare(nearest) : "전체")) : [];
+        if (said.length !== 1 && here.length !== 1) continue;
+        column = said.length === 1 ? said[0] : here[0];
       }
       for (const c of t.cells) if (rowOk(c) && (c.column_label || c.column) === column) { found.push(c); tableOf.set(c, t); }
     }
     // ③ 값: 가리킨 칸(여러 표면 표마다 하나)의 값이 모두 같고 기사 값과 정확히 같아야 한다. 같은 줄·칸 이름의 칸이 여러 표에
     //    있고 값이 다르면(문항마다 있는 '40대 / 잘못함') 어느 표인지 모르므로 둔다 — 값이 우연히 맞는 표를 고르지 않는다.
     let values = new Set(found.map(c => Number(c.value)));
+    // 표마다 고른 칸 이름이 다르면(정당지지도 '국민의힘' ↔ 총선 가상 투표 '국민의힘후보'), 이 문장에 더 길게(구체적으로) 나온 칸 이름의 표만 남긴다
+    // ("30대(52.9%) … 국민의힘 후보가 우세했다", 2026-12-29 충청일보). 이름이 2글자 이상 더 길게 맞을 때만.
+    if (values.size > 1) {
+      const here = squeeze(articleText.slice(sentences[at].start, sentences[at].end));
+      const score = c => Math.max(0, ...columnFormsPlus(c.column_label || c.column).filter(form => form.length >= 2 && here.includes(form)).map(form => form.length));
+      const best = Math.max(...found.map(score));
+      const narrowed = found.filter(c => score(c) === best);
+      const second = Math.max(0, ...found.filter(c => score(c) !== best).map(score));
+      if (best >= 4 && best - second >= 2 && new Set(narrowed.map(c => Number(c.value))).size === 1) { found.splice(0, found.length, ...narrowed); values = new Set(found.map(c => Number(c.value))); }
+    }
     // 같은 이름 칸('모름')이 여러 표에 있고 값이 다르면, 이 문장·앞 문장에 그 표의 다른 응답 이름이 나온 표만 남긴다
     // ("‘적합하다’ 19.7%를 압도했다. ‘모름’ 4.5%다."(2026-12-17 17409) — 적합·부적합이 나온 장관 적합도 표만).
     // 표마다 고른 칸 이름이 같을 때만 좁힌다(갤럽 17392 "무당(無黨)층(26%:52%) … 중도층도 … (38%:50%)": 표마다 다른 칸 — 정당 표 '무당층' 38%와
@@ -156,6 +169,14 @@ export function greenNamedCells(findings, statistics, articleText) {
       const score = t => topicStems(t.title).filter(w => para.includes(w)).length;
       const best = Math.max(...found.map(c => score(tableOf.get(c))));
       const narrowed = best > 0 ? found.filter(c => score(tableOf.get(c)) === best) : [];
+      if (narrowed.length && new Set(narrowed.map(c => Number(c.value))).size === 1) { found.splice(0, found.length, ...narrowed); values = new Set(found.map(c => Number(c.value))); }
+    }
+    // 같은 줄·칸 이름이 여러 표(12쪽 국정운영 평가 ↔ 34쪽 12월 통합 국정운영 평가)에 있어 값이 갈리면, 이 문장이나 앞 문장에서
+    // 이미 초록으로 확인된 숫자들이 쓴 표만 남긴다("부정평가는 대구·경북(82.3%)에서 가장 높았다. … 서울(66.9%)", 2026-12-29 충청일보 17427).
+    if (values.size > 1) {
+      const near = new Set(findings.filter(g => g !== f && g.status === "충족·일치" && g.article && (!g.scope || g.scope === "own") && g.pdf?.role === "statistics"
+        && g.article.start >= sentences[Math.max(0, at - 1)].start && g.article.start < sentences[at].end).map(g => g.pdf.tableId?.replace(/^table\//, "") || `${g.pdf.page}:${g.pdf.table}`));
+      const narrowed = near.size ? found.filter(c => near.has(String(c.table_id || `${c.page}:${c.table_title}`))) : [];
       if (narrowed.length && new Set(narrowed.map(c => Number(c.value))).size === 1) { found.splice(0, found.length, ...narrowed); values = new Set(found.map(c => Number(c.value))); }
     }
     if (values.size !== 1 || !matchesDisplayedValue([...values][0], value, null)) continue;
@@ -330,10 +351,24 @@ function greenNeighbors(findings, cells, sentences, cellId) {
   const keyOf = c => c.table_id || `${c.page}:${c.table_title}`;
   const greens = findings.filter(f => f.status === "충족·일치" && f.article && (!f.scope || f.scope === "own") && f.pdf?.role === "statistics" && f.pdf.rect);
   for (const f of findings) {
-    if (!f.id?.startsWith("number-") || f.status !== "추가 확인 필요" || !f.article || f.outsidePdf || (f.scope && f.scope !== "own")) continue;
+    // 어느 조사 문장인지 모르는 숫자(제목 "김어준 여론조사 '꽃', 李지지율 34.2%", 2026-12-29 담당자 의견 17427 충청일보)는 대통령 지지율 칸(⓪)만 보고,
+    // 그 칸이 이번 조사 문장에서 이미 초록으로 확인된 바로 그 칸·같은 값일 때만 초록(본문 사실을 되풀이한 제목).
+    const unsure = Boolean(f.scope && f.scope !== "own");
+    if (!f.id?.startsWith("number-") || f.status !== "추가 확인 필요" || !f.article || f.outsidePdf || f.scope === "other") continue;
     if (!ELIGIBLE.has(f.comparisonReason) || !/^\d+(?:\.\d+)?%$/.test(f.article.quote || "")) continue;
     const s = sentences.find(x => f.article.start >= x.start && f.article.start < x.end);
     if (!s) continue;
+    if (unsure) {
+      const approval = approvalCell(f, s);
+      // 쪽을 넘어 다시 찍힌 같은 표(12·13쪽)는 같은 칸이 둘이라, 이미 초록이 된 쪽의 칸을 쓴다.
+      const same = approval && approval.cells.find(c => greens.some(g => cellId(g.pdf) === cellId(c) && parseFloat(g.article.quote) === parseFloat(f.article.quote)));
+      if (same) {
+        greenAt(f, same, `${approval.why} 어느 조사 문장인지는 분명하지 않지만, 이번 조사 문장에서 같은 칸·같은 값이 이미 확인되어 같은 사실을 되풀이한 것으로 보았습니다.`);
+        f.scope = "own";
+        n++;
+      }
+      continue;
+    }
     // 바로 앞이나 뒤에 붙은 숫자(사이에 짝 표시 'vs·:·쉼표·가운뎃점'과 괄호만)
     const near = greens.filter(g => g.article.start >= s.start && g.article.start < s.end).find(g => {
       const [a, b] = g.article.start < f.article.start ? [g.article.end, f.article.start] : [f.article.end, g.article.start];
@@ -520,7 +555,7 @@ function greenNeighbors(findings, cells, sentences, cellId) {
     const distinct = new Map(hits.map(c => [`${keyOf(c)}|${c.column_label || c.column}`, c]));
     if (distinct.size !== 1) return null;
     const cell = [...distinct.values()][0];
-    return { cell, why: `숫자 바로 앞의 '${side === "pos" ? "대통령 지지율" : "부정평가"}'는 대통령 국정 평가 표 전체 줄의 '${cell.column_label || cell.column}' 칸이고, 값이 정확히 같은 칸은 이것 하나뿐입니다.` };
+    return { cell, cells: hits, why: `숫자 바로 앞의 '${side === "pos" ? "대통령 지지율" : "부정평가"}'는 대통령 국정 평가 표 전체 줄의 '${cell.column_label || cell.column}' 칸이고, 값이 정확히 같은 칸은 이것 하나뿐입니다.` };
   }
   function rowsOf() {
     if (rowsOf.cache) return rowsOf.cache;

@@ -22,6 +22,7 @@ import { greenGroupCells } from "../webservice/lib/groupcells.mjs";
 import { surveyProfile } from "../webservice/lib/surveys.mjs";
 import { labelGrayCauses } from "../webservice/lib/graycause.mjs";
 import { guardForeignBlocks } from "../webservice/lib/foreignblock.mjs";
+import { unifyCompatChars } from "../webservice/lib/numbers.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const arg = name => { const i = process.argv.indexOf(name); return i >= 0 ? process.argv[i + 1] : null; };
@@ -39,6 +40,7 @@ if (existsSync(join(dataDir, "history.sqlite"))) {
   for (const row of db.prepare("SELECT id, result_json FROM reviews ORDER BY created_at").all()) {
     const result = store.readResult(row.result_json);
     if (!result?.article?.text || !result.pdfs) continue;
+    result.article.raw = result.article.text; result.article.text = unifyCompatChars(result.article.text); // 서버와 같게(2026-12-29), 기사 구분 지문은 원래 글자로
     cases.push({ source: `db:${row.id.slice(0, 8)}`, result, statisticsFile: join(dataDir, row.id, "statistics") });
   }
 }
@@ -52,14 +54,15 @@ if (existsSync(inbox)) for (const bundle of readdirSync(inbox)) {
     if (!existsSync(file)) continue;
     const result = JSON.parse(readFileSync(file, "utf8"));
     if (!result?.article?.text || !result.pdfs) continue;
+    result.article.raw = result.article.text; result.article.text = unifyCompatChars(result.article.text);
     cases.push({ source: `${bundle.slice(5, 18)}/${name}`, result, statisticsFile: join(dir, name, "statistics.pdf") });
   }
 }
 
 // 같은 기사·같은 등록번호는 가장 나중 것 하나만(규칙이 같으면 판정도 같다).
 const unique = new Map();
-for (const c of cases) unique.set(`${c.result.registration_number}|${sha(c.result.article.text)}`, c);
-const list = [...unique.entries()].map(([key, c]) => ({ key, ...c, textHash: sha(c.result.article.text) }));
+for (const c of cases) unique.set(`${c.result.registration_number}|${sha(c.result.article.raw ?? c.result.article.text)}`, c);
+const list = [...unique.entries()].map(([key, c]) => ({ key, ...c, textHash: sha(c.result.article.raw ?? c.result.article.text) }));
 
 const extractor = sha(readFileSync(join(root, "webservice", "extract_pdf.py")));
 const cacheDir = join(root, "tmp", "regress-cache");

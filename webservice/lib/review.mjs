@@ -1,4 +1,4 @@
-import { checkGroupCounts } from "./groupcounts.mjs";
+import { checkGroupCounts, checkAskedCounts } from "./groupcounts.mjs";
 import { checkAreaPairs } from "./areapairs.mjs";
 import { checkTrendFigures } from "./trendpages.mjs";
 import { DEFAULT_CHECKLISTS, checkArticleChecklist } from "../../engine/rules.mjs";
@@ -20,8 +20,31 @@ const RANGE_ONLY = /(?<![\d.월]\s*)(?<![\d.])\d{1,2}\s*(?:일?\s*[~～∼〜\-�
 // 날짜 비교 전에 '지난달'·'지난'·'이달' 같은 말을 뺀다("30일부터 1일까지"로 읽게).
 // "지난달 30일부터 이달 4일까지"처럼 달을 넘는 기간은 '지난달·이달'을 남겨 실제 날짜로 펼친다(2026-12-13 QA, numbers.mjs datesFrom).
 const CROSS_MONTH = /(?:지난\s*달|전월)\s*\d{1,2}\s*일\s*(?:부터|[~～∼〜\-–])\s*(?:이달|이번\s*달|금월)\s*\d{1,2}\s*일/;
+// "지난 23일부터 이틀 동안"·"7일부터 사흘간"·"11월28일부터 3일간"처럼 끝날 대신 며칠 동안인지만 쓴 조사일(2026-12-29 담당자 의견 17425 MBC):
+// 첫날에서 그 날수만큼 펼친 "23일부터 24일까지"로 바꿔 등록현황 조사일시와 비교한다. 달이 바뀌는데 달을 모르면 바꾸지 않는다(회색).
+const SPAN_DAYS = { 이틀: 2, 양일: 2, 사흘: 3, 나흘: 4, 닷새: 5, 엿새: 6, 이레: 7 };
+const SPAN_AFTER = /^\s*부터\s*(이틀|양일|사흘|나흘|닷새|엿새|이레|[2-7]\s*일)\s*(?:간|동안)/;
+const spanOf = word => SPAN_DAYS[word] || Number(word.replace(/\D/g, ""));
+const MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+function expandSpan(text) {
+  return text.replace(/(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*일\s*부터\s*(이틀|양일|사흘|나흘|닷새|엿새|이레|[2-7]\s*일)\s*(?:간|동안)/, (all, month, day, word) => {
+    let end = Number(day) + spanOf(word) - 1, endMonth = "";
+    if (end > 28) {
+      if (!month) return all;
+      const length = MONTH_DAYS[Number(month) - 1];
+      if (end > length) { end -= length; endMonth = `${(Number(month) % 12) + 1}월 `; }
+    }
+    return `${month ? `${month}월 ` : ""}${day}일부터 ${endMonth}${end}일까지`;
+  });
+}
+// 날짜 찾기에서 바로 뒤에 "부터 이틀 동안"이 붙으면 그 말까지 한 묶음으로 잡는다.
+const withSpan = (text, match) => {
+  if (!/일\s*$/.test(match[0])) return match[0];
+  const tail = text.slice(match.index + match[0].length, match.index + match[0].length + 16).match(SPAN_AFTER);
+  return tail ? match[0] + tail[0] : match[0];
+};
 const dateQuote = quote => {
-  const text = quote.replace(/일\s*에서/, "일부터");
+  const text = expandSpan(quote.replace(/일\s*에서/, "일부터"));
   return CROSS_MONTH.test(text) ? text : text.replace(/(?:지난\s*달|지난|이달|이번\s*달|오는)\s*(?=\d)/g, "");
 };
 const SAMPLE = /(?<!\d)(?:\d{1,3}(?:,\d{3})+|\d{3,6})\s*명(?!\w)/g;
@@ -238,11 +261,11 @@ function matchingArticleQuote(text, item, engineFinding, scope, pdfs) {
       // 바로 뒤에 조사 대상(전국·성인·유권자·N명)이 오면 조사일이다.
       const after = text.slice(match.index + match[0].length, match.index + match[0].length + 30);
       // "1001명을 대상으로 12월 7일부터 9일까지 사흘간 전화면접 방식으로 이뤄졌다"(2026-12-14 데일리중앙 17399): 대상·방법·기간 낱말도 조사일 단서다.
-      if ((/조사|실시|진행|여론|대상으로|전화면접|자동응답|ARS/.test(context) || /^\s*(?:까지\s*)?(?:이틀|사흘|나흘|양일)\s*간/.test(after) || /^\s*(?:동안\s*)?(?:전국|성인|유권자|만\s*18)/.test(after)) && !prior(match) && !labeled(match)) found.push(match[0]);
+      if ((/조사|실시|진행|여론|대상으로|전화면접|자동응답|ARS/.test(context) || /^\s*(?:까지\s*)?(?:이틀|사흘|나흘|양일)\s*간/.test(after) || /^\s*(?:동안\s*)?(?:전국|성인|유권자|만\s*18)/.test(after)) && !prior(match) && !labeled(match)) found.push(withSpan(text, match));
     }
     for (const match of ownFirst(text.matchAll(DAY_ONLY), scope)) {
       const context = text.slice(Math.max(0, match.index - 40), match.index + match[0].length + 60);
-      if (/조사|실시|진행|여론|대상/.test(context) && !prior(match) && !labeled(match)) found.push(match[0].trim());
+      if (/조사|실시|진행|여론|대상/.test(context) && !prior(match) && !labeled(match)) found.push(withSpan(text, { index: match.index, 0: match[0].trimEnd() }).trim());
     }
     for (const match of ownFirst(text.matchAll(RANGE_ONLY), scope)) {
       const context = text.slice(Math.max(0, match.index - 40), match.index + match[0].length + 60);
@@ -327,7 +350,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
   const fullEngine = surveys.active ? checkArticleChecklist(text, items, {}, engineOptions) : engine;
   const numbers = compareNumbers(text, pdfs, (quote, role) => findPdfQuote(pdfs, quote, role), surveys);
   // D4(2026-12-03): 집단 사람 수("중도층(390명)")는 결과통계표의 가중값 적용 사례수와 대조한다(같으면 초록, 다르면 회색).
-  if (pdfs.statistics) checkGroupCounts(numbers, text, pdfs.statistics, segments(text));
+  if (pdfs.statistics) { checkGroupCounts(numbers, text, pdfs.statistics, segments(text)); checkAskedCounts(numbers, text, pdfs.statistics, segments(text)); }
   // 분야별 정책 평가 "복지(47%:33%)"(2026-12-04): 분야 이름으로 표를 정해 같으면 초록(빨강 금지).
   if (pdfs.statistics) checkAreaPairs(numbers, text, pdfs.statistics, segments(text));
   // 지난 시점 값이 결과표 추이 그림 쪽에 있으면 'PDF에 없음' 대신 회색 + 그 쪽 안내(2026-12-04, 초록 금지).

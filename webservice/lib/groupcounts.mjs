@@ -131,3 +131,26 @@ export function checkGroupCounts(findings, articleText, statistics, sentences) {
       : ` ${where}와 다릅니다${Number.isFinite(row.completed) ? `(조사완료 사례수 ${row.completed}명)` : ""}. 가중값 적용 기준이 아닐 수 있어 빨강으로 단정하지 않습니다. 직접 확인하세요.`;
   }
 }
+
+// "긍정적으로 평가한 응답자 345명에게 이유를 물은 결과 외교 성과가 25.0%"(2026-12-29 담당자 의견 17427: "25.0 바로 옆에 345를 읽어야"):
+// 따로 물은 질문(numbers.mjs asked_subset)의 응답자 수는, 같은 문장에서 초록이 된 퍼센트가 나온 표(같은 쪽)의 '전체' 줄 사례수와 대조한다.
+// 그 표의 전체 줄 사례수(조사완료 또는 가중값 적용)와 같을 때만 초록, 아니면 회색 그대로(빨강 금지).
+export function checkAskedCounts(findings, articleText, statistics, sentences) {
+  const cells = (statistics?.table_values || []).filter(c => c.unit === "명" && /사례\s*수/.test(c.column_label || "") && /^전체$/.test(squeeze(c.row_label || "")));
+  if (!cells.length) return;
+  for (const f of findings) {
+    if (f.comparisonReason !== "asked_subset" || f.status !== "추가 확인 필요" || !f.article) continue;
+    const sentence = sentences.find(s => f.article.start >= s.start && f.article.start < s.end);
+    if (!sentence) continue;
+    const value = Number(f.article.quote.replace(/[,명\s]/g, ""));
+    // 같은 문장에서 이 사람 수 뒤에 나온, 결과통계표와 맞은 퍼센트들의 쪽
+    const pages = new Set(findings.filter(g => g !== f && g.id?.startsWith("number-") && g.status === "충족·일치" && g.article
+      && g.article.start > f.article.start && g.article.start < sentence.end && g.pdf?.role === "statistics" && /%$/.test(g.article.quote)).map(g => g.pdf.page));
+    const cell = cells.find(c => pages.has(c.page) && c.value === value);
+    if (!cell) continue;
+    const column = squeeze(cell.column_label || "사례수");
+    Object.assign(f, { status: "충족·일치", comparisonReason: undefined, expected: String(cell.value), difference: 0, ruleDetail: f.detail,
+      pdf: { role: "statistics", page: cell.page, rect: cell.rect, quote: cell.raw || String(cell.value), method: "text", row: "전체", column },
+      detail: `기사 ${f.article.quote} ↔ 결과통계표 ${cell.page}쪽 같은 질문 표 '전체' 줄 ${column} ${cell.value}명. 같습니다(같은 문장의 퍼센트가 이 표에서 맞음).` });
+  }
+}

@@ -1,4 +1,5 @@
 import "./lib/env.mjs";
+import { unifyCompatChars } from "./lib/numbers.mjs";
 import express from "express";
 import { launchBrowser } from "./lib/browser.mjs";
 import { assertPublicUrl, guardedGoto } from "./lib/urlguard.mjs";
@@ -470,6 +471,7 @@ const confirmCache = process.env.NESDC_AI_CONFIRM_CACHE === "0" ? null : {
 
 async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, profile, siblings, kind, wirelessPercentage, priorCases, timed, onPreview = null, useAi = true, initial = null }) {
   const article = { ...baseArticle, ...(baseArticle.images ? { images: structuredClone(baseArticle.images) } : {}) };
+  article.text = unifyCompatChars(article.text); // 호환용 한자 → 보통 한자(글자 위치 그대로, 2026-12-29)
   const spans = surveySpans(article.text, profile, siblings);
   const aiArticle = { ...article, text: spans.ownText };
   // 숫자 칸 고르기(확인·다시 묻기·빨강 다시 읽기)에는 섞인 문단도 남긴 글을 보낸다(lib/surveys.mjs askText).

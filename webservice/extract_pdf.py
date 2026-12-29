@@ -107,7 +107,7 @@ def title_cell(grid):
     filled = [str(c).strip() for row in grid for c in row if str(c or "").strip()]
     if len(filled) != 1:
         return None
-    match = re.fullmatch(r"\d{1,2}\.\s*(.+)", " ".join(filled[0].split()))
+    match = re.fullmatch(r"\d{1,2}(?:-\d{1,2})?\.\s*(.+)", " ".join(filled[0].split()))
     return match.group(1) if match else None
 
 
@@ -272,6 +272,7 @@ def _line_text(chars):
     return " ".join(text.split())
 
 
+# 표 제목 번호는 '4.'뿐 아니라 하위 문항 '3-1.'도 있다(2026-12-29 여론조사꽃 17427 16~19쪽 '3-1. 국정 긍정 평가 이유 (1)': 제목 못 읽음 경고).
 # 띄어쓰기 자리에 엉뚱한 한자·사용자 정의 글자가 찍히는 PDF가 있다(여론조사꽃: '70세埠이상', '구\uf613분').
 # 진짜 한자는 글자 크기만큼 넓으므로, 쪽에서 그 글자가 나온 자리가 모두 글자 크기의 절반보다 좁으면 띄어쓰기로 읽는다.
 ODD_SPACE = re.compile(r"[\u3400-\u9fff\ue000-\uf8ff\uf900-\ufaff]")
@@ -480,7 +481,7 @@ def packed_crosstab(page, table, grid, words, above, page_number, table_index):
     label_left = next((row.cells[1][0] for row in table.rows[1:] if len(row.cells) > 1 and row.cells[1]), None)
     columns = {2: "조사완료사례수", **{k: name for k, name in enumerate(header[3:-1], start=3)}, width - 1: "가중값적용사례수"}
     samples = {2, width - 1}
-    titles = re.findall(r"(?m)^\s*\d{1,2}\.\s*(\S.*?)\s*$", above)
+    titles = re.findall(r"(?m)^\s*\d{1,2}(?:-\d{1,2})?\.\s*(\S.*?)\s*$", above)
     title = re.sub(r"\s*\(\s*\d+\s*\)\s*$", "", titles[-1]).strip() if titles else ""
     chars = _page_chars(page)
     values = []
@@ -944,7 +945,7 @@ def merged_cells_table(table, grid, words, above, page_number, table_index):
         else:
             lines.append([y, [w]])
     year = next((m.group(1) for c in [*grid[0][:2], *(row[0] for row in grid)] for m in [re.search(r"(20\d{2})년", str(c or ""))] if m), None)
-    title_match = list(re.finditer(r"^\s*\d{1,2}\.\s*([^\n]+?)\s*$", above, re.M))
+    title_match = list(re.finditer(r"^\s*\d{1,2}(?:-\d{1,2})?\.\s*([^\n]+?)\s*$", above, re.M))
     title = " ".join(title_match[-1].group(1).split()) if title_match else ""
     if not title:
         return None
@@ -1005,7 +1006,7 @@ def stacked_rows_crosstab(table, grid, words, above, page_number, table_index):
     if not any(row[1] and "\n" in str(row[1]) and any(c and len(str(c).split()) >= 2 for c in row[3:]) and any(not c for c in row[3:])
                for row in grid[1:] if len(row) == table.col_count):
         return None
-    title_match = list(re.finditer(r"^\s*\d{1,2}\.\s*([^\n]+?)\s*$", above, re.M))
+    title_match = list(re.finditer(r"^\s*\d{1,2}(?:-\d{1,2})?\.\s*([^\n]+?)\s*$", above, re.M))
     title = " ".join(title_match[-1].group(1).split()) if title_match else ""
     if not title:
         return None
@@ -1268,7 +1269,7 @@ def extract_range(raw, start, end):
                 for col_index in range(table.col_count):
                     parts = [str(grid[header][col_index] or "").strip() for header in range(header_rows)]
                     headers.append(" ".join(part for part in parts if part).replace("\n", " "))
-                grid_title = re.search(r"^\s*\d{1,2}\.\s*([^\n]+?)\s+\(\d+\)\s*$", above, re.M)
+                grid_title = re.search(r"^\s*\d{1,2}(?:-\d{1,2})?\.\s*([^\n]+?)\s+\(\d+\)\s*$", above, re.M)
                 if (grid_title and table.col_count >= 6 and re.search(r"Base\s*=\s*전체.*단위:\s*%", grid[0][0] or "", re.S)
                         and all("사례수" in re.sub(r"\s+", "", h or "") for h in grid[0][2:4])):
                     title = grid_title.group(1).strip()
@@ -1289,7 +1290,7 @@ def extract_range(raw, start, end):
                     # 기관별로 표 제목이 "[표1] 제목" 대신 "1. 제목"처럼 번호+점으로만 나오는
                     # 경우가 있다(17368 결과표). 이 경우도 놓치면 표 제목이 전부 빈 문자열이 되어
                     # 서로 다른 표의 같은 이름 열("국민의힘" 등)이 구분되지 않는다(2026-11-20).
-                    title_match = list(re.finditer(r"(?:^|\n)\s*\d{1,2}\.\s*([^\n]{2,40}?)\s*(?:\n|$)", above))
+                    title_match = list(re.finditer(r"(?:^|\n)\s*\d{1,2}(?:-\d{1,2})?\.\s*([^\n]{2,40}?)\s*(?:\n|$)", above))
                 if not title_match:
                     # 리얼미터(2026-12-04 17383): 표 위 제목이 "◈ 정당 지지도"처럼 ◈ 표시 줄로만 나온다.
                     title_match = list(re.finditer(r"^\s*◈\s*([^\n◈]{2,30}?)\s*$", above, re.M))
@@ -1303,7 +1304,7 @@ def extract_range(raw, start, end):
                     # 리서치뷰(2026-12-02 17388): 제목 "1. 이재명 대통령 직무평가 (%)"가 표 위가 아니라 표 첫 줄 첫 칸에
                     # 들어 있다(나머지 칸은 빈칸). 제목이 없으면 '긍정'↔'잘함' 같은 같은 뜻 규칙이 꺼진다. 끝의 "(%)"는 뺀다.
                     first = " ".join(str(grid[0][0] or "").split())
-                    in_cell = re.fullmatch(r"\d{1,2}\.\s*(.+?)\s*(?:\(\s*%\s*\))?", first)
+                    in_cell = re.fullmatch(r"\d{1,2}(?:-\d{1,2})?\.\s*(.+?)\s*(?:\(\s*%\s*\))?", first)
                     if in_cell and not any(str(c or "").strip() for c in grid[0][1:]):
                         table_title = in_cell.group(1).strip()
                 label_columns = 2 if table.col_count >= 4 else 1

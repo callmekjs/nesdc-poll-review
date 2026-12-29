@@ -30,6 +30,12 @@ function glossMask(text) {
   return mask;
 }
 
+// 호환용 한자(U+F900~FAFF: 겉모양은 같지만 번호가 다른 '李' 등)를 보통 한자로(2026-12-29 담당자 의견 17427 충청일보 "李지지율 34.2%" 회색:
+// 기사의 李가 U+F9E1이라 '李 지지율' 규칙이 못 알아봄). 한 글자가 한 글자로 바뀔 때만 바꿔 글자 위치는 그대로다.
+export function unifyCompatChars(text) {
+  return String(text ?? "").replace(/[\uF900-\uFAFF]/g, ch => { const n = ch.normalize("NFKC"); return n.length === 1 ? n : ch; });
+}
+
 export function squeeze(value) {
   const text = String(value ?? "");
   const mask = text.includes("(") ? glossMask(text) : null;
@@ -212,7 +218,20 @@ const REGION_PART_ALIASES = {
 
 function regionForms(label) {
   // 한길리서치 줄 '충청권'·'호남권'·'강원/제주권'(2026-12-23 QA): 끝의 '권'을 떼고 본다(기사는 "▲충청 39.9%", "▲호남 50.7%").
-  const parts = String(label).split(/[\s/·ㆍ・,]+/).filter(Boolean).map(p => REGION_NAMES.includes(p) ? p : p.replace(/권$/, ""));
+  let parts = String(label).split(/[\s/·ㆍ・,]+/).filter(Boolean).map(p => REGION_NAMES.includes(p) ? p : p.replace(/권$/, ""));
+  // 가운뎃점을 지운 줄 이름("부산울산경남"·"대전세종충청", 칸 찾기 규칙이 squeeze로 붙여 넘김 — 2026-12-29 충청일보 17427: 그래서 부울경·경인
+  // 별명이 안 만들어졌음)은 앞에서부터 가장 긴 지역 이름으로 나눠 본다.
+  if (parts.length === 1 && !REGION_NAMES.includes(parts[0])) {
+    const split = [];
+    let rest = parts[0];
+    while (rest) {
+      const name = [...REGION_NAMES].sort((a, b) => b.length - a.length).find(n => rest.startsWith(n));
+      if (!name) break;
+      split.push(name);
+      rest = rest.slice(name.length);
+    }
+    if (!rest && split.length > 1) parts = split;
+  }
   if (!parts.length || parts.length > 6 || !parts.every(p => REGION_NAMES.includes(p))) return null;
   const options = parts.map(p => [p, ...(REGION_PART_ALIASES[p] || [])]);
   const forms = new Set();
@@ -232,6 +251,9 @@ function regionForms(label) {
   if (parts.includes("대구") && parts.includes("경북")) ["TK", "대구경북"].forEach(f => forms.add(f));
   if (parts.includes("부산") && parts.includes("경남")) ["PK", "부울경", "부산울산경남"].forEach(f => forms.add(f));
   if (parts.includes("대전") && parts.includes("세종")) forms.add("충청");
+  // "경인권(61.8%), 충청권(64.7%)"(2026-12-29 담당자 의견 17427 충청일보): 인천·경기 = 경인, 권역 이름 끝의 '권'도 붙여 본다.
+  if (parts.includes("인천") && parts.includes("경기")) ["경인", "경기인천"].forEach(f => forms.add(f));
+  for (const f of [...forms]) if (/^[가-힣]{2,6}$/.test(f) && !/권$/.test(f)) forms.add(f + "권");
   return [...forms];
 }
 
@@ -1569,6 +1591,13 @@ function compareOneNumber(number, i, env) {
     if (field === "sample" || field === "margin") {
       const lead = articleText.slice(sentence.start, number.index);
       const SUBGROUP_COUNT = /(?:지지층|지지자|[가-힣]{1,6}층)\s*(?:의\s*)?(?:조사\s*)?(?:응답자|표본|사례\s*수?)/;
+      // "이 대통령을 긍정적으로 평가한 응답자 345명에게 이유를 물은 결과"(2026-12-29 담당자 의견 17427 위키트리): 앞 질문에 어떻게 답한 사람만
+      // 따로 물은 질문의 응답자 수다. 전체 표본(1002명)과 비교하면 거짓 빨강 — 그 질문 표의 사례수와 따로 대조한다(groupcounts.mjs checkAskedCounts).
+      const ASKED_SUBSET = /(?:평가|응답|답|꼽|선택|지지|찬성|반대|동의|반대|투표)(?:한|했던|하는|했다고\s*답한|한다고\s*답한)\s*(?:응답자|사람|이들|유권자|국민|층)들?\s*(?:\(\s*)?$/;
+      if (field === "sample" && number.value !== registeredSample && ASKED_SUBSET.test(lead)) {
+        return push({ item: "기사 수치(집단 사람 수)", comparisonReason: "asked_subset",
+          detail: `앞 질문에 어떻게 답한 사람에게만 따로 물은 질문의 응답자 수로 보입니다. 전체 표본(${registeredSample ?? "?"}명)과 비교하지 않았습니다. 직접 확인하세요.` });
+      }
       if (field === "sample" && number.value !== registeredSample && SUBGROUP_COUNT.test(lead)) {
         return push({ item: "기사 수치(집단 사람 수)", comparisonReason: "unresolved_cell",
           detail: `한 집단의 응답자 수로 보입니다. 전체 표본(${registeredSample ?? "?"}명)과 비교하지 않았습니다. 직접 확인하세요.` });
