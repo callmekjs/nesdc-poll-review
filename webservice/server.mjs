@@ -323,7 +323,31 @@ async function captureUrl(url) {
     const readMeta = () => page.evaluate(() => ({ title: document.title || "",
       ogTitle: document.querySelector('meta[property="og:title"]')?.content || "",
       outlet: document.querySelector('meta[property="og:site_name"]')?.content || "",
-      published_at: document.querySelector('meta[property="article:published_time"]')?.content || "" }));
+      // 공표일시(2026-12-29 담당자 "가끔 F 공표일시가 안 나옴"): 사이트마다 날짜를 두는 곳이 달라 차례로 본다 — ① 날짜 태그 여러 이름
+      // ② 페이지 속 기계용 정보(JSON-LD datePublished) ③ 본문의 '입력·등록 2026.12.07 08:38' 줄 또는 제목 바로 뒤 날짜(lib/sheetrow.mjs publishedDate).
+      published_at: (() => {
+        for (const sel of ['meta[property="article:published_time"]', 'meta[name="article:published_time"]', 'meta[property="og:article:published_time"]',
+          'meta[name="published_date"]', 'meta[property="published_date"]', 'meta[name="pubdate"]', 'meta[name="pubDate"]', 'meta[property="article:published"]',
+          'meta[property="og:regDate"]', 'meta[itemprop="datePublished"]', 'meta[name="date"]', 'meta[name="dc.date.issued"]', 'time[itemprop="datePublished"]']) {
+          const el = document.querySelector(sel), v = el?.content || el?.getAttribute?.("datetime") || "";
+          if (v) return v;
+        }
+        for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+          try {
+            const walk = x => !x || typeof x !== "object" ? "" : Array.isArray(x) ? x.map(walk).find(Boolean) || "" : x.datePublished || walk(x["@graph"]) || "";
+            const v = walk(JSON.parse(script.textContent)); if (v) return String(v);
+          } catch {}
+        }
+        return "";
+      })(),
+      published_text: (() => {
+        const body = (document.body?.innerText || "").replace(/\s+/g, " ");
+        const labeled = /(?:기사\s*입력|입력|등록일?|승인|게재일?|발행일?|작성일?|송고)\s*[:：]?\s*20\d\d\s*[.\-/년]\s*\d{1,2}\s*[.\-/월]\s*\d{1,2}[^가-힣]{0,12}/.exec(body);
+        if (labeled) return labeled[0];
+        const head = (document.querySelector("h1")?.innerText || document.querySelector('meta[property="og:title"]')?.content || "").replace(/\s+/g, " ").trim().slice(0, 20);
+        const at = head ? body.indexOf(head) : -1;
+        return at >= 0 ? body.slice(at, at + 400) : "";
+      })() }));
     let meta = await readMeta();
     // 본문 대신 메뉴·기사 목록을 읽었으면(2026-12-18 허프포스트 '인기기사', lib/articletext.mjs bodyLooksWrong) 본문이 그려질 때까지
     // 잠깐 기다려 한 번 더 읽는다. 그래도 아니면 엉뚱한 글로 검토하지 않고 붙여넣기를 안내한다.
@@ -347,7 +371,7 @@ async function captureUrl(url) {
     const imageFiles = await collectArticleImages(foundImages, imageResponses).catch(error => { logError("article-images", error, { url }); return Object.assign([], { missed: foundImages.length }); });
     // 그림 확대는 그림마다 따로 빈 페이지에서 하므로 동시에 한다(2026-11-27 속도).
     await Promise.all(imageFiles.map(async file => { file.aiRaw = await enlargeForAi(context, file); }));
-    return { text, imageFiles, title: meta.title, outlet: meta.outlet, published_at: meta.published_at, ...(imageFiles.missed ? { imagesMissed: imageFiles.missed } : {}) };
+    return { text, imageFiles, title: meta.title, outlet: meta.outlet, published_at: meta.published_at, published_text: meta.published_text, ...(imageFiles.missed ? { imagesMissed: imageFiles.missed } : {}) };
   } finally { await context.close().catch(() => {}); }
 }
 

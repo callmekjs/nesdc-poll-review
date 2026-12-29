@@ -14,8 +14,35 @@ const ORDER = "ABCDEFGHIKLVMNOWPQ";
 const MISSING = new Set(["누락 의심", "내용 불일치"]);
 
 // 한국 시간 날짜(YYYY-MM-DD)
+// 사이트마다 다른 날짜 모양을 Date가 읽을 수 있게 고친다(2026-12-29): '2026-12-04T10:52:35.0030000'(노컷: 소수점 7자리·시간대 없음),
+// '2026.12.07 08:48:44', '2026년 12월 7일', 'Wed Dec 16 09:35:01 KST 2026'. 시간대가 없으면 한국 시간으로 본다.
+export function normalizeDate(value) {
+  let v = String(value ?? "").trim();
+  if (!v) return "";
+  v = v.replace(/\bKST\b/, "+0900");
+  const m = /^(20\d\d)\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})\s*일?(?:[\sT]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?/.exec(v);
+  if (m) {
+    const [, y, mo, d, h = "00", mi = "00", sec = "00", tz] = m;
+    return `${y}-${mo.padStart(2, "0")}-${d.padStart(2, "0")}T${h.padStart(2, "0")}:${mi}:${sec}${tz ? (tz === "Z" ? "Z" : tz.replace(/^([+-]\d{2})(\d{2})$/, "$1:$2")) : "+09:00"}`;
+  }
+  return v;
+}
+/** 본문 속 날짜: '입력·등록 …' 줄이 있으면 그것, 없으면(제목 바로 뒤 글을 받았을 때) 첫 날짜. */
+export function dateInText(text, { labeledOnly = false } = {}) {
+  const t = String(text || "").replace(/\s+/g, " ");
+  const DATE = "20\\d\\d\\s*[.\\-/년]\\s*\\d{1,2}\\s*[.\\-/월]\\s*\\d{1,2}(?:\\s*일)?(?:\\s+\\d{1,2}:\\d{2}(?::\\d{2})?)?";
+  const labeled = new RegExp(`(?:기사\\s*입력|입력|등록일?|승인|게재일?|발행일?|작성일?|송고)\\s*[:：]?\\s*(${DATE})`).exec(t);
+  if (labeled) return labeled[1];
+  if (labeledOnly) return "";
+  return new RegExp(DATE).exec(t)?.[0] || "";
+}
+/** 기사 공표일시(YYYY-MM-DD): 날짜 태그 → 페이지 본문 날짜 줄 → 검토 본문의 '입력·등록' 줄(붙여 넣은 기사 포함). */
+export function publishedDate(article = {}) {
+  return koreaDate(article.published_at) || koreaDate(dateInText(article.published_text)) || koreaDate(dateInText(article.text, { labeledOnly: true }));
+}
+
 export function koreaDate(value) {
-  const time = value ? new Date(value) : null;
+  const time = value ? new Date(normalizeDate(value)) : null;
   if (!time || Number.isNaN(time.getTime())) return "";
   return new Date(time.getTime() + 9 * 3600e3).toISOString().slice(0, 10);
 }
@@ -61,7 +88,7 @@ export function sheetRow(results, { now = new Date() } = {}) {
     url: String(article.url || "").trim(),
     checker: SHEET_CHECKER,
     outlet: String(article.outlet || "").trim(),
-    published: koreaDate(article.published_at),
+    published: publishedDate(article),
     processed: koreaDate(now),
     codes: [...codes].sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b)).join(", "),
     note: list.some(r => r.kind === "initial") ? "최초" : "",
