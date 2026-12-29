@@ -1,6 +1,6 @@
 // 구글 시트 '공표' 탭에 적을 한 줄 만들기 (2026-12-22 담당자 결정).
 // - 시트는 동료와 함께 쓰는 실무 기록부다. 이 파일은 '미리보기 한 줄'만 만든다. 실제로 쓰는 것은 담당자가 [기록] 단추를 눌렀을 때뿐이다.
-// - 칸: A 비움 · B 기사 제목 · C URL · D 확인자(김주석) · E 언론사 · F 공표일시 · G 처리일시 · H 등록번호(담당자가 직접 씀, 비움) · I 미비사항 · J 비고("최초")
+// - 칸: A 비움 · B 기사 제목 · C URL · D 확인자(김주석) · E 언론사 · F 공표일시 · G 처리일시 · H 등록번호(검토한 조사 번호를 미리 채움, 담당자가 고칠 수 있음 — 2026-12-29) · I 미비사항 · J 비고("최초")
 // - 미비사항 코드는 시트 '코드표' 탭: 확정(누락·불일치·숫자 빨강)만 적고 회색은 적지 않는다.
 
 export const SHEET_CHECKER = "김주석";
@@ -56,6 +56,8 @@ export function sheetRow(results, { now = new Date() } = {}) {
   const article = main.article || {};
   const codes = new Set();
   for (const result of list) for (const code of reviewCodes(result)) codes.add(code);
+  // 등록번호(2026-12-29 담당자: 직접 쓸 수 있게 + 자동으로 시트에): 여러 조사 기사는 시트 관례대로 "17409, 17410"
+  const numbers = [...new Set(list.map(r => String(r.registration_number || "").trim()).filter(Boolean))];
   return {
     title: cleanTitle(article.title, article.outlet),
     url: String(article.url || "").trim(),
@@ -63,6 +65,7 @@ export function sheetRow(results, { now = new Date() } = {}) {
     outlet: String(article.outlet || "").trim(),
     published: koreaDate(article.published_at),
     processed: koreaDate(now),
+    registration: numbers.join(", "),
     codes: [...codes].sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b)).join(", "),
     note: list.some(r => r.kind === "initial") ? "최초" : "",
   };
@@ -71,7 +74,7 @@ export function sheetRow(results, { now = new Date() } = {}) {
 // 담당자가 고친 값 점검. 문제 있으면 이유 글, 없으면 정리된 줄.
 export function checkSheetRow(input) {
   const row = {};
-  for (const key of ["title", "url", "checker", "outlet", "published", "processed", "codes", "note"])
+  for (const key of ["title", "url", "checker", "outlet", "published", "processed", "registration", "codes", "note"])
     row[key] = String(input?.[key] ?? "").replace(/[\r\n\t]+/g, " ").trim().slice(0, key === "url" ? 1000 : 300);
   if (!row.title) return { error: "기사 제목이 비어 있습니다." };
   if (!/^https?:\/\//i.test(row.url)) return { error: "기사 URL이 올바르지 않습니다." };

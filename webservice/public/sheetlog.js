@@ -10,6 +10,7 @@ const SHEET_FIELDS = {
   outlet: 'sheetOutlet',
   published: 'sheetPublished',
   processed: 'sheetProcessed',
+  registration: 'sheetRegistration',
   codes: 'sheetCodes',
   note: 'sheetNote'
 };
@@ -53,14 +54,17 @@ function showWritten(where, reviewId, out) {
     where.innerHTML = red(out.error || '기록하지 못했습니다.');
     return;
   }
+  const missed = out.registrationMissed
+    ? ' ' + red('※ 등록번호(H열)는 들어가지 않았습니다 — 시트의 Apps Script를 새 코드로 바꿔야 합니다. 이번 줄은 시트에서 직접 적어 주세요.')
+    : '';
   if (!out.already) {
-    where.innerHTML = okText(`시트 ${out.sheetRow}번째 줄에 기록함`);
+    where.innerHTML = okText(`시트 ${out.sheetRow}번째 줄에 기록함`) + missed;
     return;
   }
   where.innerHTML =
     red(
       `시트 ${out.sheetRow}번째 줄에 기록했는데 A열에 '${out.already}'이(가) 떴습니다 — 이미 ${out.already} 님이 검토한 공표입니다.`
-    ) + ' ';
+    ) + missed + ' ';
   where.appendChild(removeButton(reviewId, out.sheetRow, out.already, where));
 }
 
@@ -97,7 +101,7 @@ window.sheetButton = function (box, reviewId) {
       const row = data.row;
       if (
         !confirm(
-          `구글 시트 '공표' 탭에 이 내용을 기록할까요?\n\n제목: ${row.title}\n언론사: ${row.outlet || '(빈칸)'} · 공표 ${row.published || '(빈칸)'} · 처리 ${row.processed}\n확인자: ${row.checker}\n미비사항: ${row.codes || '(없음)'} · 비고: ${row.note || '(빈칸)'}${data.checkError ? `\n\n※ 시트에 이미 있는지 확인하지 못했습니다: ${data.checkError}` : ''}\n\n고칠 칸이 있으면 [취소]하고 [결과 열기] 화면의 [구글 시트에 작성]에서 고쳐 쓰세요.`
+          `구글 시트 '공표' 탭에 이 내용을 기록할까요?\n\n제목: ${row.title}\n언론사: ${row.outlet || '(빈칸)'} · 공표 ${row.published || '(빈칸)'} · 처리 ${row.processed}\n확인자: ${row.checker} · 등록번호: ${row.registration || '(빈칸)'}\n미비사항: ${row.codes || '(없음)'} · 비고: ${row.note || '(빈칸)'}${data.checkError ? `\n\n※ 시트에 이미 있는지 확인하지 못했습니다: ${data.checkError}` : ''}\n\n고칠 칸이 있으면 [취소]하고 [결과 열기] 화면의 [구글 시트에 작성]에서 고쳐 쓰세요.`
         )
       ) {
         state.textContent = '';
@@ -153,7 +157,7 @@ $('sheetWrite').onclick = async () => {
   const row = Object.fromEntries(Object.entries(SHEET_FIELDS).map(([key, el]) => [key, $(el).value.trim()]));
   if (
     !confirm(
-      `구글 시트 '공표' 탭에 이 내용을 기록할까요?\n\n제목: ${row.title}\n언론사: ${row.outlet} · 공표 ${row.published || '(빈칸)'} · 처리 ${row.processed}\n확인자: ${row.checker}\n미비사항: ${row.codes || '(없음)'} · 비고: ${row.note || '(빈칸)'}\n\n동료가 쓰고 있는 줄 아래 빈 줄에 쓰고, 등록번호(H)는 비워 둡니다.`
+      `구글 시트 '공표' 탭에 이 내용을 기록할까요?\n\n제목: ${row.title}\n언론사: ${row.outlet} · 공표 ${row.published || '(빈칸)'} · 처리 ${row.processed}\n확인자: ${row.checker} · 등록번호: ${row.registration || '(빈칸)'}\n미비사항: ${row.codes || '(없음)'} · 비고: ${row.note || '(빈칸)'}\n\n동료가 쓰고 있는 줄 아래 빈 줄에 씁니다.`
     )
   )
     return;
