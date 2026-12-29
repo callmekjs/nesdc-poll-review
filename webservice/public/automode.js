@@ -90,7 +90,7 @@ async function mapThree(items, work) {
     else if ($('autoRows').children.length) $('autoPanel').hidden = false;
     $('modeHelp').textContent =
       mode === 'auto'
-        ? '자동 모드(시험판): 등록현황·질문지(결과통계표는 선택)만 올리면(조사 여러 개면 조사마다 한 쌍씩 — 조사별로 기사를 찾아 합치고, 여러 조사가 함께 나온 기사는 조사들을 함께 검토), 네이버 뉴스 목록으로 인용 기사를(네이버가 못 찾을 때만 AI 검색), AI로 최초 공표 글을 찾습니다. 찾은 기사 목록에서 검토할 기사를 골라 [고른 기사 검토]를 누르면 고른 기사만 한 건씩 검토합니다(이미 검토한 기사는 저장된 결과를 바로 보여 줌). [AI로 회색 숫자도 확인]을 켜면 반자동과 똑같이 AI까지 검토하고(회색이 줄어듦), 끄면 규칙만으로 빨리 검토한 뒤 필요한 기사만 [AI 확인]을 누릅니다. 찾은 기사가 이 조사 기사가 맞는지는 꼭 확인하세요. 제목·요약에 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율이 없는 기사는 목록 맨 뒤에 "주제 확인 필요"로 둡니다.'
+        ? '자동 모드(시험판): 등록현황·질문지(결과통계표는 선택)만 올리면(조사 여러 개면 조사마다 한 쌍씩 — 조사별로 기사를 찾아 합치고, 여러 조사가 함께 나온 기사는 조사들을 함께 검토), 네이버 뉴스 목록으로 인용 기사를(네이버가 못 찾을 때만 AI 검색), AI로 최초 공표 글을 찾습니다. 찾은 기사 목록에서 검토할 기사를 골라 [고른 기사 검토]를 누르면 고른 기사만 한 건씩 검토합니다(이미 검토한 기사는 저장된 결과를 바로 보여 줌). [AI로 회색 숫자도 확인]을 켜면 반자동과 똑같이 AI까지 검토하고(회색이 줄어듦), 끄면 규칙만으로 빨리 검토한 뒤 필요한 기사만 [AI 확인]을 누릅니다. 찾은 기사가 이 조사 기사가 맞는지는 꼭 확인하세요. 제목·요약에 정당 지지도·차기 대선 후보·차기 총선이 없는 기사는 목록 맨 뒤에 "주제 확인 필요"로 둡니다.'
         : '반자동 모드(지금 방식): 직접 찾은 기사 주소를 붙여 넣고 검토합니다.';
   }
   // 자동으로 못 읽은 기사(사이트 차단·연결 실패·본문 없음 등)는 이 단추로 바로 반자동 검토로 넘긴다(2026-12-13 담당자 요청):
@@ -319,7 +319,7 @@ async function mapThree(items, work) {
     };
     if (first.notTarget) {
       // 선거 문항 없는 기사(2026-12-29 담당자 결정): 모니터링 대상 아님 — AI·시트 작성 단추 없음.
-      cell.innerHTML = `<span class="badge review">대상 아님 — 선거 문항 없음</span><br><span class="muted" style="font-size:11px">이미 검토함 — 기사에 정당 지지도·차기 대선·국회의원 선거·지방선거 후보 같은 선거 문항이 없어 모니터링 대상에서 뺐습니다</span>`;
+      cell.innerHTML = `<span class="badge review">대상 아님 — 선거 문항 없음</span><br><span class="muted" style="font-size:11px">이미 검토함 — 기사에 선거 문항(정당 지지도·차기 총선·차기 대선)이 없어 모니터링 대상에서 뺐습니다</span>`;
       tr.style.opacity = '0.55';
       return;
     }
@@ -412,12 +412,12 @@ async function mapThree(items, work) {
           /* 저장 결과를 못 열면 새로 검토한다 */
         }
       }
-      // 주제가 다른 기사(2026-12-16 담당자 결정: 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율 기사만 자동 검토)는 검토하지 않고 직접 확인으로.
+      // 주제가 다른 기사(2026-12-16 담당자 결정: 정당 지지도·차기 대선 후보·차기 총선 기사만 자동 검토)는 검토하지 않고 직접 확인으로.
       // 이미 구글 시트에 적힌 기사 표시(2026-12-23 담당자): 시트를 한 번 읽어 주소·제목이 같은 기사에 '시트에 있음'을 붙이고, [모두 고르기]에서 뺀다(직접 체크하면 검토 가능).
       // 기사 골라 검토(2026-12-16 담당자 요청): 담당자가 직접 고른 기사는 주제·지정일시 표시가 있어도 검토한다(목록에 미리 알려 둠).
       if (!ctx.picked && a.offTopic) {
         rowOf(k).querySelector('.autostate').innerHTML =
-          '<span class="badge review">주제 확인 필요</span><br><span class="muted" style="font-size:11px">제목·요약에 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율 내용이 없어 자동 검토하지 않았습니다 — 필요하면 직접 확인</span>';
+          '<span class="badge review">주제 확인 필요</span><br><span class="muted" style="font-size:11px">제목·요약에 정당 지지도·차기 대선 후보·차기 총선 내용이 없어 자동 검토하지 않았습니다 — 필요하면 직접 확인</span>';
         semiButton(rowOf(k), a);
         continue;
       }
@@ -508,7 +508,7 @@ async function mapThree(items, work) {
             ? '<br><span class="muted">표본 수는 기사에 없음</span>'
             : '';
         cell.innerHTML = data.notTarget
-          ? '<span class="badge review">대상 아님 — 선거 문항 없음</span><br><span class="muted" style="font-size:11px">정당 지지도·차기 대선·국회의원 선거·지방선거 후보 같은 선거 문항이 기사에 없어 모니터링 대상에서 뺐습니다(AI·시트 작성 안 함). 결과 열기로 내용은 볼 수 있습니다.</span>'
+          ? '<span class="badge review">대상 아님 — 선거 문항 없음</span><br><span class="muted" style="font-size:11px">선거 문항(정당 지지도·차기 총선·차기 대선)이 기사에 없어 모니터링 대상에서 뺐습니다(AI·시트 작성 안 함). 결과 열기로 내용은 볼 수 있습니다.</span>'
           : `${badges(c)} ${data.ai?.reason === 'rules_only' ? '<span class="muted" style="font-size:11px">규칙만</span>' : '<span class="aichip">AI 확인함</span>'}${c.detail}${doubt}`;
         if (data.notTarget) { tr.style.opacity = '0.55'; const box = tr.querySelector('input[type=checkbox]'); if (box) box.checked = false; }
         tr.querySelector('.autoopen').innerHTML = `<button type="button">결과 열기</button>`;
@@ -767,7 +767,7 @@ async function mapThree(items, work) {
         list
           .map((found, s) => factsLine(found, many ? `<b>조사 ${s + 1}</b> · ` : ''))
           .join('<hr style="border:0;border-top:1px solid #ddd;margin:6px 0">') +
-        `<br><span class="muted">${many ? `조사 ${surveys.length}개 합쳐 기사 ${articles.length}건(같은 기사는 한 번만, 여러 조사가 함께 찾은 기사는 그 조사들을 함께 검토) · ` : ''}${articles.some(a => a.offTopic) ? `주제(정당 지지도·차기 대선 후보·차기 총선·대통령 지지율)가 안 보이는 기사 ${articles.filter(a => a.offTopic).length}건은 맨 뒤 · ` : ''}검토할 기사를 골라 주세요(한 번에 최대 ${reviewLimit}건 — 넘으면 [남은 기사 이어서 검토] 단추로, 기사 찾기를 다시 하지 않음)</span>`;
+        `<br><span class="muted">${many ? `조사 ${surveys.length}개 합쳐 기사 ${articles.length}건(같은 기사는 한 번만, 여러 조사가 함께 찾은 기사는 그 조사들을 함께 검토) · ` : ''}${articles.some(a => a.offTopic) ? `주제(정당 지지도·차기 대선 후보·차기 총선)가 안 보이는 기사 ${articles.filter(a => a.offTopic).length}건은 맨 뒤 · ` : ''}검토할 기사를 골라 주세요(한 번에 최대 ${reviewLimit}건 — 넘으면 [남은 기사 이어서 검토] 단추로, 기사 찾기를 다시 하지 않음)</span>`;
       const anyReviewed = list.some(x => x.alreadyReviewed);
       // 이미 검토한 기사는 목록에서 빠진다(2026-12-14 담당자 결정). 몇 건이 빠졌는지 목록 바로 위에 크게 알린다(2026-12-16: '하나도 못 찾았다'로 보임).
       {
@@ -820,7 +820,7 @@ async function mapThree(items, work) {
           } catch {}
         }
         cell.innerHTML = a.offTopic
-          ? '<span class="badge review">주제 확인 필요</span><br><span class="muted" style="font-size:11px">제목·요약에 정당 지지도·차기 대선 후보·차기 총선·대통령 지지율 내용이 없음 — 고르면 검토</span>'
+          ? '<span class="badge review">주제 확인 필요</span><br><span class="muted" style="font-size:11px">제목·요약에 정당 지지도·차기 대선 후보·차기 총선 내용이 없음 — 고르면 검토</span>'
           : a.early
             ? '<span class="badge issue">지정일시 전 게재</span><br><span class="muted" style="font-size:11px">다른 조사이거나 사전 공표일 수 있음 — 고르면 검토</span>'
             : `<span class="muted">고르면 검토${a.weak ? ' (근거 약함 · AI 없이 규칙만)' : ''}</span>`;

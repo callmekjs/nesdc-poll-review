@@ -18,8 +18,6 @@ for (const text of [
   "정당 지지도는 더불어민주당 41.2%, 국민의힘 30.1%였다.",
   "차기 대선 후보 적합도에서 A 후보가 25%로 1위였다.",
   "내일이 총선이라면 어느 정당 후보에게 투표하겠느냐는 질문에 40%가 …",
-  "서울시장 후보 적합도 조사에서 A 30.2%, B 28.1%였다.",
-  "교육감 선거 지지도 조사 결과 A 후보 22% …",
 ]) assert.equal(electionItems(text).found, true, text);
 // 선거 문항 표의 칸과 맞은 초록 숫자가 있으면 낱말이 없어도 대상
 assert.equal(electionItems("조사 결과 41.2%가 응답했다. 국정 평가는 30%였다.".repeat(5), [{ status: "충족·일치", pdf: { role: "statistics", table: "정당지지도" } }]).found, true);
@@ -35,4 +33,6 @@ assert.deepEqual([electionItems(ytn).found, electionItems(ytn).decided], [false,
 assert.equal(electionItems("전남대 선배로서 그렇게 얘기하면 안 되죠. 이재명 대통령 선거법 위반 관련 법관만 15명입니다.").found, false);
 // 고지가 있어도 본문에 정당 지지도 결과가 있으면 대상
 assert.equal(electionItems("정당 지지도는 민주당 41.2%, 국민의힘 30.1%였다.\n[여론조사 고지]\n○ 정당 지지도\n조사기관: 리얼미터 의뢰기관: 아시아경제").found, true);
+// 선거 문항은 3가지뿐(12-29 담당자, 비선거 기간): 지방선거·교육감 후보는 선거 문항으로 보지 않는다.
+for (const text of ["서울시장 후보 적합도 조사에서 A 30.2%, B 28.1%였다.", "교육감 선거 지지도 조사 결과 A 후보 22% …"]) assert.equal(electionItems(text).found, false, text);
 console.log("election_items_1229 ok");
