@@ -826,6 +826,10 @@ async function mapThree(items, work) {
             : `<span class="muted">고르면 검토${a.weak ? ' (근거 약함 · AI 없이 규칙만)' : ''}</span>`;
       }
       markInSheet(articles);
+      // 선거 문항 미리 알림(2026-12-29 담당자 요청, electioncheck.js): 아직 검토하지 않은 기사의 본문만 읽어 선거 문항이 있는지 줄마다 표시.
+      window.precheckElection?.(
+        articles.map((a, k) => ({ a, tr: rowOf(k) })).filter(x => x.tr && x.tr.querySelector('.autopick')?.dataset.reviewed !== '1')
+      );
       $('autoPick').hidden = !articles.length;
       pickCount();
       $('autoRows').onchange = e => {
@@ -858,7 +862,7 @@ async function mapThree(items, work) {
       $('autoSheetCheck').onclick = () => markInSheet(lastRun?.articles, true);
       $('autoPickAll').onclick = () => {
         pickBoxes().forEach(b => {
-          if (!b.dataset.insheet) b.checked = true;
+          if (!b.dataset.insheet && !b.dataset.notTarget) b.checked = true; // 선거 문항 없는 기사(12-29)는 고르지 않음
         });
         pickCount();
       };

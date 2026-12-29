@@ -422,6 +422,25 @@ app.post("/api/check", async (req, res) => {
   } catch (error) { failRequest(req, res, error); }
 });
 
+// 선거 문항 미리 알림(2026-12-29 담당자 요청): 검토 전에 기사 본문만 읽어(AI 없음, 비용 0) 선거 문항이 있는지 알려 준다.
+// 같은 주소는 30분 동안 다시 읽지 않는다. 본문을 못 읽으면 판단하지 않음(decided=false)으로 답한다.
+const electionCache = new Map();
+app.post("/api/election-check", async (req, res) => {
+  try {
+    const pasted = typeof req.body?.text === "string" && req.body.text.trim().length >= 30 ? req.body.text.slice(0, 60000) : null;
+    if (pasted) return res.json(electionItems(unifyCompatChars(pasted), [], ""));
+    const url = safeUrl(String(req.body?.url || ""));
+    if (/\.pdf(?:$|[?#])/i.test(url)) return res.json({ found: false, words: [], decided: false, reason: "PDF 기사는 미리 확인하지 않습니다." });
+    const hit = electionCache.get(url);
+    if (hit && Date.now() - hit.at < 30 * 60_000) return res.json(await hit.promise);
+    const promise = captureUrl(url).then(captured => ({ ...electionItems(unifyCompatChars(captured.text || ""), [], captured.title || ""), title: captured.title || "" }));
+    if (electionCache.size > 300) electionCache.clear();
+    electionCache.set(url, { at: Date.now(), promise });
+    try { res.json(await promise); }
+    catch (error) { electionCache.delete(url); res.json({ found: false, words: [], decided: false, reason: `기사를 읽지 못했습니다: ${String(error.message || error).slice(0, 160)}` }); }
+  } catch (error) { failRequest(req, res, error); }
+});
+
 // 동시에 처리할 개수를 제한한다(PDF 추출은 프로세스를 띄우므로 서버 메모리를 보호한다).
 async function mapLimit(items, limit, work) {
   const results = new Array(items.length);

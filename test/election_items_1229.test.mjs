@@ -28,4 +28,11 @@ const approvalOnly = "한국갤럽이 지난 9~11일 전국 1000명에게 조사
 assert.deepEqual([electionItems(approvalOnly).found, electionItems(approvalOnly).decided], [false, true]);
 // 본문을 못 읽은 기사(목록·광고만)는 판단하지 않는다(대상으로 둠)
 assert.equal(electionItems("이슈 맨 위로").decided, false);
+// YTN 대담 녹취록(2026-12-29 상사 지적): 결과 보도 없이 끝의 '[여론조사 고지] ○ 정당 지지도 조사기관: …'만 있음 → 대상 아님.
+// "전남대 선배"(대선), "대통령 선거법"(대통령 선거)도 선거 문항이 아니다.
+const ytn = readFileSync(new URL("./fixtures/election-1229/ytn-0134_202612281346360369.txt", import.meta.url), "utf8");
+assert.deepEqual([electionItems(ytn).found, electionItems(ytn).decided], [false, true], `YTN: ${electionItems(ytn).words}`);
+assert.equal(electionItems("전남대 선배로서 그렇게 얘기하면 안 되죠. 이재명 대통령 선거법 위반 관련 법관만 15명입니다.").found, false);
+// 고지가 있어도 본문에 정당 지지도 결과가 있으면 대상
+assert.equal(electionItems("정당 지지도는 민주당 41.2%, 국민의힘 30.1%였다.\n[여론조사 고지]\n○ 정당 지지도\n조사기관: 리얼미터 의뢰기관: 아시아경제").found, true);
 console.log("election_items_1229 ok");
