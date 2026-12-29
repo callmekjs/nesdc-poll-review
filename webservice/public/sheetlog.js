@@ -64,6 +64,12 @@ function showWritten(where, reviewId, out) {
   where.appendChild(removeButton(reviewId, out.sheetRow, out.already, where));
 }
 
+// 시트에 쓰고 나면 위 자동 모드 기사 목록의 같은 기사 줄도 바로 '시트에 작성함'으로(2026-12-29 담당자). 이미 있던 줄(duplicate)도 표시.
+function listWritten(row, out) {
+  if (out.ok) window.markWrittenInList?.(row.url, out.sheetRow, row.checker, row.title);
+  else if (out.duplicate?.row) window.markWrittenInList?.(row.url, out.duplicate.row, out.duplicate.checker, row.title, true);
+}
+
 // ③ 자동 모드 결과 표의 줄마다 [시트 작성](2026-12-23 담당자: 검토가 끝나면 그 자리에서 바로 쓰게) — 내용을 확인 창에 보여 주고 [확인]을 눌러야만 쓴다
 window.sheetButton = function (box, reviewId) {
   if (!sheetOn || !box || !reviewId) return;
@@ -85,6 +91,7 @@ window.sheetButton = function (box, reviewId) {
       }
       if (data.found) {
         state.innerHTML = red(`이미 시트 ${data.found.row}번째 줄에 있음(확인자 ${data.found.checker || '?'})`);
+        window.markWrittenInList?.(data.row.url, data.found.row, data.found.checker, data.row.title, true);
         return;
       }
       const row = data.row;
@@ -100,6 +107,7 @@ window.sheetButton = function (box, reviewId) {
       state.textContent = '기록하는 중…';
       const out = await post(`/api/reviews/${reviewId}/sheet-row`, { confirmed: true, row });
       showWritten(state, reviewId, out.data);
+      listWritten(row, out.data);
       if (!out.data.ok && !out.data.duplicate) b.disabled = false;
     } catch (error) {
       state.innerHTML = red('기록하지 못했습니다: ' + error.message);
@@ -153,5 +161,6 @@ $('sheetWrite').onclick = async () => {
   $('sheetResult').textContent = '기록하는 중…';
   const { data } = await post(`/api/reviews/${id}/sheet-row`, { confirmed: true, row });
   showWritten($('sheetResult'), id, data);
+  listWritten(row, data);
   if (!data.ok) $('sheetWrite').disabled = !!data.duplicate;
 };

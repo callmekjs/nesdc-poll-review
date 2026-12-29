@@ -1,6 +1,6 @@
 // 구글 시트 '공표' 탭 기록 창구(대기 목록·작성·지우기·한 건 미리보기). 쓰기·지우기는 담당자 단추와 확인 창 뒤에만.
 // server.mjs에서 그대로 옮겨 왔다(2026-12-28 구조 나누기, 동작 변화 없음). 서버가 함께 쓰는 것(db·기록장 등)은 ctx로 받는다.
-import { sheetIndex, lookup as lookupSheet } from "../lib/sheetindex.mjs";
+import { sheetIndex, lookup as lookupSheet, forgetSheetIndex } from "../lib/sheetindex.mjs";
 import { sheetRow, checkSheetRow, sheetCounts, sheetUrlKey } from "../lib/sheetrow.mjs";
 
 export function registerSheetRoutes(app, ctx) {
@@ -49,6 +49,7 @@ async function writeSheetRow(reviewId, input) {
     return { ok: false, error: answer.error || "시트에 쓰지 못했습니다.", duplicate: answer.duplicate || null };
   }
   sheetLog({ key, review_id: reviewId, status: "written", sheet_row: answer.row, row, already: answer.already || null });
+  forgetSheetIndex();
   activity.add("server", [{ type: "sheet_row", review_id: reviewId, detail: { row: answer.row, codes: row.codes, already: answer.already || null } }]);
   return { ok: true, sheetRow: answer.row, already: answer.already || null };
 }
@@ -64,7 +65,19 @@ app.get("/api/sheet/available", (_req, res) => res.json({ on: sheetReady() }));
 // 자동 모드가 찾은 기사 중 이미 시트에 적힌 기사 찾기(2026-12-23 담당자): 시트를 링크 공개 CSV로 한 번 읽어(읽기만) 주소·제목으로 맞춘다.
 app.post("/api/sheet/lookup", async (req, res) => {
   const items = (Array.isArray(req.body?.items) ? req.body.items : []).slice(0, 2000).map(i => ({ url: String(i?.url || ""), title: String(i?.title || "") }));
-  try { const index = await sheetIndex({ fresh: req.body?.fresh === true }); res.json({ rows: index.rows, found: lookupSheet(index, items) }); }
+  try {
+    const index = await sheetIndex({ fresh: req.body?.fresh === true });
+    // 구글의 CSV 내보내기는 방금 쓴 줄이 몇 분 늦게 보일 수 있다(2026-12-29): 이 서버가 쓴 기록(sheet_log)도 함께 본다.
+    const found = lookupSheet(index, items).map((f, k) => {
+      if (f) return f;
+      const log = sheetLogged(sheetUrlKey(items[k].url));
+      if (log?.status !== "written") return null;
+      const mine = db.prepare("SELECT row_json FROM sheet_log WHERE url_key=? AND status='written' ORDER BY id DESC LIMIT 1").get(sheetUrlKey(items[k].url));
+      const row = JSON.parse(mine?.row_json || "{}");
+      return { how: "written", row: log.sheet_row, title: row.title || "", checker: row.checker || "", outlet: row.outlet || "", published: row.published || "", registration: "" };
+    });
+    res.json({ rows: index.rows, found });
+  }
   catch (error) { failRequest(req, res, error, 502); }
 });
 // 시트 기록 대기 목록: 최근 3일 검토 중 URL이 있고 아직 기록·'기록 안 함'·중복 처리하지 않은 기사(여러 조사 기사는 한 줄)

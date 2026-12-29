@@ -53,6 +53,9 @@ export function buildIndex(rows) {
   return { byUrl, byTitle, rows: rows.length - 1 };
 }
 
+// 방금 시트에 쓴 뒤에는 다음 비교 때 새로 읽게 한다
+export function forgetSheetIndex() { cache = null; }
+
 export async function sheetIndex({ fresh = false } = {}) {
   if (!fresh && cache && Date.now() - cache.at < CACHE_MS) return cache.index;
   const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/export?format=csv&gid=0`;
