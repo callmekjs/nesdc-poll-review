@@ -16,7 +16,7 @@ const f = (id, status, extra = {}) => ({ id, status, ...extra });
     f("n1", "수치 불일치", { article: { quote: "44.1%" } }), f("n2", "수치 불일치", { outsidePdf: true }), f("n3", "추가 확인 필요")] };
   const row = sheetRow(result, { now: new Date("2026-12-22T01:00:00Z") });
   assert.deepEqual(row, { title: "국힘 지지율 50% 넘어선 조사 등장…장동혁 교체론에 변수", url: article.url, checker: "김주석", outlet: "한국경제",
-    published: "2026-12-17", processed: "2026-12-22", registration: "", codes: "M, N, P, Q", note: "" });
+    published: "2026-12-17", processed: "2026-12-22", codes: "M, N, P, Q", note: "" });
 }
 // 최초 공표: 코드표 짝(피조사자 선정방법 H, 응답률 I, 무선 권고 V), 비고 "최초"
 {
@@ -28,9 +28,6 @@ const f = (id, status, extra = {}) => ({ id, status, ...extra });
 // 여러 조사 기사: 한 줄에 코드 합침, 같은 코드는 한 번
 assert.equal(sheetRow([{ kind: "citation", article, findings: [f("check-method", "누락 의심")] },
   { kind: "citation", article, findings: [f("check-method", "누락 의심"), f("check-nesdc_reference", "누락 의심")] }]).codes, "W, P");
-// 등록번호(2026-12-29 담당자): 검토한 조사 번호를 미리 채운다. 여러 조사는 "17409, 17410", 같은 번호는 한 번
-assert.equal(sheetRow([{ kind: "citation", article, registration_number: "17409", findings: [] },
-  { kind: "citation", article, registration_number: "17410", findings: [] }, { kind: "citation", article, registration_number: "17409", findings: [] }]).registration, "17409, 17410");
 assert.equal(reviewCodes({ kind: "citation", findings: [f("check-agency", "누락 의심", { scope: "other" })] }).size, 0);
 
 // 제목 꼬리·날짜
@@ -80,13 +77,11 @@ console.log("sheet_row_1222 ok");
       setValues: v => v.forEach((r, i) => { grid[row - 1 + i] ??= Array(10).fill(""); r.forEach((x, j) => grid[row - 1 + i][col - 1 + j] = x); }) }),
     deleteRow: r => grid.splice(r - 1, 1) };
   const { append } = make({ flush() {} });
-  const out = append(sheet, { title: "새 기사", url: "https://y.kr/2", checker: "김주석", outlet: "y", published: "2026-12-22", processed: "2026-12-22", registration: "17420", codes: "W", note: "최초" });
+  const out = append(sheet, { title: "새 기사", url: "https://y.kr/2", checker: "김주석", outlet: "y", published: "2026-12-22", processed: "2026-12-22", codes: "", note: "" });
   assert.equal(out.row, 4, "동료가 H열만 적은 3번째 줄 아래에 써야 함");
   assert.deepEqual(grid[2], ["", "", "", "", "", "", "", "17401", "", ""], "동료 줄은 그대로");
   assert.equal(grid[3][1], "새 기사");
-  assert.deepEqual(grid[3].slice(1, 10), ["새 기사", "https://y.kr/2", "김주석", "y", "2026-12-22", "2026-12-22", "17420", "W", "최초"], "B~J, H는 등록번호(2026-12-29)");
-  assert.equal(grid[3][0], "", "A열은 건드리지 않음");
-  assert.equal(out.registration, true, "새 코드는 H열을 쓴다고 알려 줌");
+  assert.equal(grid[3][7], "", "H열은 비움");
   assert.equal(append(sheet, { title: "또", url: "http://m.y.kr/2/", checker: "김주석" }).ok, false, "같은 기사(m.·http 차이)는 다시 안 씀");
 }
 console.log("sheet_row_1222 golden ok");

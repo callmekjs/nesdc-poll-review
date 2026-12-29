@@ -2,7 +2,7 @@
 //
 // 이 프로그램이 할 수 있는 일은 세 가지뿐입니다.
 //   1) check·checkMany : 같은 기사 URL이 이미 C열에 있는지, 그 사이트에 동료들이 쓰는 언론사 이름 찾아보기 (읽기만)
-//   2) append : 어느 열이든 글자가 있는 마지막 줄(동료가 쓰는 중인 줄 포함) 바로 아래 빈 줄에 한 줄 추가 (A열은 건드리지 않음, H 등록번호는 2026-12-29부터 씀)
+//   2) append : 어느 열이든 글자가 있는 마지막 줄(동료가 쓰는 중인 줄 포함) 바로 아래 빈 줄에 한 줄 추가 (A열·H열은 건드리지 않음)
 //   3) remove : 방금 이 프로그램이 쓴 줄인데 A열에 '먼저 검토한 사람 이름'이 뜬 경우에만, 담당자가 단추를 눌러 그 줄 하나 지우기
 //               지우기 직전에 그 줄의 URL·확인자·A열 이름을 다시 맞춰 보고 하나라도 다르면 지우지 않습니다.
 // 다른 사람이 쓴 줄을 고치거나 지우는 기능은 없습니다.
@@ -38,10 +38,11 @@ function append(sheet, r) {
   const target = lastDataRow(sheet) + 1;
   const current = sheet.getRange(target, 1, 1, Math.max(10, sheet.getLastColumn())).getDisplayValues()[0]; // 쓸 줄은 모든 열이 비어 있어야 함
   if (current.some(v => String(v).trim() !== "")) return { ok: false, error: "쓸 줄이 비어 있지 않아 멈췄습니다." };
-  sheet.getRange(target, 2, 1, 9).setValues([[r.title, r.url, r.checker, r.outlet, r.published, r.processed, r.registration || "", r.codes, r.note]]); // B~J (H 등록번호 포함)
+  sheet.getRange(target, 2, 1, 6).setValues([[r.title, r.url, r.checker, r.outlet, r.published, r.processed]]); // B~G
+  sheet.getRange(target, 9, 1, 2).setValues([[r.codes, r.note]]);                                                  // I~J (H는 비움)
   SpreadsheetApp.flush();
   const already = String(sheet.getRange(target, 1).getDisplayValue() || "").trim(); // A열: 먼저 검토한 사람 이름
-  return { ok: true, row: target, already: already || null, registration: true }; // registration: 이 코드가 H열을 쓴다는 표시(옛 코드엔 없음)
+  return { ok: true, row: target, already: already || null };
 }
 
 function remove(sheet, b) {

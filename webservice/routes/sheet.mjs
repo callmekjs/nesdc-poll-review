@@ -51,9 +51,7 @@ async function writeSheetRow(reviewId, input) {
   sheetLog({ key, review_id: reviewId, status: "written", sheet_row: answer.row, row, already: answer.already || null });
   forgetSheetIndex();
   activity.add("server", [{ type: "sheet_row", review_id: reviewId, detail: { row: answer.row, codes: row.codes, already: answer.already || null } }]);
-  // 시트에 붙은 Apps Script가 옛 코드면 H열(등록번호)을 쓰지 않는다 — 알려서 직접 적게 한다.
-  const registrationMissed = Boolean(row.registration) && answer.registration !== true;
-  return { ok: true, sheetRow: answer.row, already: answer.already || null, registrationMissed };
+  return { ok: true, sheetRow: answer.row, already: answer.already || null };
 }
 // 시트에 쓰는 것은 담당자가 [작성] 단추를 누르고 확인 창까지 눌렀을 때뿐이다(2026-12-22 담당자: "작성 버튼을 눌러야 적어야 해, 나한테 허락을 받아야").
 // 검토가 끝났다고 저절로 쓰지 않는다. 검토가 끝난 기사는 '시트 기록 대기 목록'에 쌓인다.
