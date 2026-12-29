@@ -766,6 +766,7 @@ async function showReview(data, keep = null) {
   $('inputPanel').classList.add('collapsed');
   if (!keep) $('comparePanel').scrollIntoView();
   $('summary').innerHTML =
+    (data.notTarget ? `<span class="nostats" style="font-weight:bold">⛔ 모니터링 대상 아님(선거 문항 없음) — ${esc(data.notTarget.reason)} 시트에도 쓰지 않습니다.</span>` : '') +
     `<span>등록번호 ${esc(data.registration_number || '미확인')}</span><span>${data.kind === 'initial' ? '최초 공표·보도' : '인용 공표·보도'}</span><span>${esc(data.article.title || data.article.url || '기사')}</span><span>수집 ${esc(new Date(data.created_at).toLocaleString())}</span>${data.pdfHealth && !data.pdfHealth.ok ? `<span class="nostats" title="${esc(data.pdfHealth.problems.map(p => p.text).join(' '))}">⚠ 이 결과통계표는 표를 제대로 읽지 못한 것 같습니다. 회색이 많을 수 있습니다. 개선 요청을 자동으로 남겼습니다.</span>` : ''}${data.ai?.budget ? `<span class="nostats">⚠ ${esc(data.ai.budget.note || '오늘 AI 비용 상한에 닿아 규칙만 검토했습니다.')}</span>` : ''}${data.article?.imagesMissed ? `<span class="nostats">⚠ 기사 그림 ${data.article.imagesMissed}개를 받아 오지 못했습니다. 그 그림 속 숫자는 확인하지 않았으니 원본 사이트에서 직접 보세요.</span>` : ''}${data.pdfs.statistics ? '' : data.answerSheets?.length ? `<span class="nostats">결과통계표 없이 검토 · 결과 수치(%)는 정답지 ${data.answerSheets.length}개와 대조${data.ai.answerCheck?.state === 'used' ? ` (초록 ${data.ai.answerCheck.confirmed} · 빨강 ${data.ai.answerCheck.mismatched} · 나머지는 회색)` : data.ai.answerCheck?.state === 'unavailable' ? ' (AI 대조 실패 — 회색으로 둠)' : ''}</span>` : '<span class="nostats">결과통계표 없이 검토 · 결과 수치(%)는 자동 대조하지 않음</span>'}`;
   {
     const option = $('pdfRole').querySelector('option[value=statistics]');
@@ -787,6 +788,8 @@ async function showReview(data, keep = null) {
       ? `AI ${data.ai.model}: 확인하는 중입니다. 지금 보이는 것은 프로그램 판정이며, AI 확인이 끝나면 자동으로 바뀝니다(그동안 수정·의견 저장은 잠시 막힘).`
       : (data.ai.state === 'used'
           ? `AI ${data.ai.model}: 원문으로 재확인한 근거 후보 ${data.ai.suggestions.length}개`
+          : data.ai.reason === 'not_target'
+            ? 'AI: 선거 문항이 없는 기사(모니터링 대상 아님)라 하지 않았습니다(비용 0).'
           : data.ai.budget
             ? 'AI: 오늘 비용 상한에 닿아 하지 않았습니다(규칙 판정은 그대로).'
             : data.ai.state === 'skipped'

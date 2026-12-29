@@ -118,7 +118,8 @@ window.sheetButton = function (box, reviewId) {
 };
 
 window.showSheetBox = function () {
-  $('sheetBox').hidden = !current || !sheetOn;
+  // 선거 문항이 없어 모니터링 대상이 아닌 기사(2026-12-29 담당자 결정)는 시트에 쓰지 않는다.
+  $('sheetBox').hidden = !current || !sheetOn || !!current.notTarget;
   $('sheetForm').hidden = true;
   $('sheetResult').textContent = '';
   $('sheetOpen').disabled = !!current?.preview;

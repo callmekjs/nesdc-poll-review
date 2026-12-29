@@ -317,6 +317,12 @@ async function mapThree(items, work) {
       await showReview(x?.ok ? await x.json() : first);
       $('comparePanel').scrollIntoView({ block: 'start' });
     };
+    if (first.notTarget) {
+      // 선거 문항 없는 기사(2026-12-29 담당자 결정): 모니터링 대상 아님 — AI·시트 작성 단추 없음.
+      cell.innerHTML = `<span class="badge review">대상 아님 — 선거 문항 없음</span><br><span class="muted" style="font-size:11px">이미 검토함 — 기사에 정당 지지도·차기 대선·국회의원 선거·지방선거 후보 같은 선거 문항이 없어 모니터링 대상에서 뺐습니다</span>`;
+      tr.style.opacity = '0.55';
+      return;
+    }
     window.sheetButton?.(tr.querySelector('.autoopen'), openId || first.id);
     if (rulesOnly) aiButton(tr, rulesOnly, cell, '', model);
   }
@@ -501,14 +507,17 @@ async function mapThree(items, work) {
           : !h.sample
             ? '<br><span class="muted">표본 수는 기사에 없음</span>'
             : '';
-        cell.innerHTML = `${badges(c)} ${data.ai?.reason === 'rules_only' ? '<span class="muted" style="font-size:11px">규칙만</span>' : '<span class="aichip">AI 확인함</span>'}${c.detail}${doubt}`;
+        cell.innerHTML = data.notTarget
+          ? '<span class="badge review">대상 아님 — 선거 문항 없음</span><br><span class="muted" style="font-size:11px">정당 지지도·차기 대선·국회의원 선거·지방선거 후보 같은 선거 문항이 기사에 없어 모니터링 대상에서 뺐습니다(AI·시트 작성 안 함). 결과 열기로 내용은 볼 수 있습니다.</span>'
+          : `${badges(c)} ${data.ai?.reason === 'rules_only' ? '<span class="muted" style="font-size:11px">규칙만</span>' : '<span class="aichip">AI 확인함</span>'}${c.detail}${doubt}`;
+        if (data.notTarget) { tr.style.opacity = '0.55'; const box = tr.querySelector('input[type=checkbox]'); if (box) box.checked = false; }
         tr.querySelector('.autoopen').innerHTML = `<button type="button">결과 열기</button>`;
         tr.querySelector('.autoopen button').onclick = async () => {
           const x = await fetch('/api/reviews/' + (c.openId || data.id));
           await showReview(await x.json());
           $('comparePanel').scrollIntoView({ block: 'start' });
         };
-        window.sheetButton?.(tr.querySelector('.autoopen'), c.openId || data.id);
+        if (!data.notTarget) window.sheetButton?.(tr.querySelector('.autoopen'), c.openId || data.id);
         if (data.ai?.reason === 'rules_only') aiButton(tr, data.id, cell, doubt, model);
         done++;
       } catch (error) {

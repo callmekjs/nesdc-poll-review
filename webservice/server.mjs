@@ -1,5 +1,6 @@
 import "./lib/env.mjs";
 import { unifyCompatChars } from "./lib/numbers.mjs";
+import { electionItems, NOT_TARGET_REASON } from "./lib/electionitems.mjs";
 import express from "express";
 import { launchBrowser } from "./lib/browser.mjs";
 import { assertPublicUrl, guardedGoto } from "./lib/urlguard.mjs";
@@ -493,11 +494,16 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   // 담당자가 [AI 확인]을 누른 기사에만 돌린다(POST /api/reviews/:id/ai). 빨강은 원래 규칙이 정하므로 그대로이고, AI 초록만 나중에 붙는다.
   // 최초 공표 기사와 비교(2026-12-16) 1단계는 규칙만 검토에서도 한다(무료).
   const initialLeft = compareInitialRules(findings, article.text, initial);
+  // 선거 문항이 없는 기사(2026-12-29 담당자 결정, lib/electionitems.mjs): 대통령 국정수행 평가·정책 찬반만 다룬 기사는 모니터링 대상이 아니다.
+  // 규칙 판정은 그대로 보여 주되 AI는 돌리지 않는다(비용 0). 본문을 못 읽어 판단할 수 없으면(decided=false) 대상으로 둔다.
+  const election = electionItems(article.text, findings, article.title);
+  const notTarget = election.decided && !election.found ? { reason: NOT_TARGET_REASON } : null;
+  if (notTarget) useAi = false;
   // 회색 원인 이름표(2026-12-17, lib/graycause.mjs): 판정은 바꾸지 않고, 회색 숫자마다 막힌 단계·이유만 붙인다.
   if (!useAi) {
     guardForeignBlocks(findings, article.text, pdfs);
     labelGrayCauses(findings, { statistics: pdfs.statistics, articleText: article.text, aiUsed: false });
-    return { article, findings, ai: { state: "skipped", reason: "rules_only", model: null, suggestions: [] }, initialArticle: finishInitial(findings, initial, initialLeft, null) };
+    return { article, findings, ai: { state: "skipped", reason: notTarget ? "not_target" : "rules_only", model: null, suggestions: [] }, initialArticle: finishInitial(findings, initial, initialLeft, null), notTarget };
   }
   // 근거 찾기 AI(질문지·등록현황 구절)는 숫자 판정이나 AI 쪽 읽기 결과를 쓰지 않으므로 쪽 읽기와 동시에 시작한다(2026-11-27 속도).
   // 칸 고르기·그림 숫자 AI는 쪽 읽기로 늘어난 칸을 함께 보므로 쪽 읽기가 끝난 뒤에 시작한다(판정이 바뀌지 않게).
@@ -595,7 +601,7 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   // 다른 조사·지난 회차를 설명하는 괄호 속 숫자(lib/foreignblock.mjs): AI까지 끝난 뒤 초록·빨강을 거둬 연보라로(2026-12-23 QA).
   guardForeignBlocks(findings, article.text, pdfs);
   labelGrayCauses(findings, { statistics: pdfs.statistics, articleText: article.text, aiUsed: ai?.numberCheck?.state === "used" });
-  return { article, findings, ai, initialArticle: finishInitial(findings, initial, initialLeft, initialCheck) };
+  return { article, findings, ai, initialArticle: finishInitial(findings, initial, initialLeft, initialCheck), notTarget: null };
 }
 
 // 검토 화면의 'AI 모델' 선택 칸 목록.
@@ -721,6 +727,8 @@ app.post("/api/reviews", async (req, res) => {
     const reviewed = await withModel(aiModel, () => mapLimit(surveyPdfs, SURVEY_LANES, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, statisticsFile: surveyFiles[k].statistics, profile: profiles[k],
       siblings: profiles.filter((_, other) => other !== k), kind, wirelessPercentage, priorCases, timed,
       onPreview: k === 0 && progressId ? onPreview : null, useAi, initial: initials[k] })));
+    // 모니터링 대상 아님은 기사 단위: 조사 하나라도 선거 문항 표와 맞은 숫자가 있으면 모두 대상으로 두고, AI를 건너뛴 탭은 [AI 확인]으로 돌릴 수 있게.
+    if (reviewed.some(r => !r.notTarget) && reviewed.some(r => r.notTarget)) for (const r of reviewed) if (r.notTarget) { r.notTarget = null; r.ai = { ...r.ai, reason: "rules_only" }; }
     // 같은 그림에서 다른 조사 탭이 일치를 확인한 숫자는 이 탭에서 연보라(함께 실린 다른 조사 값)로 둔다.
     if (reviewed.length > 1) markSiblingImageValues(reviewed.map((review, k) => ({ findings: review.findings, number: profiles[k].number })));
     // 조사마다 검토 기록을 따로 만들어 수정 의견·완료 표시·정확도를 그대로 쓴다. 묶음 정보로 탭을 만든다.
@@ -732,6 +740,7 @@ app.post("/api/reviews", async (req, res) => {
     const results = reviewed.map((review, k) => ({ id: ids[k], kind, article: review.article, pdfs: surveyPdfs[k], findings: review.findings,
       ai: budgetHit ? { ...review.ai, budget: { ...budgetHit, note: budgetNote(budgetHit) } } : review.ai,
       ...(review.initialArticle ? { initialArticle: review.initialArticle } : {}),
+      ...(review.notTarget ? { notTarget: review.notTarget } : {}),
       priorCases, created_at: article.captured_at, timings, registration_number: profiles[k].number, ...(group ? { group } : {}),
       // 결과통계표 읽기 건강 검사(lib/pdfhealth.mjs): 이상하면 화면 안내 + 자동 의견.
       ...(surveyPdfs[k].statistics ? { pdfHealth: pdfHealth(surveyPdfs[k].statistics) } : {}),
