@@ -41,24 +41,29 @@ async function mapThree(items, work) {
   };
   // 회색은 '직접 확인할 숫자'만 센다(2026-12-22): 연보라(PDF에 없음)·어림 표현(20%대·안팎)은 빼고.
   // 조사 여러 개(2026-12-16 담당자 요청: PDF 2개 이상이어도 자동 모드): 한 기사를 올린 조사 전부와 함께 검토하면 조사마다 검토 기록(탭)이 생긴다.
-  // 목록의 빨강·회색·초록은 모든 탭을 더한 수이고, 탭이 여럿이면 조사별 수를 작게 덧붙인다.
+  // 목록의 빨강·회색·초록은 모든 탭을 합친 수(같은 숫자는 한 번, 2026-12-29)이고, 탭이 여럿이면 조사별 수를 작게 덧붙인다.
   const groupIds = data => (data.group?.members?.length > 1 ? data.group.members.map(m => m.id) : [data.id]);
   async function countsOf(data) {
     const ids = groupIds(data),
       parts = [];
     for (const id of ids) {
       if (id === data.id) {
-        parts.push({ id, n: data.registration_number, c: statusOf(data) });
+        parts.push({ id, n: data.registration_number, c: statusOf(data), d: data });
         continue;
       }
       try {
         const x = await fetch('/api/reviews/' + id);
         const d = await x.json();
-        if (x.ok) parts.push({ id, n: d.registration_number, c: statusOf(d) });
+        if (x.ok) parts.push({ id, n: d.registration_number, c: statusOf(d), d });
       } catch {}
     }
-    const sum = { red: 0, missing: 0, gray: 0, green: 0 };
+    let sum = { red: 0, missing: 0, gray: 0, green: 0 };
     for (const p of parts) for (const key in sum) sum[key] += p.c[key] || 0;
+    // 합쳐 보기(2026-12-29): 조사가 여럿이면 결과 화면처럼 같은 기사 숫자는 한 번만, 조사들 판정 중 가장 확실한 것으로 센다.
+    if (parts.length > 1 && parts.every(p => !p.d.pruned && p.d.findings) && typeof mergeSurveyFindings === 'function')
+      sum = statusOf({
+        findings: mergeSurveyFindings(parts.map(p => ({ id: p.id, text: p.d.article?.text || '', findings: p.d.findings }))).map(x => x.f)
+      });
     // [결과 열기]는 빨강이 있는 조사 탭을 먼저 연다(2026-12-22: 빨강이 다른 탭에 있어 열어도 안 보였음). 빨강이 없으면 누락 의심 탭.
     const openId = (parts.find(p => p.c.red) || parts.find(p => p.c.missing) || { id: data.id }).id;
     return {
@@ -66,7 +71,7 @@ async function mapThree(items, work) {
       openId,
       detail:
         parts.length > 1
-          ? `<br><span class="muted" style="font-size:11px">조사 ${parts.length}개 합계 — ${parts.map(p => `${esc(p.n || '?')}: 빨강 ${p.c.red}${p.c.missing ? `·누락 의심 ${p.c.missing}` : ''}·회색 ${p.c.gray}·초록 ${p.c.green}`).join(' / ')}</span>`
+          ? `<br><span class="muted" style="font-size:11px">조사 ${parts.length}개 합친 결과(같은 숫자는 한 번) — 조사별: ${parts.map(p => `${esc(p.n || '?')}: 빨강 ${p.c.red}${p.c.missing ? `·누락 의심 ${p.c.missing}` : ''}·회색 ${p.c.gray}·초록 ${p.c.green}`).join(' / ')}</span>`
           : ''
     };
   }

@@ -17,7 +17,8 @@ assert.equal(surveyProfile(page("등록번호 1 표본크기 500명")).agency, n
 const html = screenSource(), code = screenSource({ compact: true });
 assert.ok(code.includes(squeezeCode("const surveyLabel=m=>`${surveyOwner(m)")), "탭 이름 맨 앞에 기관 이름");
 assert.match(html, /class="svtag"/, "다른 조사 숫자 옆 기관 이름표");
-assert.match(html, /지금 보는 조사:/, "지금 보는 조사 안내");
+assert.match(html, /지금 보는 조사\(PDF\):/, "지금 보는 조사 안내(2026-12-29: 결과는 합쳐 보이고 탭은 PDF만 바꿈)");
+assert.match(html, /function mergeSurveyFindings/, "조사 여러 개 결과 합쳐 보기(2026-12-29)");
 const server = serverSource();
 assert.match(server, /agency: profiles\[k\]\.agency, requester: profiles\[k\]\.requester/);
 assert.match(server, /withMemberNames\(store\.readResult/, "예전 기록도 열 때 이름을 채움");

@@ -283,13 +283,59 @@ function markClass(s) {
           ? 'na'
           : 'review';
 }
+// 조사 여러 개 합쳐 보기(2026-12-29 담당자: "17426·17427 두 개를 쓰면 탭을 바꿀 때마다 회색·보라가 바뀌어 번갈아 읽어야 한다 → 결과도 다 합쳐서"):
+// 같은 기사 숫자(본문 같은 자리, 그림은 같은 그림·같은 이름·같은 값)마다 조사들의 판정 중 가장 확실한 것을 고른다.
+// 초록 > 빨강 > 회색(누락 의심 포함) > 어림 표현 > 연보라(PDF에 없음·다른 조사 숫자) > 비해당. 같으면 앞(지금 탭) 조사.
+// 예: 17426이 '다른 조사 숫자(연보라)'로 넘긴 숫자를 17427이 초록으로 맞췄으면 초록(17427 번호표).
+// 점검 항목(①~⑫ 등 숫자 아닌 것)은 조사마다 따로라 합치지 않고 조사별로 모두 보인다.
+const MERGE_RANK = { good: 5, issue: 4, missing: 3, review: 3, approx: 2, outside: 1, na: 0 };
+function mergeKey(f, text) {
+  if (f.image) return `img:${f.image.index}:${f.image.label || ''}:${f.image.raw}`;
+  if (f.id.startsWith('number-') && f.article && f.article.end > f.article.start && f.article.end <= text.length)
+    return `txt:${f.article.start}:${f.article.end}`;
+  return null;
+}
+// entries: [{ id, text, findings }] — 첫째가 지금 탭. 돌려주는 것: [{ f, survey, surveys, cls }] (surveys: 같은 판정을 낸 조사들)
+function mergeSurveyFindings(entries) {
+  const base = entries[0]?.text || '',
+    byKey = new Map(),
+    out = [];
+  for (const e of entries) {
+    for (const f of e.findings || []) {
+      const key = e.text === base ? mergeKey(f, base) : null,
+        cls = findingClass(f);
+      const hit = key && byKey.get(key);
+      if (!hit) {
+        const x = { f, survey: e.id, surveys: [e.id], cls };
+        if (key) byKey.set(key, x);
+        out.push(x);
+      } else if (MERGE_RANK[cls] > MERGE_RANK[hit.cls]) Object.assign(hit, { f, survey: e.id, surveys: [e.id], cls });
+      else if (MERGE_RANK[cls] === MERGE_RANK[hit.cls] && (cls === 'good' || cls === 'issue')) hit.surveys.push(e.id);
+    }
+  }
+  return out;
+}
+// 지금 화면의 판정 목록: 조사가 여럿이고 다른 조사 결과를 다 불러왔으면 합친 것, 아니면 지금 조사 것만.
+function viewFindings() {
+  const members = current.group?.members || [];
+  const mine = { id: current.id, text: current.article.text || '', findings: current.findings };
+  if (members.length < 2 || members.some(m => m.id !== current.id && !groupFindings.has(m.id)))
+    return current.findings.map(f => ({ f, survey: current.id, surveys: [current.id], cls: findingClass(f) }));
+  return mergeSurveyFindings([
+    mine,
+    ...members.filter(m => m.id !== current.id).map(m => ({ id: m.id, ...groupFindings.get(m.id) }))
+  ]);
+}
+const isMerged = () => (current.group?.members || []).length > 1 && viewFindings().some(x => x.survey !== current.id);
 function articleImageHtml(image) {
-  const items = current.findings.filter(f => f.image?.index === image.index);
-  const chip = f =>
-    `<mark id="mark-${esc(f.id)}" class="mark ${findingClass(f)}${f.aiConfirmed ? ' ai' : ''}" title="${esc(f.detail)}">${esc((f.image.label ? f.image.label + ' ' : '') + f.image.raw)}</mark>`;
-  const good = items.filter(f => f.status === '충족·일치'),
-    past = items.filter(f => f.status !== '충족·일치' && outsidePdf(f)),
-    check = items.filter(f => f.status !== '충족·일치' && !outsidePdf(f));
+  const items = viewFindings().filter(x => x.f.image?.index === image.index);
+  const chip = ({ f, survey, surveys }) =>
+    survey === current.id
+      ? `<mark id="mark-${esc(f.id)}" class="mark ${findingClass(f)}${f.aiConfirmed ? ' ai' : ''}" title="${esc(f.detail)}">${esc((f.image.label ? f.image.label + ' ' : '') + f.image.raw)}</mark>${tagList(surveys, findingClass(f))}`
+      : `<mark id="mark-other-${esc(survey)}-${esc(f.id)}" class="mark ${findingClass(f)} othersurvey${f.aiConfirmed ? ' ai' : ''}" data-survey="${esc(survey)}" data-fid="${esc(f.id)}" title="${esc(f.detail)}">${esc((f.image.label ? f.image.label + ' ' : '') + f.image.raw)}</mark>${tagList(surveys, findingClass(f))}`;
+  const good = items.filter(({ f }) => f.status === '충족·일치'),
+    past = items.filter(({ f }) => f.status !== '충족·일치' && outsidePdf(f)),
+    check = items.filter(({ f }) => f.status !== '충족·일치' && !outsidePdf(f));
   const sum = items.length
     ? `<div class="imgsum"><b>AI가 이 그림에서 숫자 ${items.length}개를 읽었습니다</b> · 결과표와 일치 ${good.length}개 · 이번 PDF에 없는 값 ${past.length}개 · 직접 확인 ${check.length}개</div>`
     : '';
@@ -305,45 +351,41 @@ function articleImageHtml(image) {
   const photo = !items.length && /사진/.test(image.note || '');
   return `<figure class="artimg"><img src="/api/reviews/${esc(current.id)}/images/${Number(image.index)}" alt="${esc(image.alt || image.caption || '기사 그림 ' + (image.index + 1))}" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'imgnote',textContent:'저장 공간을 아끼려고 3일 지난 기사 그림은 지웠습니다. 그림 판정 결과는 아래에 그대로 있습니다.'}))"><figcaption><b>그림 ${Number(image.index) + 1}</b>${image.caption ? ' · ' + esc(image.caption) : ''}</figcaption>${nums}${photo ? '<div class="imgphoto">사진으로 보여 숫자 대조 대상이 아닙니다.</div>' : image.note ? `<div class="imgnote">${esc(image.note)}</div>` : ''}</figure>`;
 }
+// 초록·빨강 숫자 옆 조사 번호표(조사가 여럿일 때만)
+function tagList(surveys, cls) {
+  if ((current.group?.members || []).length < 2 || !/^(good|issue)$/.test(cls)) return '';
+  return surveys.map(svTag).join('');
+}
 function renderArticle() {
   const text = current.article.text || '';
   const inText = f => f.article && f.article.end > f.article.start && f.article.end <= text.length;
-  const all = current.findings
-    .filter(inText)
-    .map(f => ({
-      start: f.article.start,
-      end: f.article.end,
-      id: f.id,
-      kind:
+  // 합쳐 보기(2026-12-29): 숫자는 조사들의 판정을 합친 것, 숫자 아닌 항목(조사기관 이름 등)은 지금 탭 조사 것만 칠한다.
+  // 다른 조사 판정을 쓴 숫자는 점선 테두리 — 누르면 그 조사 탭·PDF로 바뀐다.
+  const all = viewFindings()
+    .filter(({ f, survey }) => inText(f) && !f.image && (survey === current.id || f.id.startsWith('number-')))
+    .map(({ f, survey, surveys }) => {
+      const kind =
         findingClass(f) +
         (f.aiConfirmed ? ' ai' : '') +
         (f.answerConfirmed ? ' answer' : '') +
-        (f.initialCompare ? ' init-' + f.initialCompare.state : ''),
-      number: f.id.startsWith('number-')
-    }));
-  // ⑤-1(2026-12-03 담당자 결정 "기사에 같이 색칠"): 한 기사에 조사가 여럿이면, 이 조사에서 비해당·연보라(다른 조사 숫자)인 숫자를
-  // 그 숫자가 속한 조사의 판정(초록·빨강) 색으로 칠한다. 점선 테두리로 구분하고, 누르면 그 조사 탭·PDF로 바뀐다.
-  for (const [memberId, other] of groupFindings) {
-    if (memberId === current.id || other.text !== text) continue;
-    const label = other.label;
-    for (const f of other.findings) {
-      if (!f.id.startsWith('number-') || !inText(f) || !['good', 'issue'].includes(findingClass(f))) continue;
-      const mine = all.filter(r => r.start < f.article.end && f.article.start < r.end);
-      if (mine.some(r => !/^(outside|na)\b/.test(r.kind))) continue;
-      for (const r of mine) all.splice(all.indexOf(r), 1);
-      all.push({
-        start: f.article.start,
-        end: f.article.end,
-        id: `other-${memberId}-${f.id}`,
-        kind: findingClass(f) + ' othersurvey' + (f.aiConfirmed ? ' ai' : ''),
-        number: true,
-        survey: memberId,
-        fid: f.id,
-        label,
-        short: other.short
-      });
-    }
-  }
+        (f.initialCompare ? ' init-' + f.initialCompare.state : '');
+      const other = survey !== current.id ? groupFindings.get(survey) : null;
+      return other
+        ? {
+            start: f.article.start,
+            end: f.article.end,
+            id: `other-${survey}-${f.id}`,
+            kind: kind + ' othersurvey',
+            number: true,
+            survey,
+            surveys,
+            fid: f.id,
+            label: other.label,
+            short: other.short,
+            cls: findingClass(f)
+          }
+        : { start: f.article.start, end: f.article.end, id: f.id, kind, number: f.id.startsWith('number-'), surveys, cls: findingClass(f) };
+    });
   const taken = [];
   for (const r of [...all.filter(r => r.number), ...all.filter(r => !r.number)])
     if (!taken.some(t => r.start < t.end && t.start < r.end)) taken.push(r);
@@ -361,24 +403,7 @@ function renderArticle() {
     return html + esc(text.slice(at, to));
   }; // 2026-12-06 담당자 의견 "어떤 초록색이 17383 것인지 17378 것인지, 버튼 누를 필요 없이": 조사가 여럿이면 초록·빨강 숫자마다
   // 그 판정을 낸 조사의 등록번호를 조사별 색 이름표로 붙인다. 두 조사 모두에서 같은 자리가 맞으면(공통 문장) 이름표 둘.
-  const colored = k => /^(good|issue)(?![\w-])/.test(k);
-  const tagsFor = r => {
-    if ((current.group?.members || []).length < 2) return '';
-    const ids = [];
-    if (r.survey) {
-      if (colored(r.kind)) ids.push(r.survey);
-    } else if (colored(r.kind)) ids.push(current.id);
-    for (const [memberId, other] of groupFindings) {
-      if (ids.includes(memberId) || memberId === current.id || other.text !== text) continue;
-      if (
-        other.findings.some(
-          f => inText(f) && f.article.start === r.start && f.article.end === r.end && colored(findingClass(f))
-        )
-      )
-        ids.push(memberId);
-    }
-    return ids.map(svTag).join('');
-  };
+  const tagsFor = r => tagList(r.surveys || [], r.cls);
   let output = '',
     pos = 0;
   for (const r of ranges) {
@@ -520,13 +545,51 @@ function renderFindings() {
   renderCareers();
   renderInitial();
   const body = $('findings');
-  body.innerHTML = current.findings
+  // 합쳐 보기(2026-12-29): 조사가 여럿이면 모든 조사의 판정을 한 표에. 숫자는 합친 판정 하나, 점검 항목은 조사마다. 다른 조사 줄을 누르면 그 조사 탭·PDF로.
+  const many = (current.group?.members || []).length > 1;
+  const order = many ? current.group.members.map(m => m.id) : [current.id];
+  const imageAt = i => (current.article.images || []).find(x => x.index === i)?.offset ?? 1e9;
+  const place = ({ f }) => (f.image ? imageAt(f.image.index) : (f.article?.start ?? 1e9));
+  const rows = viewFindings()
+    .map((x, k) => ({ ...x, k }))
+    .sort((a, b) => {
+      const ca = a.f.id.startsWith('check-'),
+        cb = b.f.id.startsWith('check-');
+      if (ca !== cb) return ca ? -1 : 1;
+      if (ca) return order.indexOf(a.survey) - order.indexOf(b.survey) || a.k - b.k;
+      return place(a) - place(b) || a.k - b.k;
+    });
+  updateMergedNote(rows);
+  body.innerHTML = rows
     .map(
-      f =>
-        `<tr data-id="${esc(f.id)}"><td>${esc(f.item)}</td><td${f.aiConfirmed ? ' style="white-space:nowrap"' : ''}>${approxNum(f) ? `<span class="badge approx" title="'20%대·40% 안팎·30% 아래로'처럼 범위나 기준선으로 말한 숫자라 PDF 칸 하나와 비교하지 않았습니다. 틀린 것이 아닙니다.">어림 표현</span>` : outsidePdf(f) ? `<span class="badge outside" title="지난 시점의 값이나 다른 조사의 수치라 이번 PDF에 원래 없는 정보입니다(판정: ${esc(f.status)}).">PDF에 없음</span>` : `<span class="badge ${statusClass(f.status)}">${esc(f.status)}</span>`}${f.aiConfirmed ? '<span class="aichip" title="AI가 결과표 칸을 고르고, 프로그램이 그 칸의 값이 기사 숫자와 같음을 확인했습니다.">AI 확인</span>' : ''}${initChip(f)}${f.aiRedCheck === 'agree' ? '<span class="aichip" title="AI가 다시 읽어도 같은 결과였습니다(빨강 유지).">AI도 같음</span>' : f.aiRedCheck === 'lowered' ? '<span class="aichip" title="규칙은 빨강이었지만 AI가 다시 읽고 다르게 보아 직접 확인으로 바꿨습니다. 판정 설명을 확인하세요.">AI 다시 읽음 · 빨강→확인</span>' : f.aiRedCheck ? '<span class="aichip" title="AI가 다시 읽었지만 확신이 없거나 다른 칸을 골랐습니다. 판정 설명을 확인하세요.">AI 다시 읽음</span>' : ''}${f.answerConfirmed ? '<span class="answerchip" title="AI가 정답지에서 같은 항목을 고르고, 프로그램이 그 값과 기사 숫자를 비교했습니다.">정답지</span>' : ''}</td><td>${esc(f.article?.quote || (f.image ? `그림 ${f.image.index + 1}: ${f.image.label ? f.image.label + ' ' : ''}${f.image.raw}` : '—'))}</td><td>${esc(f.pdf ? `${{ registration: '등록현황', questionnaire: '질문지', statistics: '결과통계표' }[f.pdf.role]} ${f.pdf.page}쪽 ${f.pdf.quote}` : f.answer ? `정답지 ${f.answer.quote} · ${f.answer.snippet}` : '—')}</td></tr>`
+      ({ f, survey, surveys }) =>
+        `<tr data-id="${esc(f.id)}" data-survey="${esc(survey)}"${survey !== current.id ? ' class="othersurvey-row" title="다른 조사의 판정 — 누르면 그 조사 탭·PDF로 바뀝니다"' : ''}><td>${esc(f.item)}${many ? (f.id.startsWith('check-') || !/^(good|issue)$/.test(findingClass(f)) ? svTag(survey) : surveys.map(svTag).join('')) : ''}</td><td${f.aiConfirmed ? ' style="white-space:nowrap"' : ''}>${approxNum(f) ? `<span class="badge approx" title="'20%대·40% 안팎·30% 아래로'처럼 범위나 기준선으로 말한 숫자라 PDF 칸 하나와 비교하지 않았습니다. 틀린 것이 아닙니다.">어림 표현</span>` : outsidePdf(f) ? `<span class="badge outside" title="지난 시점의 값이나 다른 조사의 수치라 이번 PDF에 원래 없는 정보입니다(판정: ${esc(f.status)}).">PDF에 없음</span>` : `<span class="badge ${statusClass(f.status)}">${esc(f.status)}</span>`}${f.aiConfirmed ? '<span class="aichip" title="AI가 결과표 칸을 고르고, 프로그램이 그 칸의 값이 기사 숫자와 같음을 확인했습니다.">AI 확인</span>' : ''}${initChip(f)}${f.aiRedCheck === 'agree' ? '<span class="aichip" title="AI가 다시 읽어도 같은 결과였습니다(빨강 유지).">AI도 같음</span>' : f.aiRedCheck === 'lowered' ? '<span class="aichip" title="규칙은 빨강이었지만 AI가 다시 읽고 다르게 보아 직접 확인으로 바꿨습니다. 판정 설명을 확인하세요.">AI 다시 읽음 · 빨강→확인</span>' : f.aiRedCheck ? '<span class="aichip" title="AI가 다시 읽었지만 확신이 없거나 다른 칸을 골랐습니다. 판정 설명을 확인하세요.">AI 다시 읽음</span>' : ''}${f.answerConfirmed ? '<span class="answerchip" title="AI가 정답지에서 같은 항목을 고르고, 프로그램이 그 값과 기사 숫자를 비교했습니다.">정답지</span>' : ''}</td><td>${esc(f.article?.quote || (f.image ? `그림 ${f.image.index + 1}: ${f.image.label ? f.image.label + ' ' : ''}${f.image.raw}` : '—'))}</td><td>${esc(f.pdf ? `${{ registration: '등록현황', questionnaire: '질문지', statistics: '결과통계표' }[f.pdf.role]} ${f.pdf.page}쪽 ${f.pdf.quote}` : f.answer ? `정답지 ${f.answer.quote} · ${f.answer.snippet}` : '—')}</td></tr>`
     )
     .join('');
-  body.querySelectorAll('tr').forEach(row => (row.onclick = () => selectFinding(row.dataset.id, true)));
+  body.querySelectorAll('tr').forEach(
+    row =>
+      (row.onclick = () =>
+        row.dataset.survey !== current.id
+          ? openSurveyTab(row.dataset.survey, row.dataset.id)
+          : selectFinding(row.dataset.id, true))
+  );
+  if (selected) markSelectedRow(selected.id);
+}
+const markSelectedRow = id =>
+  document
+    .querySelectorAll('#findings tr')
+    .forEach(r => r.classList.toggle('selected', r.dataset.id === id && r.dataset.survey === current.id));
+// 합친 결과 한 줄 요약(조사가 여럿일 때): 숫자는 같은 숫자를 한 번만 센다.
+function updateMergedNote(rows) {
+  const box = $('mergedNote');
+  if (!box) return;
+  const members = current.group?.members || [];
+  const ready = members.length > 1 && members.every(m => m.id === current.id || groupFindings.has(m.id));
+  box.hidden = !ready;
+  if (!ready) return;
+  const nums = rows.filter(({ f }) => !f.id.startsWith('check-') && (f.article || f.image));
+  const n = c => nums.filter(x => x.cls === c).length;
+  box.innerHTML = `<b>조사 ${members.length}개 결과를 합쳐서 보여 줍니다</b> — 기사 숫자 ${nums.length}개: 초록 ${n('good')} · 빨강 ${n('issue')} · 회색 ${n('review') + n('missing')}${n('approx') ? ` · 어림 표현 ${n('approx')}` : ''} · 연보라(PDF에 없음) ${n('outside')}${n('na') ? ` · 비해당 ${n('na')}` : ''}<br><span class="muted">숫자마다 조사들의 판정 중 가장 확실한 것을 보여 줍니다(초록 > 빨강 > 회색 > 연보라). 탭을 바꿔도 색은 그대로이고, 아래 PDF만 그 조사 것으로 바뀝니다. 점선 테두리·흐린 줄은 지금 탭이 아닌 조사의 판정입니다.</span>`;
 }
 // 한 기사에 조사가 여럿이면 조사별 탭을 보여 준다. 탭마다 별도 검토 기록이다(2026-11-23).
 let surveyTabSerial = 0;
@@ -567,7 +630,7 @@ async function loadGroupFindings(data) {
   );
   if (current?.id === data.id && groupLoadKey === key) {
     renderArticle();
-    renderChecklist();
+    renderFindings();
     if (selected) $('mark-' + selected.id)?.classList.add('active');
   }
 }
@@ -610,7 +673,7 @@ function renderSurveyTabs(data) {
   $('surveyCurrent').textContent =
     members.length < 2 || !now
       ? ''
-      : `지금 보는 조사: ${surveyLabel(now)} — 아래 결과표·PDF는 이 조사 기준입니다. 기사 숫자와 점검 항목은 옆 색 번호로 어느 조사 것인지 한꺼번에 보입니다.`;
+      : `지금 보는 조사(PDF): ${surveyLabel(now)} — 기사 숫자 색·결과표는 모든 조사를 합친 것이고, 옆 색 번호가 어느 조사의 판정인지 알려 줍니다. 탭은 아래 PDF만 바꿉니다.`;
   box.hidden = menu.hidden = $('legendOther').hidden = members.length < 2;
   $('legendOther').innerHTML =
     members.length < 2
@@ -1140,7 +1203,7 @@ async function selectFinding(id, clicked = false) {
     $('verified').checked = false;
     $('feedbackStatus').textContent = '';
   }
-  document.querySelectorAll('#findings tr').forEach(r => r.classList.toggle('selected', r.dataset.id === id));
+  markSelectedRow(id);
   updateNoteWhere();
   document.querySelectorAll('.mark').forEach(m => m.classList.remove('active'));
   showCopy();
@@ -1651,6 +1714,7 @@ function startOver() {
   $('surveyTabs').innerHTML = '';
   $('surveyCurrent').hidden = true;
   $('surveyCurrent').textContent = '';
+  $('mergedNote').hidden = true;
   $('pdfSurvey').hidden = true;
   $('pdfSurvey').innerHTML = '';
   for (const id of ['summary', 'articleText', 'findings', 'pdfMarks', 'aiState', 'articleMeta']) $(id).innerHTML = '';
