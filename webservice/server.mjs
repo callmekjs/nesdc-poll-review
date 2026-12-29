@@ -1,6 +1,7 @@
 import "./lib/env.mjs";
 import { unifyCompatChars } from "./lib/numbers.mjs";
-import { electionItems, NOT_TARGET_REASON } from "./lib/electionitems.mjs";
+import { electionItems } from "./lib/electionitems.mjs";
+import { judgeElectionWithAi } from "./lib/aielection.mjs";
 import express from "express";
 import { launchBrowser } from "./lib/browser.mjs";
 import { assertPublicUrl, guardedGoto } from "./lib/urlguard.mjs";
@@ -422,22 +423,42 @@ app.post("/api/check", async (req, res) => {
   } catch (error) { failRequest(req, res, error); }
 });
 
-// 선거 문항 미리 알림(2026-12-29 담당자 요청): 검토 전에 기사 본문만 읽어(AI 없음, 비용 0) 선거 문항이 있는지 알려 준다.
-// 같은 주소는 30분 동안 다시 읽지 않는다. 본문을 못 읽으면 판단하지 않음(decided=false)으로 답한다.
+// 선거 문항 판단(2026-12-29 담당자 결정): 단어가 아니라 AI가 기사를 먼저 읽고 맥락으로 정한다(lib/aielection.mjs, 기사 하나 약 4원).
+// 선거 문항 = 정당 지지도·차기 총선·차기 대선. AI가 '없음'이라 하고 근거가 확인될 때만 '대상 아님'. AI 실패·애매·비용 상한이면 대상으로 두고 직접 확인.
+// 단어 검사(lib/electionitems.mjs)는 판단에 쓰지 않고, AI와 다르면 참고로만 알린다.
+// 같은 기사(주소, 없으면 본문)는 30분 동안 다시 묻지 않는다 — 미리 알림에서 물은 답을 검토 때 그대로 쓴다.
 const electionCache = new Map();
+function judgeArticleElection(text, title, key) {
+  const id = key || createHash("sha256").update(String(text || "")).digest("hex");
+  const hit = electionCache.get(id);
+  if (hit && Date.now() - hit.at < 30 * 60_000) return hit.promise;
+  const promise = (async () => {
+    const words = electionItems(text, [], title);
+    const budget = aiLedger.overLimit();
+    const ai = budget ? { state: "unavailable", reason: "오늘 AI 비용 상한에 닿음" } : await judgeElectionWithAi(text, title);
+    if (ai.usage) { try { aiLedger.record(aiCostItems({ model: ai.model, usage: ai.usage }, ai.model, "election"), "election"); } catch (error) { logError("ai-ledger", error); } }
+    const decided = ai.state === "used" && ai.election !== "unsure";
+    const found = !decided || ai.election === "yes";
+    return { decided, found, items: ai.items || [], evidence: ai.evidence || null, reason: ai.state === "used" ? ai.reason : `AI가 판단하지 못했습니다(${ai.reason || "알 수 없음"}) — 대상으로 두니 직접 확인하세요.`,
+      ai: { state: ai.state, model: ai.model || null, election: ai.election || null }, wordsFound: words.found, words: words.words,
+      ...(ai.usage ? { usage: ai.usage, model: ai.model } : {}) };
+  })();
+  promise.catch(() => electionCache.delete(id));
+  if (electionCache.size > 300) electionCache.clear();
+  electionCache.set(id, { at: Date.now(), promise });
+  return promise;
+}
+const electionView = e => e && { decided: e.decided, found: e.found, items: e.items, evidence: e.evidence, reason: e.reason, ai: e.ai, wordsFound: e.wordsFound };
 app.post("/api/election-check", async (req, res) => {
   try {
     const pasted = typeof req.body?.text === "string" && req.body.text.trim().length >= 30 ? req.body.text.slice(0, 60000) : null;
-    if (pasted) return res.json(electionItems(unifyCompatChars(pasted), [], ""));
+    if (pasted) return res.json(electionView(await judgeArticleElection(unifyCompatChars(pasted), "", null)));
     const url = safeUrl(String(req.body?.url || ""));
-    if (/\.pdf(?:$|[?#])/i.test(url)) return res.json({ found: false, words: [], decided: false, reason: "PDF 기사는 미리 확인하지 않습니다." });
-    const hit = electionCache.get(url);
-    if (hit && Date.now() - hit.at < 30 * 60_000) return res.json(await hit.promise);
-    const promise = captureUrl(url).then(captured => ({ ...electionItems(unifyCompatChars(captured.text || ""), [], captured.title || ""), title: captured.title || "" }));
-    if (electionCache.size > 300) electionCache.clear();
-    electionCache.set(url, { at: Date.now(), promise });
-    try { res.json(await promise); }
-    catch (error) { electionCache.delete(url); res.json({ found: false, words: [], decided: false, reason: `기사를 읽지 못했습니다: ${String(error.message || error).slice(0, 160)}` }); }
+    if (/\.pdf(?:$|[?#])/i.test(url)) return res.json({ found: true, decided: false, items: [], reason: "PDF 기사는 미리 확인하지 않습니다." });
+    let captured;
+    try { captured = await captureUrl(url); }
+    catch (error) { return res.json({ found: true, decided: false, items: [], reason: `기사를 읽지 못했습니다: ${String(error.message || error).slice(0, 160)}` }); }
+    res.json({ ...electionView(await judgeArticleElection(unifyCompatChars(captured.text || ""), captured.title || "", articleKey(url))), title: captured.title || "" });
   } catch (error) { failRequest(req, res, error); }
 });
 
@@ -489,7 +510,7 @@ const confirmCache = process.env.NESDC_AI_CONFIRM_CACHE === "0" ? null : {
   set: async (key, answer) => { await mkdir(extractCacheDir, { recursive: true }); await writeFile(join(extractCacheDir, `confirm-${key}.json`), JSON.stringify(answer)); },
 };
 
-async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, profile, siblings, kind, wirelessPercentage, priorCases, timed, onPreview = null, useAi = true, initial = null }) {
+async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, profile, siblings, kind, wirelessPercentage, priorCases, timed, onPreview = null, useAi = true, initial = null, election = null }) {
   const article = { ...baseArticle, ...(baseArticle.images ? { images: structuredClone(baseArticle.images) } : {}) };
   article.text = unifyCompatChars(article.text); // 호환용 한자 → 보통 한자(글자 위치 그대로, 2026-12-29)
   const spans = surveySpans(article.text, profile, siblings);
@@ -513,10 +534,10 @@ async function reviewOneSurvey({ baseArticle, imageFiles, pdfs, statisticsFile, 
   // 담당자가 [AI 확인]을 누른 기사에만 돌린다(POST /api/reviews/:id/ai). 빨강은 원래 규칙이 정하므로 그대로이고, AI 초록만 나중에 붙는다.
   // 최초 공표 기사와 비교(2026-12-16) 1단계는 규칙만 검토에서도 한다(무료).
   const initialLeft = compareInitialRules(findings, article.text, initial);
-  // 선거 문항이 없는 기사(2026-12-29 담당자 결정, lib/electionitems.mjs): 대통령 국정수행 평가·정책 찬반만 다룬 기사는 모니터링 대상이 아니다.
-  // 규칙 판정은 그대로 보여 주되 AI는 돌리지 않는다(비용 0). 본문을 못 읽어 판단할 수 없으면(decided=false) 대상으로 둔다.
-  const election = electionItems(article.text, findings, article.title);
-  const notTarget = election.decided && !election.found ? { reason: NOT_TARGET_REASON } : null;
+  // 선거 문항이 없는 기사(2026-12-29 담당자 결정, AI가 맥락으로 판단 — judgeArticleElection): 모니터링 대상이 아니다.
+  // 상사 지시: 틀린 숫자가 있어도 그냥 둔다. 규칙 판정은 보여 주되 AI 확인은 돌리지 않는다.
+  const judged = await election;
+  const notTarget = judged?.decided && !judged.found ? { reason: judged.reason, evidence: judged.evidence } : null;
   if (notTarget) useAi = false;
   // 회색 원인 이름표(2026-12-17, lib/graycause.mjs): 판정은 바꾸지 않고, 회색 숫자마다 막힌 단계·이유만 붙인다.
   if (!useAi) {
@@ -743,11 +764,13 @@ app.post("/api/reviews", async (req, res) => {
         ai: { state: "pending", model: aiModel, suggestions: [] }, priorCases, created_at: article.captured_at, timings: {},
         registration_number: profiles[0].number, files: fileMeta(0) };
     };
+    // 선거 문항 판단(AI, 기사 단위로 한 번): 미리 알림에서 같은 주소를 물었으면 그 답을 쓴다.
+    // 검토와 동시에 묻고, 각 조사 검토가 'AI 확인을 할지' 정하는 곳에서만 기다린다(먼저 보여 주기 3초는 그대로).
+    const electionAsk = timed("election", () => judgeArticleElection(unifyCompatChars(article.text), article.title || "", articleUrl ? articleKey(articleUrl) : null)).catch(() => null);
     const reviewed = await withModel(aiModel, () => mapLimit(surveyPdfs, SURVEY_LANES, (pdfs, k) => reviewOneSurvey({ baseArticle: article, imageFiles, pdfs, statisticsFile: surveyFiles[k].statistics, profile: profiles[k],
       siblings: profiles.filter((_, other) => other !== k), kind, wirelessPercentage, priorCases, timed,
-      onPreview: k === 0 && progressId ? onPreview : null, useAi, initial: initials[k] })));
-    // 모니터링 대상 아님은 기사 단위: 조사 하나라도 선거 문항 표와 맞은 숫자가 있으면 모두 대상으로 두고, AI를 건너뛴 탭은 [AI 확인]으로 돌릴 수 있게.
-    if (reviewed.some(r => !r.notTarget) && reviewed.some(r => r.notTarget)) for (const r of reviewed) if (r.notTarget) { r.notTarget = null; r.ai = { ...r.ai, reason: "rules_only" }; }
+      onPreview: k === 0 && progressId ? onPreview : null, useAi, initial: initials[k], election: electionAsk })));
+    const election = await electionAsk;
     // 같은 그림에서 다른 조사 탭이 일치를 확인한 숫자는 이 탭에서 연보라(함께 실린 다른 조사 값)로 둔다.
     if (reviewed.length > 1) markSiblingImageValues(reviewed.map((review, k) => ({ findings: review.findings, number: profiles[k].number })));
     // 조사마다 검토 기록을 따로 만들어 수정 의견·완료 표시·정확도를 그대로 쓴다. 묶음 정보로 탭을 만든다.
@@ -760,6 +783,7 @@ app.post("/api/reviews", async (req, res) => {
       ai: budgetHit ? { ...review.ai, budget: { ...budgetHit, note: budgetNote(budgetHit) } } : review.ai,
       ...(review.initialArticle ? { initialArticle: review.initialArticle } : {}),
       ...(review.notTarget ? { notTarget: review.notTarget } : {}),
+      ...(election ? { election: electionView(election) } : {}),
       priorCases, created_at: article.captured_at, timings, registration_number: profiles[k].number, ...(group ? { group } : {}),
       // 결과통계표 읽기 건강 검사(lib/pdfhealth.mjs): 이상하면 화면 안내 + 자동 의견.
       ...(surveyPdfs[k].statistics ? { pdfHealth: pdfHealth(surveyPdfs[k].statistics) } : {}),

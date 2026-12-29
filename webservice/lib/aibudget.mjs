@@ -79,7 +79,7 @@ export function createAiLedger(file, { limitUsd = Number(process.env.NESDC_AI_DA
         row.searches += item.searches || 0; row.usd += item.usd; usd += item.usd;
       }
       today.usd += usd;
-      if (kind !== "auto_search") today.reviews++;
+      if (kind !== "auto_search" && kind !== "election") today.reviews++; // 선거 문항 판단(election)은 검토 건수에 넣지 않음
       today.pricing = PRICING_VERSION;
       save();
       return usd;

@@ -508,7 +508,7 @@ async function mapThree(items, work) {
             ? '<br><span class="muted">표본 수는 기사에 없음</span>'
             : '';
         cell.innerHTML = data.notTarget
-          ? '<span class="badge review">대상 아님 — 선거 문항 없음</span><br><span class="muted" style="font-size:11px">선거 문항(정당 지지도·차기 총선·차기 대선)이 기사에 없어 모니터링 대상에서 뺐습니다(AI·시트 작성 안 함). 결과 열기로 내용은 볼 수 있습니다.</span>'
+          ? `<span class="badge review">대상 아님 — 선거 문항 없음</span><br><span class="muted" style="font-size:11px">AI가 읽어 보니 선거 문항(정당 지지도·차기 총선·차기 대선) 결과가 없어 모니터링 대상에서 뺐습니다(틀려도 그냥 둠 · AI 확인·시트 작성 안 함). ${esc(data.notTarget.reason || '')}</span>`
           : `${badges(c)} ${data.ai?.reason === 'rules_only' ? '<span class="muted" style="font-size:11px">규칙만</span>' : '<span class="aichip">AI 확인함</span>'}${c.detail}${doubt}`;
         if (data.notTarget) { tr.style.opacity = '0.55'; const box = tr.querySelector('input[type=checkbox]'); if (box) box.checked = false; }
         tr.querySelector('.autoopen').innerHTML = `<button type="button">결과 열기</button>`;
