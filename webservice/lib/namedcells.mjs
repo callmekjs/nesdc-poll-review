@@ -11,6 +11,7 @@ import { matchesDisplayedValue } from "../../engine/rules.mjs";
 import { greenBatteryItems } from "./battery.mjs";
 import { greenSampleCounts } from "./samplecount.mjs";
 import { greenEachLists } from "./eachlist.mjs";
+import { greenGroupPairs } from "./grouppairs.mjs";
 import { cellNamedIn, columnForms, joinForms, rowForms, segments, squeeze } from "./numbers.mjs";
 
 const ELIGIBLE = new Set(["unresolved_cell", "ambiguous_cell", "ambiguous_group_list", "ambiguous_question",
@@ -209,6 +210,7 @@ export function greenNamedCells(findings, statistics, articleText) {
   stats.neighbor = greenNeighbors(findings, cells, sentences, cellId);
   stats.battery = greenBatteryItems(findings, cells, sentences, articleText); // 묶음 문항 표(lib/battery.mjs, 2026-12-30)
   stats.each = greenEachLists(findings, [...tables.values()], sentences, articleText); // '각각' 순서 짝(lib/eachlist.mjs, 2026-12-30)
+  stats.pairs = greenGroupPairs(findings, [...tables.values()], sentences, articleText, statistics?.table_values || []); // 집단별 응답 짝 나열(lib/grouppairs.mjs, 2026-12-30)
   stats.samples = greenSampleCounts(findings, statistics?.table_values, articleText); // 집단 사람 수(lib/samplecount.mjs, 2026-12-30)
   return stats;
 }
