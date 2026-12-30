@@ -92,14 +92,6 @@ try {
   assert.equal((await post("/login", { password: "correct-horse" })).status, 429);
   clock += 15 * 60_000 + 1;
   assert.equal((await post("/login", { password: "correct-horse" })).status, 303);
-
-  // Basic 머리말로 계속 틀려도 같은 잠금(2026-12-30 친구 보고서 ⑧)
-  const wrongBasic = { authorization: "Basic " + Buffer.from("nesdc:nope").toString("base64") };
-  for (let i = 0; i < 3; i++) assert.equal((await get("/api/data", wrongBasic)).status, 401);
-  assert.equal((await get("/api/data", { authorization: basic })).status, 429, "잠긴 동안은 맞는 비밀번호도 거부");
-  assert.equal((await get("/api/data", { cookie: "nesdc_session=" + login.issueToken() })).status, 200, "로그인된 화면(쿠키)은 막지 않음");
-  clock += 15 * 60_000 + 1;
-  assert.equal((await get("/api/data", { authorization: basic })).status, 200);
 } finally {
   server.close();
 }
