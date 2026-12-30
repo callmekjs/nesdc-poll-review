@@ -153,6 +153,10 @@ export function columnForms(column) {
   if (hasUnknown) ["모름", "모르겠다", "잘모름", "잘모르겠다"].forEach(form => forms.add(form));
   if (hasNoResponse) ["무응답", "응답없음", "답변없음"].forEach(form => forms.add(form));
   if (hasUnknown || hasNoResponse) return [...forms].filter(form => form.length >= 2);
+  // "좋아질것이다"·"잘하는편이다" 칸 ↔ 기사 "좋아질 것이라는 응답"·"잘하는 편이라는 응답"(2026-12-30 회색 정리): 끝의 '이다'를 뗀 줄기도 이름이다.
+  // 줄기가 '것'·'편'·'수'로 끝나고 네 글자 이상일 때만(짧은 줄기는 엉뚱한 낱말과 겹침).
+  const nounStem = base.match(/^([가-힣]{3,}(?:것|편|수))이다$/)?.[1];
+  if (nounStem) forms.add(nounStem);
   // 평가 문항의 '모름/기타' 칸 ↔ 기사 "무응답은 2.8%"(2026-12-05 리서치뷰). '없음/모름'(정당 문항)에는 붙이지 않는다.
   if (/^모름\/?기타$|^기타\/?모름$/.test(column)) ["무응답", "모름"].forEach(form => forms.add(form));
   // 이유 표 '도덕성문제/본인재판회피' ↔ 기사 "도덕성 문제(16%)": 빗금으로 나눈 부분(4글자 이상)도 그 칸 이름이다.
