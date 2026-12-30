@@ -148,6 +148,15 @@ export function greenNamedCells(findings, statistics, articleText) {
       const second = Math.max(0, ...found.filter(c => score(c) !== best).map(score));
       if (best >= 4 && best - second >= 2 && new Set(narrowed.map(c => Number(c.value))).size === 1) { found.splice(0, found.length, ...narrowed); values = new Set(found.map(c => Number(c.value))); }
     }
+    // 같은 줄·칸이 여러 표에 있고 값이 다르면(리서치뷰 17388 '40대 / 더불어민주당': 정당 지지도 표와 '절대 찍고 싶지 않은 정당' 표,
+    // 2026-12-30 회색 정리), 이 문장과 앞 세 문장에 주제 낱말이 하나도 안 나온 제목의 표(낱말 2개 이상)는 뺀다. 남은 값이 하나일 때만.
+    if (values.size > 1) {
+      const wide = squeeze(articleText.slice(sentences[Math.max(0, at - 3)].start, sentences[at].end));
+      const unrelated = c => { const stems = topicStems(tableOf.get(c)?.title || "").filter(stem => !/^(?:정당|후보|지지|평가|조사|응답)$/.test(stem));
+        return stems.length >= 2 && !stems.some(stem => wide.includes(stem)); };
+      const kept = found.filter(c => !unrelated(c));
+      if (kept.length && kept.length < found.length && new Set(kept.map(c => Number(c.value))).size === 1) { found.splice(0, found.length, ...kept); values = new Set(found.map(c => Number(c.value))); }
+    }
     // 같은 이름 칸('모름')이 여러 표에 있고 값이 다르면, 이 문장·앞 문장에 그 표의 다른 응답 이름이 나온 표만 남긴다
     // ("‘적합하다’ 19.7%를 압도했다. ‘모름’ 4.5%다."(2026-12-17 17409) — 적합·부적합이 나온 장관 적합도 표만).
     // 표마다 고른 칸 이름이 같을 때만 좁힌다(갤럽 17392 "무당(無黨)층(26%:52%) … 중도층도 … (38%:50%)": 표마다 다른 칸 — 정당 표 '무당층' 38%와
