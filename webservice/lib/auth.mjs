@@ -127,8 +127,16 @@ export function createLogin({ password, user = "nesdc", now = () => Date.now(), 
     res.redirect(303, "/login");
   }
   // 로그인 안 된 요청: 화면 주소는 로그인 화면으로 보내고, API는 401 JSON(화면 스크립트가 로그인 화면으로 이동).
+  // Basic 머리말로 비밀번호를 대는 길도 로그인 화면과 같은 실패 제한을 받는다(2026-12-30 친구 보고서 ⑧).
   function guard(req, res, next) {
-    if (loggedIn(req)) return next();
+    const ip = req.ip || "unknown";
+    const basic = /^Basic\s/i.test(req.headers.authorization || "");
+    if (basic && locked(ip)) return res.status(429).json({ error: "비밀번호를 여러 번 틀려 잠시 막혔습니다. 15분 뒤 다시 시도하세요." });
+    if (tokenOk(cookies(req)[COOKIE])) return next();
+    if (basic) {
+      if (basicOk(req)) { failures.delete(ip); return next(); }
+      recordFailure(ip);
+    }
     if (req.method === "GET" && !req.path.startsWith("/api/") && req.accepts(["html", "json"]) === "html") {
       return res.redirect(303, `/login?next=${encodeURIComponent(req.originalUrl)}`);
     }
