@@ -100,6 +100,7 @@ for (const c of list) {
     id: f.id, at: f.article.start, quote: f.article.quote, status: f.status, outside: Boolean(f.outsidePdf), reason: f.comparisonReason || "",
     wide: c.result.article.text.slice(Math.max(0, f.article.start - 40), f.article.end + 15).replace(/\s+/g, " "),
     near: c.result.article.text.slice(Math.max(0, f.article.start - 25), f.article.end + 5).replace(/\s+/g, " "),
+    detail: process.env.REGRESS_DETAIL ? f.detail : undefined,
     cell: f.pdf ? `${f.pdf.page}쪽 ${f.pdf.row ?? ""}/${f.pdf.column ?? ""} ${f.pdf.quote ?? ""}` : "" })) };
 }
 
@@ -119,7 +120,7 @@ if (grep) {
     .filter(h => !onlyStatus || onlyStatus.split("|").includes(h.color));
   const tally = {}; for (const h of hits) tally[h.color] = (tally[h.color] || 0) + 1;
   console.log(`--grep 맞은 숫자 ${hits.length}개 ${JSON.stringify(tally)}`);
-  for (const h of hits) console.log(`[${h.color}] ${h.c.source} ${h.i.quote} ${h.i.reason} "…${h.i.wide}…"`);
+  for (const h of hits) console.log(`[${h.color}] ${h.c.source} ${h.i.quote} ${h.i.reason} "…${h.i.wide}…"${h.i.detail ? `\n    ${h.i.cell} · ${h.i.detail}` : ""}`);
 }
 if (saveTo) { mkdirSync(dirname(join(root, saveTo)), { recursive: true }); writeFileSync(join(root, saveTo), JSON.stringify(outcome)); console.log(`저장: ${saveTo}`); }
 if (against) {
