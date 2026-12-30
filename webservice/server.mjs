@@ -930,6 +930,8 @@ app.post("/api/reviews/:id/ai", async (req, res) => {
 // 처음부터 다시 판정한다(PDF도 지금 읽는 프로그램으로 다시 읽음, 선거 문항 판단 포함). 같은 질문의 AI 답은 저장소(lib/aicache.mjs)에서 꺼내 비용이 없다.
 // 처음에 AI 없이 규칙만 검토한 결과는 규칙만으로 다시 판정한다(비용 늘리지 않음). 7일이 지나 PDF가 정리됐거나 그림 파일이 지워진 결과는
 // 숫자 판정은 그대로 두고 선거 문항만 다시 판단한다(정리된 결과는 기사 주소를 다시 읽음). 묶음(조사 여러 개)은 함께 다시 판정한다.
+// 기사 그림은 3일 지나면 먼저 지워진다(lib/retention.mjs imageDays). 그림 파일만 없으면 숫자는 PDF로 다시 판정하고, 그림 판정(image-…)과
+// 그림 설명은 예전 결과를 그대로 옮겨 온다(2026-12-30 17424: 그림 한 장 때문에 숫자를 다시 판정하지 못해 옛 표 읽기 결과가 남음).
 // 하루 AI 비용 상한에 닿았으면 AI를 썼던 결과는 그대로 둔다(AI 초록이 사라지지 않게) — 다음에 다시 시도한다.
 const rejudging = new Map();
 let rejudgeActive = 0;
@@ -978,10 +980,10 @@ async function rejudgeMembers(memberIds) {
     const imageFiles = [];
     for (const meta of saved.article.images || []) {
       const raw = await readSaved(m.id, `image-${meta.index}`);
-      if (!raw) return null;
+      if (!raw) return { files, imageFiles: [], keepImages: true };
       imageFiles.push({ ...meta, raw });
     }
-    return { files, imageFiles };
+    return { files, imageFiles, keepImages: false };
   }));
   const first = members[0].result;
   // 처음에 AI를 썼던 결과인지(규칙만 검토는 규칙만으로 다시 판정한다). 선거 문항 없음으로 AI를 건너뛴 결과도 AI를 쓰던 검토로 본다.
@@ -1003,7 +1005,7 @@ async function rejudgeMembers(memberIds) {
     db.exec("BEGIN");
     try {
       for (const m of members) {
-        const next = { ...m.result, rejudge: { at: now, partial: true, reason: m.result.pruned ? "7일 지나 PDF가 정리돼 숫자는 다시 판정하지 못하고 선거 문항만 다시 판단했습니다" : "저장된 PDF나 기사 그림이 없어 숫자는 다시 판정하지 못하고 선거 문항만 다시 판단했습니다" } };
+        const next = { ...m.result, rejudge: { at: now, partial: true, reason: m.result.pruned ? "7일 지나 PDF가 정리돼 숫자는 다시 판정하지 못하고 선거 문항만 다시 판단했습니다" : "저장된 PDF가 없어 숫자는 다시 판정하지 못하고 선거 문항만 다시 판단했습니다" } };
         next.election = electionView(judged);
         if (judged.decided && !judged.found) next.notTarget = { reason: judged.reason, evidence: judged.evidence }; else delete next.notTarget;
         write.run(store.packResult(next), m.result.ai?.model || null, RULE_FINGERPRINT, m.id);
@@ -1031,10 +1033,18 @@ async function rejudgeMembers(memberIds) {
       try { await Promise.all(imageFiles.map(async file => { file.aiRaw = await enlargeForAi(context, file); })); }
       finally { await context.close().catch(() => {}); }
     }
-    reviewed.push(await withModel(aiModel, () => reviewOneSurvey({ baseArticle: saved.article, imageFiles, pdfs: surveyPdfs[k], statisticsFile: inputs[k].files.statistics || null,
+    const keepImages = inputs[k].keepImages && (saved.article.images || []).length;
+    const baseArticle = keepImages ? (({ images, ...rest }) => rest)(saved.article) : saved.article;
+    const one = await withModel(aiModel, () => reviewOneSurvey({ baseArticle, imageFiles, pdfs: surveyPdfs[k], statisticsFile: inputs[k].files.statistics || null,
       profile: profiles[k], siblings: profiles.filter((_, other) => other !== k), kind: saved.kind, wirelessPercentage: undefined,
       priorCases: verifiedPriorCases(saved.article.text), timed, useAi, election,
-      initial: saved.initialArticle?.text ? saved.initialArticle : null })));
+      initial: saved.initialArticle?.text ? saved.initialArticle : null }));
+    if (keepImages) {
+      one.article = { ...one.article, images: saved.article.images };
+      one.findings.push(...structuredClone((saved.findings || []).filter(f => String(f.id).startsWith("image-"))));
+      if (saved.ai?.imageCheck && one.ai) one.ai = { ...one.ai, imageCheck: saved.ai.imageCheck };
+    }
+    reviewed.push(one);
   }
   if (reviewed.length > 1) markSiblingImageValues(reviewed.map((r, k) => ({ findings: r.findings, number: profiles[k].number })));
   const judged = await election;
@@ -1042,7 +1052,7 @@ async function rejudgeMembers(memberIds) {
   const updated = members.map((m, k) => {
     const saved = m.result, r = reviewed[k];
     const next = { ...saved, pdfs: surveyPdfs[k], article: r.article, findings: r.findings, ai: r.ai, timings: { ...saved.timings, rejudge: timings },
-      rejudge: { at: now, from: saved.created_at } };
+      rejudge: { at: now, from: saved.created_at, ...(inputs[k].keepImages ? { imagesKept: true } : {}) } };
     if (r.initialArticle) next.initialArticle = r.initialArticle; else delete next.initialArticle;
     if (r.notTarget) next.notTarget = r.notTarget; else delete next.notTarget;
     if (judged) next.election = electionView(judged);
