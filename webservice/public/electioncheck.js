@@ -7,14 +7,13 @@
     fetch('/api/election-check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
       .then(r => r.json())
       .catch(() => ({ decided: false, reason: '확인하지 못했습니다' }));
-  // AI가 기사를 읽고 맥락으로 정한 답(근거 문장·이유)을 보여 준다(2026-12-29: 단어로만 고르지 않음).
-  const why = d => `${d.reason ? `<br><span class="muted">AI 이유: ${esc(d.reason)}</span>` : ''}${d.evidence ? `<br><span class="muted">근거: “${esc(d.evidence.slice(0, 160))}”</span>` : ''}`;
+  // 화면에는 '선거 문항 있음/없음'만 짧게(2026-12-30 담당자: 작은 글이 많아 읽기 힘듦, AI 이유는 필요 없음).
   const verdict = d =>
     !d.decided
-      ? { kind: 'unknown', html: `<b style="color:#8a5a00">? 선거 문항: 판단 못 함 — 대상으로 두니 직접 확인하세요</b>${d.reason ? `<br><span class="muted">${esc(d.reason)}</span>` : ''}` }
+      ? { kind: 'unknown', html: '<b style="color:#8a5a00">? 선거 문항 모름 — 직접 확인</b>' }
       : d.found
-        ? { kind: 'yes', html: `<span style="color:#176b35">✔ 선거 문항 있음 (${esc((d.items || []).join(', ') || '선거 문항')}) — 모니터링 대상</span>${why(d)}` }
-        : { kind: 'no', html: `<b style="color:#a12525">⛔ 선거 문항 없음 — 모니터링 대상 아님.</b> 선거 문항(정당 지지도·차기 총선·차기 대선) 결과가 기사에 없습니다. 틀린 숫자가 있어도 그냥 두면 됩니다(검토하지 않아도 됨).${why(d)}` };
+        ? { kind: 'yes', html: '<span style="color:#176b35">✔ 선거 문항 있음</span>' }
+        : { kind: 'no', html: '<b style="color:#a12525">⛔ 선거 문항 없음</b>' };
 
   window.electionVerdict = verdict; // 저장 결과 줄에도 같은 문구(automode.js showSaved, 2026-12-30)
   // 반자동: 기사 주소를 넣거나 본문을 붙여 넣으면 바로 알린다.
@@ -56,11 +55,11 @@
       const line = document.createElement('div');
       line.className = 'electionline';
       line.style.fontSize = '11px';
-      line.innerHTML = '<span class="muted">선거 문항 미리 확인 중…</span>';
+      line.innerHTML = '<span class="muted">선거 문항 확인 중…</span>';
       cell.append(line);
       const d = await ask({ url: a.url }), v = verdict(d);
       if (!tr.isConnected) return;
-      line.innerHTML = v.kind === 'no' ? `<span class="badge review">대상 아님 — 선거 문항 없음</span> <span class="muted">틀린 게 있어도 그냥 둠 · 검토하지 않아도 됨</span>${why(d)}` : v.html;
+      line.innerHTML = v.html;
       if (v.kind === 'no' && box) {
         box.dataset.notTarget = '1';
         tr.style.opacity = '0.55';

@@ -319,15 +319,14 @@ async function mapThree(items, work) {
     };
     if (first.notTarget) {
       // 선거 문항 없는 기사(2026-12-29 담당자 결정): 모니터링 대상 아님 — AI·시트 작성 단추 없음.
-      cell.innerHTML = `<span class="badge review">대상 아님 — 선거 문항 없음</span><br><span class="muted" style="font-size:11px">이미 검토함 — 기사에 선거 문항(정당 지지도·차기 총선·차기 대선)이 없어 모니터링 대상에서 뺐습니다</span>`;
+      cell.innerHTML = '<b style="color:#a12525">⛔ 선거 문항 없음</b>';
       tr.style.opacity = '0.55';
       return;
     }
     window.sheetButton?.(tr.querySelector('.autoopen'), openId || first.id);
     if (rulesOnly) aiButton(tr, rulesOnly, cell, '', model);
     // 선거 문항(2026-12-30): 저장 결과에 AI 선거 문항 판단이 있으면 줄에 함께 보여 준다(옛 결과는 다시 판정 뒤에 생김).
-    if (first.election && window.electionVerdict) cell.insertAdjacentHTML('beforeend', `<div style="font-size:11px">${window.electionVerdict(first.election).html}</div>`);
-    if (first.rejudge) cell.insertAdjacentHTML('beforeend', `<br><span class="muted" style="font-size:11px">${first.rejudge.partial ? esc(first.rejudge.reason) : '최신 규칙으로 다시 판정함'}</span>`);
+    if (first.election && window.electionVerdict) cell.insertAdjacentHTML('beforeend', `<div>${window.electionVerdict(first.election).html}</div>`);
   }
   // 옛 판 결과 다시 판정(2026-12-30): 두 건씩 서버에 맡기고, 끝나면 그 줄을 새 결과로 다시 그린다. 실패하면 옛 결과를 그대로 둔다.
   async function rejudgeRows(rows, model) {
@@ -335,7 +334,7 @@ async function mapThree(items, work) {
     const one = async ({ tr, cell, olds }) => {
       const line = document.createElement('div');
       line.style.fontSize = '11px';
-      line.innerHTML = '<span class="muted">옛 판 결과 — 최신 규칙으로 다시 판정하는 중…</span>';
+      line.innerHTML = '<span class="muted">다시 판정 중…</span>';
       cell.append(line);
       const ids = [...new Set(olds.map(o => o.id))];
       let failed = '';
@@ -347,7 +346,7 @@ async function mapThree(items, work) {
       try {
         await showSaved(tr, cell, olds, model);
       } catch {}
-      if (failed) cell.insertAdjacentHTML('beforeend', `<br><span class="muted" style="font-size:11px">최신 규칙 다시 판정 실패(옛 결과 그대로): ${esc(failed).slice(0, 120)}</span>`);
+      if (failed) cell.insertAdjacentHTML('beforeend', '<br><span class="muted">다시 판정 실패(옛 결과)</span>');
     };
     await Promise.all(
       Array.from({ length: Math.min(2, rows.length) }, async () => {
@@ -524,7 +523,7 @@ async function mapThree(items, work) {
             ? '<br><span class="muted">표본 수는 기사에 없음</span>'
             : '';
         cell.innerHTML = data.notTarget
-          ? `<span class="badge review">대상 아님 — 선거 문항 없음</span><br><span class="muted" style="font-size:11px">AI가 읽어 보니 선거 문항(정당 지지도·차기 총선·차기 대선) 결과가 없어 모니터링 대상에서 뺐습니다(틀려도 그냥 둠 · AI 확인·시트 작성 안 함). ${esc(data.notTarget.reason || '')}</span>`
+          ? '<b style="color:#a12525">⛔ 선거 문항 없음</b>'
           : `${badges(c)} ${data.ai?.reason === 'rules_only' ? '<span class="muted" style="font-size:11px">규칙만</span>' : '<span class="aichip">AI 확인함</span>'}${c.detail}${doubt}`;
         if (data.notTarget) { tr.style.opacity = '0.55'; const box = tr.querySelector('input[type=checkbox]'); if (box) box.checked = false; }
         tr.querySelector('.autoopen').innerHTML = `<button type="button">결과 열기</button>`;
