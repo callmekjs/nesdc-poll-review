@@ -9,6 +9,7 @@
 // 집계(scripts/gray-causes.mjs)에서 이런 숫자가 'AI가 다른 칸을 고름·못 고름'에 132개 있었다. AI보다 먼저 돌려 AI에게 묻는 숫자도 줄인다.
 import { matchesDisplayedValue } from "../../engine/rules.mjs";
 import { greenBatteryItems } from "./battery.mjs";
+import { greenSampleCounts } from "./samplecount.mjs";
 import { cellNamedIn, columnForms, joinForms, rowForms, segments, squeeze } from "./numbers.mjs";
 
 const ELIGIBLE = new Set(["unresolved_cell", "ambiguous_cell", "ambiguous_group_list", "ambiguous_question",
@@ -197,6 +198,7 @@ export function greenNamedCells(findings, statistics, articleText) {
   stats.breakdown = greenAfterBreakdown(findings, cells, sentences, articleText, cellId);
   stats.neighbor = greenNeighbors(findings, cells, sentences, cellId);
   stats.battery = greenBatteryItems(findings, cells, sentences, articleText); // 묶음 문항 표(lib/battery.mjs, 2026-12-30)
+  stats.samples = greenSampleCounts(findings, statistics?.table_values, articleText); // 집단 사람 수(lib/samplecount.mjs, 2026-12-30)
   return stats;
 }
 
