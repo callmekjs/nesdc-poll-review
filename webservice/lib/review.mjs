@@ -16,7 +16,8 @@ const DATE = /(?:20\d{2}\s*년\s*)?\d{1,2}\s*월\s*(?:\d{1,2}\s*(?:일?\s*[~～�
 const DAY_ONLY = /(?:지난\s*달|지난|이달|오는|이번\s*달)\s*\d{1,2}(?!\d|\s*(?:월|주|년|차|개|명|%|시))\s*(?:(?:일?\s*[~～∼〜\-–]|일\s*(?:부터|에서))\s*(?:(?:지난|이달|오는|이번\s*달)\s*)?\d{1,2}\s*일(?:\s*까지)?|(?:\s*일?\s*(?:과|와|및|,|·|ㆍ)\s*\d{1,2})+\s*일|일)?/g;
 // "한국갤럽이 1~3일 전국 성인 1000명에게"(2026-12-04 조선·뷰스앤뉴스·신아일보)처럼 '지난' 없이 기간만 쓴 조사일.
 // 하루짜리("3일")는 발표일·기사일과 헷갈리므로 두 날을 잇는 기간만 잡는다.
-const RANGE_ONLY = /(?<![\d.월]\s*)(?<![\d.])\d{1,2}\s*(?:일?\s*[~～∼〜\-–]|일\s*부터)\s*\d{1,2}\s*일(?:\s*까지)?/g;
+// "…집계됐다. 21~23일 진행한 이 조사"(2026-12-30 위키트리 17424): 앞 문장 끝의 마침표 뒤는 막지 않는다(소수점 '3.21~'만 막음).
+const RANGE_ONLY = /(?<!월\s*)(?<!\d\s+)(?<!\d\.\s?)(?<![\d.])\d{1,2}\s*(?:일?\s*[~～∼〜\-–]|일\s*부터)\s*\d{1,2}\s*일(?:\s*까지)?/g;
 // 날짜 비교 전에 '지난달'·'지난'·'이달' 같은 말을 뺀다("30일부터 1일까지"로 읽게).
 // "지난달 30일부터 이달 4일까지"처럼 달을 넘는 기간은 '지난달·이달'을 남겨 실제 날짜로 펼친다(2026-12-13 QA, numbers.mjs datesFrom).
 const CROSS_MONTH = /(?:지난\s*달|전월)\s*\d{1,2}\s*일\s*(?:부터|[~～∼〜\-–])\s*(?:이달|이번\s*달|금월)\s*\d{1,2}\s*일/;
@@ -427,6 +428,20 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
         // 공동 의뢰 회사 나누기: "(주)엠브레인퍼블릭, 케이스탯리서치, …"(2026-12-24 NBS 17424)처럼 쉼표로 이은 이름은 core에서 쉼표가
         // 지워져 한 덩어리가 되므로, 원래 표기(raw)에서 먼저 나눈 뒤 법인 표기를 뗀다.
         const parts = item.id === "requester" && !registered.self ? registered.raw.split(/[\/,、]|및/).map(coreName).filter(part => part.length >= 3) : [];
+        // "엠브레인퍼블릭 등 여론조사기관 4개사가 … 내놓은 전국지표조사"(2026-12-30 위키트리 17424 NBS): 공동 의뢰 회사 하나와 '등 N개사'(N = 등록된 회사 수)로
+        // 모두를 가리켰으면 의뢰자는 기재된 것이다. 조사기관이 그 공동 회사 중 하나면 조사기관도 같다.
+        const jointParts = registeredName(pdfs, "requester")?.raw.split(/[\/,、]|및/).map(coreName).filter(part => part.length >= 3) || [];
+        const groupOf = source => {
+          if (jointParts.length < 2 || (item.id === "agency" && !jointParts.includes(registered.core))) return null;
+          const NUM = { 2: "두|2", 3: "세|3", 4: "네|4", 5: "다섯|5" }[jointParts.length];
+          if (!NUM) return null;
+          for (const part of jointParts) {
+            const re = new RegExp(`${[...part].join("\\s*")}\\s*(?:\\([^)]{0,10}\\))?\\s*등\\s*(?:여론\\s*조사\\s*)?(?:조사\\s*)?(?:전문\\s*)?(?:기관\\s*)?(?:${NUM})\\s*(?:개\\s*사|개\\s*기관|곳|개\\s*회사|개\\s*업체|사)`);
+            const m = re.exec(source);
+            if (m) return { start: m.index, end: m.index + m[0].length, quote: m[0], introduced: true, group: jointParts.length };
+          }
+          return null;
+        };
         const findName = source => {
           if (item.id === "agency" || registered.self) return findNameInArticle(source, registered.core, AGENCY_CUE, NAME_CONDUCTED, NAME_SOURCE);
           if (parts.length < 2) return findNameInArticle(source, registered.core, /의뢰/, REQUESTER_ASKED);
@@ -438,7 +453,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
           return { ...first, quote: each.map(f => f.quote).join("·"), introduced: each.every(f => f.introduced), parts: parts.length };
         };
         // "이날 한국갤럽 조사(지난 8~10일 전화면접조사·…)"(2026-12-14 한겨레·대구일보 17400): 이름 바로 뒤 '조사(날짜 …)'도 조사기관 소개다.
-        let found = findName(view);
+        let found = findName(view) || groupOf(view);
         if (!found && surveys.active) otherNameAnchor = findName(text);
         // 이름 자체가 등록된 기관·의뢰자 이름과 같고, 그 문장이 이번 조사일 수도 있는 곳(같은 기관의 두 조사를 함께 말한 문장)이면
         // 어느 조사 것이든 이름은 맞다(2026-12-03 굿모닝충청: 여론조사꽃 ARS·전화면접).
@@ -463,6 +478,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
           status = "충족·일치";
           nameDetail = registered.self
             ? `등록현황 조사의뢰자는 '${registered.raw}'(자체 조사)라 의뢰자가 곧 조사기관입니다. 기사에 '${found.quote}'가 조사기관으로 나옵니다.`
+            : found.group ? `기사의 '${found.quote}'가 등록현황 조사의뢰자 '${registeredName(pdfs, "requester").raw}' ${found.group}곳을 모두 가리킵니다${item.id === "agency" ? `(조사기관 '${registered.raw}'도 그중 하나)` : ""}.`
             : found.parts ? `등록현황 ${label} '${registered.raw}'의 ${found.parts}곳(${found.quote})이 모두 기사에 조사 주체로 나옵니다((주) 같은 법인 표기와 '인터내셔널' 같은 끝말은 빼고 비교).`
             : `기사의 '${found.quote}'가 등록현황 ${label} '${registered.raw}'와 같습니다((주) 같은 법인 표기와 '조사연구소' 같은 끝말은 빼고 비교).`;
         } else {
@@ -497,7 +513,7 @@ export function reviewSources({ article, pdfs, kind, wirelessPercentage, sibling
     if (item.id === "nesdc_reference" && status === "추가 확인 필요") {
       // "중앙선거여론조사심의위 홈페이지에서 상세 사항을 확인"(2026-12-14 프레시안)처럼 '심의위'로 줄여 써도 같다.
       // "심의위원회(www.nesdc.go.kr) 홈페이지 참조"(2026-12-17 OBS)처럼 괄호 속 주소의 점은 문장 끝이 아니다.
-      const home = /중앙\s*선거\s*여론\s*조사\s*심의\s*위(?:\s*원\s*회)?\s*(?:\([^)\n]{0,40}\))?[^.\n]{0,20}?홈\s*페이지/.exec(view);
+      const home = /중앙\s*선거\s*여론\s*조사\s*심의\s*위(?:\s*원\s*회)?\s*(?:\([^)\n]{0,40}\))?[^.\n]{0,20}?(?:홈\s*페이지|누리집|웹\s*사이트)/.exec(view); // '누리집'(2026-12-30 위키트리)
       if (home) {
         status = "충족·일치";
         referenceDetail = `기사에 '${home[0].replace(/\s+/g, " ")}' 안내가 있습니다.`;
