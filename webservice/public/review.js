@@ -196,6 +196,7 @@ async function start() {
       await showReview(data, { role: $('pdfRole').value, page: pdfPage, findingId: selected?.id });
     else await showReview(data);
     const render = Math.round(performance.now() - renderStart);
+    window.afterSemiReview?.(data); // 자동 모드 줄에서 넘어온 반자동 검토면 그 줄을 새 결과로(automode.js, 2026-12-30)
     await loadHistory();
     // 단계별 시간(2026-11-22): 기사 수집·PDF 추출은 동시에 진행되어 합이 전체보다 클 수 있다.
     const t = data.timings || {},

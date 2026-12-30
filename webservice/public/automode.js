@@ -106,6 +106,70 @@ async function mapThree(items, work) {
     $('pasteHelp').innerHTML =
       '<b>자동 모드에서 넘어온 기사입니다.</b> 새 탭에 열린 기사에서 제목부터 본문 끝까지 복사해 여기에 붙여 넣고 검토 단추를 누르세요. 올린 PDF는 그대로 씁니다. 자동 검토 목록은 위의 "자동 모드" 단추를 누르면 다시 보입니다.';
   }
+  // 회색 많은 기사 반자동으로(2026-12-30 담당자: "탭 2개를 열어 하나는 반자동, 하나는 자동으로 돌리고 있다"): 자동 모드 줄의 [반자동으로 다시 검토]를
+  // 누르면 같은 화면에서 반자동으로 바뀌고 기사 주소·검토 종류·최초 공표 주소가 채워진다(올린 PDF·고른 AI 모델은 그대로). 본문 붙여넣기는 필요 없다.
+  // 검토가 끝나면 위에 [자동 모드 목록으로 돌아가기]가 뜨고, 자동 모드 목록의 그 줄도 새 결과로 바뀐다.
+  let semiFrom = null;
+  function semiAgain(tr, a, initialUrl) {
+    semiFrom = { tr, a };
+    setMode('semi');
+    $('url').value = a.url;
+    $('kind').value = a.kind === 'initial' ? 'initial' : 'citation';
+    $('pasteText').value = '';
+    if ($('initialUrl')) $('initialUrl').value = initialUrl || '';
+    $('pasteHelp').innerHTML = '';
+    backBar(true);
+    $('runBar').scrollIntoView({ block: 'center' });
+    $('status').textContent = '자동 모드에서 넘어온 기사입니다. 필요하면 AI 모델을 고른 뒤 [검토 시작]을 누르세요.';
+  }
+  function backBar(show) {
+    let bar = $('semiBack');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'semiBack';
+      bar.className = 'actions';
+      bar.innerHTML = '<button type="button" class="primary">← 자동 모드 목록으로 돌아가기</button>';
+      bar.querySelector('button').onclick = () => {
+        backBar(false);
+        setMode('auto');
+        const tr = semiFrom?.tr;
+        semiFrom = null;
+        (tr?.isConnected ? tr : $('autoPanel'))?.scrollIntoView({ block: 'center' });
+      };
+      $('runBar').before(bar);
+    }
+    bar.hidden = !show;
+  }
+  window.afterSemiReview = async data => {
+    const from = semiFrom;
+    if (!from?.tr?.isConnected || !data?.id || sameUrl(data.article?.url || '') !== sameUrl(from.a.url)) return;
+    const cell = from.tr.querySelector('.autostate');
+    try {
+      const c = await countsOf(data);
+      cell.innerHTML = `${badges(c)} <span class="aichip">반자동으로 다시 검토함</span>${c.detail}`;
+      const open = from.tr.querySelector('.autoopen');
+      open.innerHTML = '<button type="button">결과 열기</button>';
+      open.querySelector('button').onclick = async () => {
+        await showReview(await loadReview(c.openId || data.id));
+        $('comparePanel').scrollIntoView({ block: 'start' });
+      };
+      if (!data.notTarget) window.sheetButton?.(open, c.openId || data.id);
+      againSemiButton(from.tr, from.a);
+    } catch {}
+  };
+  // 검토가 끝난(또는 저장된) 줄마다 붙는 단추. 회색이 많으면 눈에 띄게.
+  function againSemiButton(tr, a, gray = 0) {
+    const box = tr?.querySelector('.autoopen');
+    if (!box || box.querySelector('.semiagain')) return;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'semiagain' + (gray >= 5 ? ' primary' : '');
+    b.textContent = '반자동으로 다시 검토';
+    b.title = '같은 화면에서 반자동 모드로 바꿔 이 기사를 다시 검토합니다(AI 모델을 골라 돌릴 수 있음)';
+    const initialUrl = (lastRun?.surveys || [])[a.which?.[0]]?.initialUrl || '';
+    b.onclick = () => semiAgain(tr, a, initialUrl);
+    box.append(' ', b);
+  }
   const isBreaking = title => /(?:^|[\[(【<\s])(?:속보|1보|긴급)(?:[\])】>\s]|$)/.test(String(title || ''));
   // 속보 다시 검토: 같은 요청을 다시 보내 기사를 새로 읽는다(그 뒤 결과를 연다).
   function againButton(tr, cell, body) {
@@ -287,7 +351,7 @@ async function mapThree(items, work) {
     );
   }
   // 이미 검토한 결과 보여 주기(AI·접속 안 함). 묶음이면 탭을 모두 더해 보여 준다.
-  async function showSaved(tr, cell, olds, model) {
+  async function showSaved(tr, cell, olds, model, a = null) {
     const seen = new Set(),
       sums = { red: 0, missing: 0, gray: 0, green: 0 };
     let details = '',
@@ -325,13 +389,14 @@ async function mapThree(items, work) {
     }
     window.sheetButton?.(tr.querySelector('.autoopen'), openId || first.id);
     if (rulesOnly) aiButton(tr, rulesOnly, cell, '', model);
+    if (a) againSemiButton(tr, a, sums.gray);
     // 선거 문항(2026-12-30): 저장 결과에 AI 선거 문항 판단이 있으면 줄에 함께 보여 준다(옛 결과는 다시 판정 뒤에 생김).
     if (first.election && window.electionVerdict) cell.insertAdjacentHTML('beforeend', `<div>${window.electionVerdict(first.election).html}</div>`);
   }
   // 옛 판 결과 다시 판정(2026-12-30): 두 건씩 서버에 맡기고, 끝나면 그 줄을 새 결과로 다시 그린다. 실패하면 옛 결과를 그대로 둔다.
   async function rejudgeRows(rows, model) {
     let next = 0;
-    const one = async ({ tr, cell, olds }) => {
+    const one = async ({ tr, cell, olds, a }) => {
       const line = document.createElement('div');
       line.style.fontSize = '11px';
       line.innerHTML = '<span class="muted">다시 판정 중…</span>';
@@ -344,7 +409,7 @@ async function mapThree(items, work) {
       }
       if (!tr.isConnected) return;
       try {
-        await showSaved(tr, cell, olds, model);
+        await showSaved(tr, cell, olds, model, a);
       } catch {}
       if (failed) cell.insertAdjacentHTML('beforeend', '<br><span class="muted">다시 판정 실패(옛 결과)</span>');
     };
@@ -534,6 +599,7 @@ async function mapThree(items, work) {
         };
         if (!data.notTarget) window.sheetButton?.(tr.querySelector('.autoopen'), c.openId || data.id);
         if (data.ai?.reason === 'rules_only') aiButton(tr, data.id, cell, doubt, model);
+        if (!data.notTarget) againSemiButton(tr, a, c.gray);
         done++;
       } catch (error) {
         const msg = /failed to fetch|networkerror|load failed/i.test(error.message)
@@ -829,14 +895,14 @@ async function mapThree(items, work) {
         // 다시 검토(2026-12-24 담당자 "한 번 검토해도 또 검토할 수 있게"): 체크 상자는 잠그지 않고 비워 둔다 — 담당자가 체크해야만 다시 검토(비용).
         if (olds.every(Boolean)) {
           try {
-            await showSaved(tr, cell, olds, model);
+            await showSaved(tr, cell, olds, model, a);
             // 옛 판 프로그램 결과(2026-12-30 담당자: "한 번 AI가 돌렸어도 지금 업데이트된 것이 다 적용되게"): 판정 규칙이 바뀐 뒤의 저장 결과는
             // 체크해 두어 [고른 기사 검토]로 최신 규칙으로 다시 판정한다. AI 답은 서버에 저장된 것을 다시 써 비용이 거의 없다.
             box.checked = false;
             box.dataset.reviewed = '1';
             // 옛 판 프로그램 결과(2026-12-30 담당자: "이전에 AI 돌렸던 것도 선거 문항이 있는지 · 업데이트한 것을 다 적용"): 목록을 보여 준 뒤
             // 서버가 저장된 PDF·본문·그림으로 최신 규칙(선거 문항 판단 포함) 다시 판정을 하고 줄을 새 결과로 바꾼다(아래 rejudgeRows).
-            if (olds.some(o => o.stale)) staleRows.push({ tr, cell, olds });
+            if (olds.some(o => o.stale)) staleRows.push({ tr, cell, olds, a });
             continue;
           } catch {}
         }
