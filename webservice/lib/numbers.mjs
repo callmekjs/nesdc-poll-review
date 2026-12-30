@@ -839,6 +839,20 @@ function sameTableRepeated(tables) {
   return first != null && unique.every(t => signature(t) === first);
 }
 
+// 이름만 조금 다른 같은 응답(2026-12-30 담당자 17426 한국경제, "굉장히 위험"): 총선 가상 투표 표의 '조국혁신당후보'는 기사의 '조국혁신당'과
+// 같은 응답이다. 한쪽 이름이 다른 쪽 이름에 '후보·후보자·지지'만 더 붙은 모양이면 같은 이름으로 본다.
+export function sameAnswerName(a, b) {
+  const x = String(a || ""), y = String(b || "");
+  if (x.length < 2 || y.length < 2 || x === y) return x === y && x.length >= 2;
+  const [short, long] = x.length < y.length ? [x, y] : [y, x];
+  return long.startsWith(short) && /^(?:후보자?|후보지지|지지)$/.test(long.slice(short.length));
+}
+// 다른 표의 같은 집단(행)·같은 응답(이름만 조금 달라도) 칸 값이 기사 숫자와 정확히 같은지: 그러면 표를 잘못 골랐을 수 있어
+// 빨강으로 단정하지 않는다(가상 투표 문단의 '조국혁신당 9.1%'를 정당지지도 표 7.2와 비교한 거짓 빨강).
+function nameTwinIn(tables, cell, value, unit) {
+  return tables.find(t => t.id !== cell.tableId && t.title !== cell.title && t.cells.some(c => c.row === cell.row && c.unit === unit
+    && Math.abs(c.value - value) < 1e-9 && sameAnswerName(c.column, cell.column))) || null;
+}
 function buildTables(statistics, ownDates = null) {
   const byId = new Map();
   for (const raw of statistics?.table_values || []) {
@@ -2549,6 +2563,9 @@ function compareOneNumber(number, i, env) {
     // 문장 안에 표 제목이 나와 그 표를 고른 경우는 제외한다("장동혁 체제 … 낮다 60.6%"는 김민석 체제 표 값과 같아도 빨강).
     const altTable = candidates.find(c => c !== pick && c.table !== pick.table && (!pick.inSentence || c.inSentence) && (!areaOf(c) || areaOf(pick) || !unnamedArea(c))
       && [...c.values].some(matches));
+    // - 다른 표의 같은 집단·같은 응답(이름만 '후보'가 더 붙는 등) 칸이 기사 값과 정확히 같다(2026-12-30 17426: '조국혁신당 9.1%'는
+    //   총선 가상 투표 표 '조국혁신당후보 9.1' 값인데 정당지지도 표 7.2와 비교해 빨강). 문장에 표 제목이 나와 고른 표는 제외.
+    const nameTwin = !pick.inSentence ? nameTwinIn(tables, { ...cell, tableId: cell.tableId || pick.table.id, title: pick.table.title }, number.value, number.unit) : null;
     // - 숫자 바로 뒤 따옴표 속 응답 이름이 비교한 칸과 다르다("조국 73.8% '반대'").
     const otherLabel = labeledAfter.find(key => key !== cell.column);
     // - 기사에 이름이 나온 다른 행의 값과 같다("호남 … 국민의힘은 TK 급락(61.0→53.0%)").
@@ -2578,7 +2595,7 @@ function compareOneNumber(number, i, env) {
     // "범여권 차기 대통령감으로는 조국 … 8.4%"(2026-12-14 YTN 17400 — 함께 소개한 ARS 조사): 결과표가 정수로만 적힌 조사(갤럽)에서 소수점
     // 아래가 있는 기사 숫자는 이번 결과표 값일 수 없다(반올림 안의 차이는 withinPdfRounding이 따로 본다). 다른 조사 값일 수 있어 단정하지 않는다.
     const fractionalVsInteger = integerStats && number.unit === "%" && !Number.isInteger(number.value);
-    const confident = !fractionalVsInteger && !guarded && !pick.partyless && !otherPoll && !duplicateRow && !sameTableElsewhere.length && !altTable && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle && !crossTable && (pick.rowSource === "explicit"
+    const confident = !fractionalVsInteger && !guarded && !pick.partyless && !otherPoll && !duplicateRow && !sameTableElsewhere.length && !altTable && !nameTwin && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle && !crossTable && (pick.rowSource === "explicit"
       || (pick.rowSource === "default" && !SUBGROUP_CUE.test(sentenceText) && !sameColumnElsewhere.length)
       || (pick.rowSource === "inherited" && !sameColumnElsewhere.length));
     // PDF가 기사보다 덜 자세히 적혀 있으면(기사 41.5% ↔ PDF 42%) PDF 반올림 안의 차이는 단정하지 않는다.
@@ -2623,7 +2640,7 @@ function compareOneNumber(number, i, env) {
     // 갤럽처럼 정수로 적힌 표는 기사 값(26%)이 다른 줄·다른 표에도 우연히 있는 일이 흔하다. 그 '우연한 같은 값'만이
     // 의심 이유이고, 같은 문장이나 바로 앞 문장의 다른 수치가 같은 표·같은 행 칸과 정확히 일치했다면(진보당 1%)
     // 표와 행이 확인된 것으로 보고 빨강으로 한다. 다른 조사 인용·다른 응답 이름·다른 문항 제목 같은 의심은 그대로 회색.
-    const coincidenceOnly = !confident && !fractionalVsInteger && !withinPdfRounding && !guarded && !pick.partyless && !otherPoll && !duplicateRow && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle
+    const coincidenceOnly = !confident && !fractionalVsInteger && !withinPdfRounding && !guarded && !pick.partyless && !otherPoll && !duplicateRow && !nameTwin && !otherLabel && !mentionedRowMatch && !weakColumn && !otherTitle
       && (pick.rowSource === "explicit" || pick.rowSource === "inherited"
         || (pick.rowSource === "default" && !SUBGROUP_CUE.test(withoutLabels(sentenceText, [cell.column, cell.column_label]))));
     // 단, 소수점까지 같은 값이 같은 열의 다른 줄에 있으면 우연이 아니라 다른 집단의 값일 가능성이 크다(2026-12-02 시민일보 제목
@@ -2636,6 +2653,7 @@ function compareOneNumber(number, i, env) {
       : viaMeaning ? `기사의 '${pick.saidAs}' 표현을 같은 뜻의 칸으로 보고 비교했지만 값이 정확히 같지 않아 판단하지 않았습니다.`
       : confident && withinPdfRounding ? `PDF 값(${cell.raw})이 기사보다 덜 자세히 적혀 있어 반올림 차이일 수 있습니다.`
       : altTable ? `다른 표(${altTable.table.title})의 같은 이름 칸 값과 같아, 표를 잘못 골랐을 수 있습니다.`
+      : nameTwin ? `다른 표(${nameTwin.title || "제목 없음"})의 같은 응답 칸 값과 같아, 표를 잘못 골랐을 수 있습니다.`
       : otherLabel ? `숫자 바로 뒤에 다른 응답 이름('${otherLabel}')이 있어 비교한 칸이 맞는지 확실하지 않습니다.`
       : mentionedRowMatch ? `기사 값이 문장에 나온 다른 집단(${mentionedRowMatch.row_label || mentionedRowMatch.row}) 값과 같아, 행 연결이 틀렸을 수 있습니다.`
       : weakColumn ? "응답 이름(열)과 숫자 사이가 떨어져 있어 비교한 칸이 맞는지 확실하지 않습니다."
@@ -2664,7 +2682,10 @@ function finishNumberCheck(env) {
       && (r.sentence === later.sentence || r.sentence === later.sentence - 1)
       && r.cell.tableId === later.cell.tableId && r.cell.row === later.cell.row
       // 사례수(명)는 문항마다 같은 값이 되풀이돼 표를 확정하는 근거가 못 된다(2026-12-13 TV조선 "지지층 336명 … 한 후보자는 적합 37%").
-      && r.cell.unit === later.cell.unit);
+      && r.cell.unit === later.cell.unit
+      // 이웃 숫자가 다른 표의 같은 집단·같은 응답 칸과도 정확히 같으면 이 표라는 증거가 못 된다(2026-12-30 17426: '진보당 1.1%'는
+      // 정당지지도 표와 총선 가상 투표 표 둘 다 1.1).
+      && !nameTwinIn(tables, r.cell, r.cell.value, r.cell.unit));
     if (!by) continue;
     const neighbor = articleText.slice(by.index, by.end);
     results[later.at] = { ...results[later.at], ...later.mismatch, comparisonReason: undefined,
