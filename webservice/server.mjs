@@ -925,6 +925,149 @@ app.post("/api/reviews/:id/ai", async (req, res) => {
   } catch (error) { failRequest(req, res, error); }
 });
 
+// 옛 판 결과 다시 판정(2026-12-30 담당자: "이전에 AI 돌렸던 것도 선거 문항이 있는지 알고 싶다 · AI가 검토한 부분이라도 업데이트한 것을 다 적용").
+// 판정 프로그램 지문(RULE_FINGERPRINT)이 다른 저장 결과를, 기사 사이트에 다시 접속하지 않고 저장해 둔 PDF·본문·그림·최초 공표 글로
+// 처음부터 다시 판정한다(PDF도 지금 읽는 프로그램으로 다시 읽음, 선거 문항 판단 포함). 같은 질문의 AI 답은 저장소(lib/aicache.mjs)에서 꺼내 비용이 없다.
+// 처음에 AI 없이 규칙만 검토한 결과는 규칙만으로 다시 판정한다(비용 늘리지 않음). 7일이 지나 PDF가 정리됐거나 그림 파일이 지워진 결과는
+// 숫자 판정은 그대로 두고 선거 문항만 다시 판단한다(정리된 결과는 기사 주소를 다시 읽음). 묶음(조사 여러 개)은 함께 다시 판정한다.
+// 하루 AI 비용 상한에 닿았으면 AI를 썼던 결과는 그대로 둔다(AI 초록이 사라지지 않게) — 다음에 다시 시도한다.
+const rejudging = new Map();
+let rejudgeActive = 0;
+const rejudgeWaiters = [];
+const isStale = row => row && row.rule_version !== RULE_FINGERPRINT;
+async function rejudgeReview(id) {
+  const row = db.prepare("SELECT result_json, rule_version FROM reviews WHERE id=?").get(id);
+  if (!row) return null;
+  const result = store.readResult(row.result_json);
+  if (!isStale(row)) return result;
+  const memberIds = result.group?.members?.length > 1 ? result.group.members.map(m => m.id) : [id];
+  const key = [...memberIds].sort().join(",");
+  if (!rejudging.has(key)) {
+    const job = (async () => {
+      if (rejudgeActive >= 2) await new Promise(resolve => rejudgeWaiters.push(resolve));
+      rejudgeActive++;
+      try { await rejudgeMembers(memberIds); }
+      finally { rejudgeActive--; rejudgeWaiters.shift()?.(); }
+    })();
+    rejudging.set(key, job);
+    job.finally(() => rejudging.delete(key)).catch(() => {});
+  }
+  await rejudging.get(key);
+  const after = db.prepare("SELECT result_json FROM reviews WHERE id=?").get(id);
+  return after ? store.readResult(after.result_json) : result;
+}
+async function rejudgeMembers(memberIds) {
+  const members = memberIds.map(memberId => {
+    const r = db.prepare("SELECT result_json, rule_version FROM reviews WHERE id=?").get(memberId);
+    return r ? { id: memberId, result: store.readResult(r.result_json), stale: isStale(r) } : null;
+  }).filter(Boolean);
+  if (!members.some(m => m.stale)) return;
+  const readSaved = (memberId, name) => readFile(join(dataDir, memberId, name)).catch(() => null);
+  // 다시 판정할 재료가 모두 있는지: 정리되지 않았고, 저장한 PDF와 기사 그림 파일이 모두 남아 있어야 한다.
+  const inputs = await Promise.all(members.map(async m => {
+    const saved = m.result;
+    if (saved.pruned || !saved.pdfs || !saved.article?.text) return null;
+    const files = {};
+    for (const role of PDF_ROLES) {
+      if (!saved.pdfs[role]) continue;
+      const raw = await readSaved(m.id, role);
+      if (!raw) return null;
+      files[role] = { name: saved.pdfs[role].name || `${role}.pdf`, raw, sha256: createHash("sha256").update(raw).digest("hex") };
+    }
+    if (!files.registration || !files.questionnaire) return null;
+    const imageFiles = [];
+    for (const meta of saved.article.images || []) {
+      const raw = await readSaved(m.id, `image-${meta.index}`);
+      if (!raw) return null;
+      imageFiles.push({ ...meta, raw });
+    }
+    return { files, imageFiles };
+  }));
+  const first = members[0].result;
+  // 처음에 AI를 썼던 결과인지(규칙만 검토는 규칙만으로 다시 판정한다). 선거 문항 없음으로 AI를 건너뛴 결과도 AI를 쓰던 검토로 본다.
+  const usedAi = members.some(m => m.result.ai?.reason !== "rules_only");
+  const budgetHit = aiLedger.overLimit();
+  const now = new Date().toISOString();
+  const write = db.prepare("UPDATE reviews SET result_json=?, model=?, rule_version=? WHERE id=?");
+  const full = inputs.every(Boolean) && !(budgetHit && usedAi);
+  if (!full) {
+    if (budgetHit) return; // 상한: 다음에 다시
+    // 선거 문항만 다시 판단(숫자 판정은 그대로). 정리된 결과는 본문이 없어 기사 주소를 다시 읽는다.
+    let text = first.article?.text || "", title = first.article?.title || "";
+    const url = first.article?.url || null;
+    if (!text && url && !/\.pdf(?:$|[?#])/i.test(url)) {
+      try { const captured = await captureUrl(safeUrl(url)); text = captured.text || ""; title = captured.title || title; } catch { text = ""; }
+    }
+    const judged = text ? await judgeArticleElection(unifyCompatChars(text), title, url ? articleKey(url) : null).catch(() => null) : null;
+    if (!judged || judged.ai?.state !== "used") return; // 기사를 못 읽었거나 AI가 답하지 못함 → 옛 판 그대로 두고 다음에 다시
+    db.exec("BEGIN");
+    try {
+      for (const m of members) {
+        const next = { ...m.result, rejudge: { at: now, partial: true, reason: m.result.pruned ? "7일 지나 PDF가 정리돼 숫자는 다시 판정하지 못하고 선거 문항만 다시 판단했습니다" : "저장된 PDF나 기사 그림이 없어 숫자는 다시 판정하지 못하고 선거 문항만 다시 판단했습니다" } };
+        next.election = electionView(judged);
+        if (judged.decided && !judged.found) next.notTarget = { reason: judged.reason, evidence: judged.evidence }; else delete next.notTarget;
+        write.run(store.packResult(next), m.result.ai?.model || null, RULE_FINGERPRINT, m.id);
+      }
+      db.exec("COMMIT");
+    } catch (error) { db.exec("ROLLBACK"); throw error; }
+    return;
+  }
+  // 처음부터 다시 판정: PDF를 지금 프로그램으로 다시 읽고, 선거 문항을 판단하고, 조사마다 같은 순서로 판정한다.
+  const surveyPdfs = await Promise.all(members.map(async (m, k) => Object.fromEntries(await Promise.all(Object.entries(inputs[k].files)
+    .map(async ([role, file]) => [role, { ...(await pdfExtract(file)), name: file.name, sha256: file.sha256 }])))));
+  const profiles = surveyPdfs.map(pdfs => surveyProfile(pdfs));
+  const article = first.article;
+  const election = judgeArticleElection(unifyCompatChars(article.text), article.title || "", article.url ? articleKey(article.url) : null).catch(() => null);
+  const timings = {};
+  const timed = async (name, work) => { const t = performance.now(); try { return await work(); } finally { timings[name] = Math.max(timings[name] || 0, Math.round(performance.now() - t)); } };
+  const aiModel = pickModel(first.ai?.model);
+  const reviewed = [];
+  for (const [k, m] of members.entries()) {
+    const saved = m.result;
+    const useAi = usedAi && saved.ai?.reason !== "rules_only";
+    const imageFiles = inputs[k].imageFiles;
+    if (useAi && imageFiles.length) {
+      const context = await (await getBrowser()).newContext({ javaScriptEnabled: false });
+      try { await Promise.all(imageFiles.map(async file => { file.aiRaw = await enlargeForAi(context, file); })); }
+      finally { await context.close().catch(() => {}); }
+    }
+    reviewed.push(await withModel(aiModel, () => reviewOneSurvey({ baseArticle: saved.article, imageFiles, pdfs: surveyPdfs[k], statisticsFile: inputs[k].files.statistics || null,
+      profile: profiles[k], siblings: profiles.filter((_, other) => other !== k), kind: saved.kind, wirelessPercentage: undefined,
+      priorCases: verifiedPriorCases(saved.article.text), timed, useAi, election,
+      initial: saved.initialArticle?.text ? saved.initialArticle : null })));
+  }
+  if (reviewed.length > 1) markSiblingImageValues(reviewed.map((r, k) => ({ findings: r.findings, number: profiles[k].number })));
+  const judged = await election;
+  const issues = r => r.findings.filter(f => f.status === "수치 불일치" || f.status === "내용 불일치").length;
+  const updated = members.map((m, k) => {
+    const saved = m.result, r = reviewed[k];
+    const next = { ...saved, pdfs: surveyPdfs[k], article: r.article, findings: r.findings, ai: r.ai, timings: { ...saved.timings, rejudge: timings },
+      rejudge: { at: now, from: saved.created_at } };
+    if (r.initialArticle) next.initialArticle = r.initialArticle; else delete next.initialArticle;
+    if (r.notTarget) next.notTarget = r.notTarget; else delete next.notTarget;
+    if (judged) next.election = electionView(judged);
+    if (surveyPdfs[k].statistics) next.pdfHealth = pdfHealth(surveyPdfs[k].statistics);
+    if (next.group?.members) next.group = { ...next.group, members: next.group.members.map((g, j) => ({ ...g, issues: reviewed[j] ? issues(reviewed[j]) : g.issues })) };
+    return next;
+  });
+  db.exec("BEGIN");
+  try {
+    updated.forEach((u, k) => write.run(store.packResult(u), u.ai?.model || members[k].result.ai?.model || null, RULE_FINGERPRINT, members[k].id));
+    db.exec("COMMIT");
+  } catch (error) { db.exec("ROLLBACK"); throw error; }
+  recordAiCost(updated, "rejudge");
+}
+app.post("/api/reviews/:id/rejudge", async (req, res) => {
+  try {
+    if (!/^[0-9a-f-]{36}$/.test(req.params.id)) return res.status(404).json({ error: "검토 이력이 없습니다." });
+    const result = await rejudgeReview(req.params.id);
+    if (!result) return res.status(404).json({ error: "검토 이력이 없습니다." });
+    const row = db.prepare("SELECT completed_at, missed_count, rule_version FROM reviews WHERE id=?").get(req.params.id);
+    res.json({ ...withMemberNames(result), stale: isStale(row), completed_at: row?.completed_at || null, missed_count: row?.missed_count || 0,
+      feedback: db.prepare("SELECT * FROM feedback WHERE review_id=? ORDER BY created_at DESC").all(req.params.id), notes: reviewNotes(req.params.id) });
+  } catch (error) { logError("rejudge", error, { review: req.params.id }); failRequest(req, res, error); }
+});
+
 app.get("/api/failed-urls", (_req, res) => {
   res.json(db.prepare("SELECT id, created_at, url, reason FROM failed_urls ORDER BY id DESC LIMIT 300").all());
 });
@@ -950,9 +1093,10 @@ function withMemberNames(result) {
   return { ...result, group: { ...result.group, members: named } };
 }
 app.get("/api/reviews/:id", (req, res) => {
-  const row = db.prepare("SELECT result_json, completed_at, missed_count FROM reviews WHERE id=?").get(req.params.id);
+  const row = db.prepare("SELECT result_json, completed_at, missed_count, rule_version FROM reviews WHERE id=?").get(req.params.id);
   if (!row) return res.status(404).json({ error: "검토 이력이 없습니다." });
-  res.json({ ...withMemberNames(store.readResult(row.result_json)), completed_at: row.completed_at || null, missed_count: row.missed_count || 0, feedback: db.prepare("SELECT * FROM feedback WHERE review_id=? ORDER BY created_at DESC").all(req.params.id),
+  // stale: 옛 판 프로그램 결과(2026-12-30) — 화면이 POST /api/reviews/:id/rejudge로 최신 규칙 다시 판정을 부른다.
+  res.json({ ...withMemberNames(store.readResult(row.result_json)), stale: isStale(row), completed_at: row.completed_at || null, missed_count: row.missed_count || 0, feedback: db.prepare("SELECT * FROM feedback WHERE review_id=? ORDER BY created_at DESC").all(req.params.id),
     notes: reviewNotes(req.params.id) });
 });
 app.get("/api/reviews/:id/files/:role", async (req, res) => {

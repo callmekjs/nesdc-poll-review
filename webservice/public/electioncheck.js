@@ -16,6 +16,7 @@
         ? { kind: 'yes', html: `<span style="color:#176b35">✔ 선거 문항 있음 (${esc((d.items || []).join(', ') || '선거 문항')}) — 모니터링 대상</span>${why(d)}` }
         : { kind: 'no', html: `<b style="color:#a12525">⛔ 선거 문항 없음 — 모니터링 대상 아님.</b> 선거 문항(정당 지지도·차기 총선·차기 대선) 결과가 기사에 없습니다. 틀린 숫자가 있어도 그냥 두면 됩니다(검토하지 않아도 됨).${why(d)}` };
 
+  window.electionVerdict = verdict; // 저장 결과 줄에도 같은 문구(automode.js showSaved, 2026-12-30)
   // 반자동: 기사 주소를 넣거나 본문을 붙여 넣으면 바로 알린다.
   const note = document.createElement('div');
   note.id = 'electionNote';

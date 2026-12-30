@@ -40,8 +40,7 @@ async function loadAccuracy() {
       + `<td>${c.completed ? '<span class="badge good">검토 완료</span>' : '<span class="muted">검토 중(미포함)</span>'}</td></tr>${errs}`;
   }).join('');
   $('accuracyRows').querySelectorAll('tr[data-id]').forEach(r => r.onclick = async () => {
-    const res = await fetch('/api/reviews/' + r.dataset.id);
-    await showReview(await res.json());
+    await showReview(await loadReview(r.dataset.id));
     $('resultPanel').scrollIntoView();
   });
 }

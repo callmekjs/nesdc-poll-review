@@ -325,6 +325,35 @@ async function mapThree(items, work) {
     }
     window.sheetButton?.(tr.querySelector('.autoopen'), openId || first.id);
     if (rulesOnly) aiButton(tr, rulesOnly, cell, '', model);
+    // 선거 문항(2026-12-30): 저장 결과에 AI 선거 문항 판단이 있으면 줄에 함께 보여 준다(옛 결과는 다시 판정 뒤에 생김).
+    if (first.election && window.electionVerdict) cell.insertAdjacentHTML('beforeend', `<div style="font-size:11px">${window.electionVerdict(first.election).html}</div>`);
+    if (first.rejudge) cell.insertAdjacentHTML('beforeend', `<br><span class="muted" style="font-size:11px">${first.rejudge.partial ? esc(first.rejudge.reason) : '최신 규칙으로 다시 판정함'}</span>`);
+  }
+  // 옛 판 결과 다시 판정(2026-12-30): 두 건씩 서버에 맡기고, 끝나면 그 줄을 새 결과로 다시 그린다. 실패하면 옛 결과를 그대로 둔다.
+  async function rejudgeRows(rows, model) {
+    let next = 0;
+    const one = async ({ tr, cell, olds }) => {
+      const line = document.createElement('div');
+      line.style.fontSize = '11px';
+      line.innerHTML = '<span class="muted">옛 판 결과 — 최신 규칙으로 다시 판정하는 중…</span>';
+      cell.append(line);
+      const ids = [...new Set(olds.map(o => o.id))];
+      let failed = '';
+      for (const id of ids) {
+        const r = await fetch('/api/reviews/' + id + '/rejudge', { method: 'POST' }).catch(() => null);
+        if (!r?.ok) failed = (await r?.json().catch(() => null))?.error || '서버 응답 없음';
+      }
+      if (!tr.isConnected) return;
+      try {
+        await showSaved(tr, cell, olds, model);
+      } catch {}
+      if (failed) cell.insertAdjacentHTML('beforeend', `<br><span class="muted" style="font-size:11px">최신 규칙 다시 판정 실패(옛 결과 그대로): ${esc(failed).slice(0, 120)}</span>`);
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(2, rows.length) }, async () => {
+        while (next < rows.length) await one(rows[next++]).catch(() => {});
+      })
+    );
   }
   // 남은 기사 이어서 검토(2026-12-15 담당자 요청): 상한에 걸렸거나 멈춘 뒤 남은 기사를, 기사 찾기(네이버·AI 검색)를 다시 하지 않고
   // 이미 찾은 목록 그대로 이어서 검토한다(찾기 토큰·시간 절약). 한 번에 검토하는 수는 같은 상한을 따른다.
@@ -791,7 +820,7 @@ async function mapThree(items, work) {
       lastRun = { articles, reviewLimit, surveys, model, pending: [], picked: true };
       // 이미 검토한 기사는 저장된 결과를 바로 보여 주고(AI·접속 안 함), 나머지는 담당자가 고를 때까지 기다린다.
       const rowOf = k => $('autoRows').querySelector(`tr[data-k="${k}"]`);
-      let stale = 0;
+      const staleRows = [];
       for (const [k, a] of articles.entries()) {
         const tr = rowOf(k),
           cell = tr.querySelector('.autostate'),
@@ -804,18 +833,11 @@ async function mapThree(items, work) {
             await showSaved(tr, cell, olds, model);
             // 옛 판 프로그램 결과(2026-12-30 담당자: "한 번 AI가 돌렸어도 지금 업데이트된 것이 다 적용되게"): 판정 규칙이 바뀐 뒤의 저장 결과는
             // 체크해 두어 [고른 기사 검토]로 최신 규칙으로 다시 판정한다. AI 답은 서버에 저장된 것을 다시 써 비용이 거의 없다.
-            if (olds.some(o => o.stale)) {
-              box.checked = true;
-              stale++;
-              tr.style.opacity = '';
-              cell.insertAdjacentHTML(
-                'beforeend',
-                '<br><span class="badge review">옛 판 결과</span> <span class="muted" style="font-size:11px">그 뒤 판정 규칙이 바뀌어 최신 규칙으로 다시 판정하도록 체크해 두었습니다(저장된 AI 답을 다시 써 비용 거의 없음)</span>'
-              );
-              continue;
-            }
             box.checked = false;
             box.dataset.reviewed = '1';
+            // 옛 판 프로그램 결과(2026-12-30 담당자: "이전에 AI 돌렸던 것도 선거 문항이 있는지 · 업데이트한 것을 다 적용"): 목록을 보여 준 뒤
+            // 서버가 저장된 PDF·본문·그림으로 최신 규칙(선거 문항 판단 포함) 다시 판정을 하고 줄을 새 결과로 바꾼다(아래 rejudgeRows).
+            if (olds.some(o => o.stale)) staleRows.push({ tr, cell, olds });
             continue;
           } catch {}
         }
@@ -835,7 +857,8 @@ async function mapThree(items, work) {
       $('autoRows').onchange = e => {
         if (e.target.classList.contains('autopick')) pickCount();
       };
-      status.textContent = `기사 ${articles.length}건을 찾았습니다. 검토할 기사를 왼쪽 칸에서 골라 [고른 기사 검토]를 누르세요.${stale ? ` 이미 검토한 기사 중 ${stale}건은 옛 판 규칙 결과라 다시 판정하도록 체크해 두었습니다.` : ''}`;
+      status.textContent = `기사 ${articles.length}건을 찾았습니다. 검토할 기사를 왼쪽 칸에서 골라 [고른 기사 검토]를 누르세요.${staleRows.length ? ` 이미 검토한 기사 중 ${staleRows.length}건은 옛 판 규칙 결과라 최신 규칙으로 다시 판정하는 중입니다(기사 사이트에 다시 접속하지 않음).` : ''}`;
+      rejudgeRows(staleRows, model);
     } catch (error) {
       status.className = 'error';
       status.textContent = '실패: ' + error.message;

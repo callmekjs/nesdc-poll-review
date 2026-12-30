@@ -33,6 +33,22 @@ function confirmInline(button, label, run, onArm) {
     }
   }, 10000);
 }
+// 저장된 검토 열기(2026-12-30 담당자: "AI가 검토한 부분이라도 업데이트한 것을 다 적용"): 옛 판 프로그램 결과(stale)면
+// 서버가 저장된 PDF·본문·그림으로 최신 규칙 다시 판정(선거 문항 판단 포함)을 한 뒤 새 결과를 돌려준다. 실패하면 옛 결과를 그대로 연다.
+async function loadReview(id) {
+  const response = await fetch('/api/reviews/' + id);
+  const data = await response.json();
+  if (!response.ok) throw Error(data.error || '검토 이력을 열지 못했습니다.');
+  if (!data.stale) return data;
+  const status = document.getElementById('status');
+  if (status) status.textContent = '옛 판 결과라 최신 규칙으로 다시 판정하는 중입니다(기사 사이트에 다시 접속하지 않음, 몇 초~1분)…';
+  try {
+    const again = await fetch('/api/reviews/' + id + '/rejudge', { method: 'POST' });
+    if (again.ok) return await again.json();
+  } catch {}
+  finally { if (status) status.textContent = ''; }
+  return data;
+}
 function esc(s) {
   return String(s ?? '').replace(
     /[&<>"']/g,
@@ -701,9 +717,7 @@ async function openSurveyTab(id, findingId = null) {
     return;
   }
   try {
-    const response = await fetch('/api/reviews/' + id);
-    if (!response.ok) throw Error();
-    const data = await response.json();
+    const data = await loadReview(id);
     if (serial === surveyTabSerial) {
       await showReview(data, {
         role: findingId ? 'statistics' : $('pdfRole').value,
@@ -1402,8 +1416,7 @@ async function loadHistory() {
     .forEach(
       b =>
         (b.onclick = async () => {
-          const r = await fetch('/api/reviews/' + b.dataset.id);
-          await showReview(await r.json());
+          await showReview(await loadReview(b.dataset.id));
         })
     );
 }
