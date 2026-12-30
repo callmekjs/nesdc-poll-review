@@ -48,17 +48,27 @@ export function koreaDate(value) {
 }
 
 // "제목 | 한국경제", "제목 - 연합뉴스"처럼 끝에 붙은 언론사 이름을 뗀다.
+// "제목 < 정치 < 기사본문 - 매일일보"처럼 사이트 위치 안내(분류 < 기사본문)도 뗀다(2026-12-30 담당자: 시트에 '< 정치< 기사본문'이 들어감).
+// '기사본문'·'전체기사' 같은 사이트 낱말은 언제나 떼고, 그 앞의 '< 분류' 꼬리는 사이트 낱말이 있었거나 '<'가 두 번 이상 이어질 때만 뗀다
+// (제목 속 '30%<40%' 같은 비교는 남김 — 숫자·%가 든 꼬리는 떼지 않음).
+const SITE_WORD = /^(?:기사\s?본문|기사\s?보기|전체\s?기사|뉴스\s?본문|본문)$/;
 export function cleanTitle(title, outlet) {
   let text = String(title || "").replace(/\s+/g, " ").trim()
     .replace(/\s*::[^:]{1,25}::\s*$/, "").trim(); // "제목 :: 공감언론 뉴시스 ::"
-  for (let i = 0; i < 2; i++) {
-    const tail = text.match(/\s+[|│:\-–—<]\s*([^|│:\-–—<]{1,25})$/);
-    if (!tail) break;
-    const word = tail[1].trim();
-    const isOutlet = (outlet && (word.includes(outlet) || outlet.includes(word))) || /(?:신문|일보|뉴스|방송|경제|타임즈|미디어|저널|투데이|헤럴드|데일리|TV|tv)$/.test(word);
-    if (!isOutlet) break;
+  let siteWord = false;
+  for (let i = 0; i < 4; i++) {
+    const tail = text.match(/(\s*)([|│:\-–—<＜])\s*([^|│:\-–—<＜]{1,25})$/);
+    if (!tail || tail.index === 0) break;
+    const word = tail[3].trim();
+    const isSite = SITE_WORD.test(word);
+    const isOutlet = Boolean(tail[1]) && ((outlet && (word.includes(outlet) || outlet.includes(word))) || /(?:신문|일보|뉴스|방송|경제|타임즈|미디어|저널|투데이|헤럴드|데일리|TV|tv)$/.test(word));
+    if (!isSite && !isOutlet) break;
+    if (isSite) siteWord = true;
     text = text.slice(0, tail.index).trim();
   }
+  const crumbs = text.match(/(?:\s*[<＜]\s*[^<＜]{1,25}){1,4}$/);
+  if (crumbs && crumbs.index > 0 && !/[\d%]/.test(crumbs[0]) && (siteWord || (crumbs[0].match(/[<＜]/g) || []).length >= 2))
+    text = text.slice(0, crumbs.index).trim();
   return text;
 }
 

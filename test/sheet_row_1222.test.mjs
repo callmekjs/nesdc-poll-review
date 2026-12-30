@@ -34,6 +34,14 @@ assert.equal(reviewCodes({ kind: "citation", findings: [f("check-agency", "누�
 assert.equal(cleanTitle("李 지지율 29.3% - 연합뉴스", "연합뉴스"), "李 지지율 29.3%");
 assert.equal(cleanTitle("與野 '3:2' 구도 - 여론 흐름", "동아일보"), "與野 '3:2' 구도 - 여론 흐름");
 assert.equal(cleanTitle("민주당 35%…[NBS] :: 공감언론 뉴시스 ::", ""), "민주당 35%…[NBS]");
+// 사이트 위치 안내 꼬리(2026-12-30 담당자: 시트에 '< 정치< 기사본문'이 들어감)
+assert.equal(cleanTitle("민주당 지지율 41% < 정치 < 기사본문 - 매일일보", "매일일보"), "민주당 지지율 41%");
+assert.equal(cleanTitle("민주당 지지율 41% < 정치< 기사본문", ""), "민주당 지지율 41%");
+assert.equal(cleanTitle("국힘 30%대 회복 < 정치 < 뉴스 < 기사본문 - 위키리크스한국", ""), "국힘 30%대 회복");
+assert.equal(cleanTitle("차기 대선 적합도 < 정치일반 < 정치 < 뉴스", ""), "차기 대선 적합도");
+assert.equal(cleanTitle("지지율 30%<40% 역전", ""), "지지율 30%<40% 역전");
+assert.equal(cleanTitle("與 < 野 격차 줄어", ""), "與 < 野 격차 줄어");
+assert.equal(cleanTitle("정당 지지도 조사 | 기사본문", ""), "정당 지지도 조사");
 assert.equal(koreaDate("2026-12-21T16:30:00Z"), "2026-12-22");
 assert.equal(koreaDate(""), "");
 
