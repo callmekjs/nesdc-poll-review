@@ -8,7 +8,7 @@ import { matchInitialByRule, maskedCandidates, applyInitialPicks, markUnmatched,
 import { aiCostItems } from "../lib/aibudget.mjs";
 
 export function registerAutoRoutes(app, ctx) {
-  const { uploaded, isPdf, pdfExtract, pickModel, db, fetchResponses, aiLedger, logError, naverStatus, failRequest, captureUrl, safeUrl, pairInitialWithAi } = ctx;
+  const { ruleFingerprint = null, uploaded, isPdf, pdfExtract, pickModel, db, fetchResponses, aiLedger, logError, naverStatus, failRequest, captureUrl, safeUrl, pairInitialWithAi } = ctx;
 // 자동·반자동 모드(12-14 담당자 요청으로 기본 켜짐). 끄려면 NESDC_AUTO_MODE=0.
 const autoModeOn = () => process.env.NESDC_AUTO_MODE !== "0";
 const AUTO_REVIEW_LIMIT = Number(process.env.NESDC_AUTO_REVIEW_LIMIT) || 50; // 한 번에 검토할 기사 수 상한
@@ -176,9 +176,10 @@ app.post("/api/auto/reviewed", (req, res) => {
   const wanted = new Set((Array.isArray(req.body?.urls) ? req.body.urls : []).slice(0, 2000).map(sameUrl).filter(Boolean));
   const found = {};
   if (number && wanted.size) {
-    for (const row of db.prepare("SELECT id, created_at, article_url FROM reviews WHERE registration_number=? AND article_url IS NOT NULL ORDER BY created_at DESC").all(number)) {
+    for (const row of db.prepare("SELECT id, created_at, article_url, rule_version FROM reviews WHERE registration_number=? AND article_url IS NOT NULL ORDER BY created_at DESC").all(number)) {
       const key = sameUrl(row.article_url);
-      if (wanted.has(key) && !found[key]) found[key] = { id: row.id, created_at: row.created_at };
+      // stale: 지금 판정 프로그램과 다른 판으로 검토한 결과(2026-12-30) — 화면이 다시 판정 대상으로 체크해 둔다.
+      if (wanted.has(key) && !found[key]) found[key] = { id: row.id, created_at: row.created_at, stale: Boolean(ruleFingerprint) && row.rule_version !== ruleFingerprint };
     }
   }
   res.json({ reviewed: found });

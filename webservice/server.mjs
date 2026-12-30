@@ -9,13 +9,13 @@ import { findCareerLines, readBodyLimited } from "./lib/careers.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { spawn } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
-import { mkdir, writeFile, readFile, rm, statfs } from "node:fs/promises";
+import { mkdir, writeFile, readFile, readdir, rm, statfs } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { checkArticleUrl, DEFAULT_CHECKLISTS } from "./lib/highlight.mjs";
 import { NOISE_SELECTORS, bodyLooksWrong, readArticleInPage, trimArticleHead, trimArticleTail } from "./lib/articletext.mjs";
 import { reviewSources, applyAiSuggestions } from "./lib/review.mjs";
-import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, pairInitialWithAi, recheckMissingWithAi, groundedArticleQuote, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_VERSION,
+import { suggestEvidence, suggestNumericEvidence, confirmNumbersWithAi, pairInitialWithAi, recheckMissingWithAi, groundedArticleQuote, rescueModel, checkCareersWithAi, readImagesWithAi, readTablePagesWithAi, PAGE_READ_KEY,
   MODEL_CHOICES, defaultModel, currentModel, pickModel, withModel, fetchResponses } from "./lib/ai.mjs";
 import { articleKey, naverReady } from "./lib/automode.mjs";
 import { addAiPageCells } from "./lib/aipages.mjs";
@@ -43,6 +43,7 @@ import { registerSheetRoutes } from "./routes/sheet.mjs";
 import { registerFeedbackRoutes } from "./routes/feedback.mjs";
 import { registerRecordRoutes } from "./routes/records.mjs";
 import { registerAutoRoutes } from "./routes/auto.mjs";
+import { installAiAnswerCache } from "./lib/aicache.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const dataDir = process.env.NESDC_DATA_DIR || join(root, "data");
@@ -119,6 +120,17 @@ const app = express();
 const authProblem = passwordProblem();
 if (authProblem) { console.error(authProblem); process.exit(1); }
 const RULE_VERSION = "review-2";
+// 판정 프로그램 지문(2026-12-30 담당자: "업데이트된 것이 다 적용되게"): 판정에 쓰는 코드(lib·routes·server.mjs·PDF 읽기)의 내용으로 만든다.
+// 검토 결과마다 이 지문을 남겨(reviews.rule_version), 자동 모드가 옛 판 프로그램 결과를 알아보고 다시 판정하게 한다.
+// 화면(public)만 바꾼 배포는 지문이 그대로라 다시 판정하지 않는다.
+const RULE_FINGERPRINT = await (async () => {
+  const hash = createHash("sha256");
+  const files = ["server.mjs", "extract_pdf.py",
+    ...(await readdir(join(root, "lib"))).filter(n => /\.(?:mjs|js|json|py)$/.test(n)).sort().map(n => `lib/${n}`),
+    ...(await readdir(join(root, "routes"))).filter(n => n.endsWith(".mjs")).sort().map(n => `routes/${n}`)];
+  for (const name of files) hash.update(name).update("\0").update(await readFile(join(root, name)).catch(() => Buffer.alloc(0)));
+  return `${RULE_VERSION}+${hash.digest("hex").slice(0, 12)}`;
+})();
 // 네이버 상태(2026-12-14): 로그인 없이 웹 서버의 네이버 키가 쓰이는지 확인하려고 상태 확인 주소 머리말에 됨·안 됨만 적는다.
 // 키 값은 절대 내보내지 않는다. 이름에 NAVER가 든 설정 '이름'만(오타 확인용), 마지막 검색 결과(건수·HTTP 번호)만.
 // 네이버 마지막 호출 결과(자동 모드 창구 routes/auto.mjs가 바꾸고 /healthz가 읽는다 — 그래서 상자에 담아 함께 본다)
@@ -134,7 +146,7 @@ measureDisk(); setInterval(measureDisk, 60_000).unref();
 app.get("/healthz", (_req, res) => res.set({
   "X-NESDC-Disk": diskHealth,
   "X-NESDC-Naver": naverHealth(),
-  "X-NESDC-Rule-Version": RULE_VERSION,
+  "X-NESDC-Rule-Version": RULE_FINGERPRINT,
   "X-NESDC-Revision": process.env.RAILWAY_GIT_COMMIT_SHA || RULE_VERSION,
   "Cache-Control": "no-store",
 }).type("text/plain").send("ok"));
@@ -181,6 +193,8 @@ function uploaded(input, label) {
 const extractCache = new Map();
 const extractCacheDir = join(dataDir, "extract-cache");
 await mkdir(extractCacheDir, { recursive: true });
+// AI 답 저장소(lib/aicache.mjs): 같은 질문이면 저장한 답을 다시 써서, 옛 기사를 최신 규칙으로 다시 판정해도 AI 비용이 들지 않게 한다.
+if (process.env.NESDC_AI_ANSWER_CACHE !== "0") installAiAnswerCache({ dir: extractCacheDir, base: (process.env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "") });
 const extractorVersion = createHash("sha256").update("utf8-stream-v1").update(await readFile(join(root, "extract_pdf.py"))).digest("hex").slice(0, 12);
 async function pdfExtract(file) {
   if (extractCache.has(file.sha256)) return structuredClone(extractCache.get(file.sha256));
@@ -507,7 +521,7 @@ const isPdf = file => file.raw.subarray(0, 5).equals(Buffer.from("%PDF-"));
 // 같은 PDF를 다시 검토할 때는 AI를 다시 부르지 않는다.
 function aiPageCache(file) {
   const model = currentModel();
-  const path = page => join(extractCacheDir, `${file.sha256}-aipage-${page}-${model.replace(/[^\w.-]/g, "_")}-${PAGE_READ_VERSION}.json`);
+  const path = page => join(extractCacheDir, `${file.sha256}-aipage-${page}-${model.replace(/[^\w.-]/g, "_")}-${PAGE_READ_KEY}.json`);
   return { get: async page => JSON.parse(await readFile(path(page), "utf8")), set: (page, tables) => writeFile(path(page), JSON.stringify(tables)) };
 }
 
@@ -673,7 +687,7 @@ app.get("/api/models", (_req, res) => res.json({ default: defaultModel(), choice
 
 // 검토 진행 상황(2026-11-27): 화면이 보낸 진행 번호로 지금 하고 있는 단계와 걸린 시간을 알려 준다(1초마다 물어봄).
 const progress = new Map();
-const { compareInitialRules, finishInitial, compareInitialAi, readInitialArticle } = registerAutoRoutes(app, { uploaded, isPdf, pdfExtract, pickModel, db, fetchResponses, aiLedger, logError, naverStatus, failRequest, captureUrl, safeUrl, pairInitialWithAi });
+const { compareInitialRules, finishInitial, compareInitialAi, readInitialArticle } = registerAutoRoutes(app, { ruleFingerprint: RULE_FINGERPRINT, uploaded, isPdf, pdfExtract, pickModel, db, fetchResponses, aiLedger, logError, naverStatus, failRequest, captureUrl, safeUrl, pairInitialWithAi });
 app.get("/api/progress/:id", (req, res) => {
   const entry = progress.get(req.params.id);
   res.set("Cache-Control", "no-store").json(entry ? { elapsed: Math.round((performance.now() - entry.started) / 1000), active: [...entry.active.keys()], preview: Boolean(entry.preview) } : { unknown: true });
@@ -828,7 +842,7 @@ app.post("/api/reviews", async (req, res) => {
       const insert = db.prepare("INSERT INTO reviews (id, created_at, registration_number, article_url, article_sha256, kind, model, rule_version, result_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
       db.exec("BEGIN");
       try {
-        for (const result of results) insert.run(result.id, result.created_at, result.registration_number, article.url || (articleUploads.articlePdf ? pdfSource : null) || null, articleHash, kind, result.ai.model, RULE_VERSION, store.packResult(result));
+        for (const result of results) insert.run(result.id, result.created_at, result.registration_number, article.url || (articleUploads.articlePdf ? pdfSource : null) || null, articleHash, kind, result.ai.model, RULE_FINGERPRINT, store.packResult(result));
         db.exec("COMMIT");
       } catch (error) { db.exec("ROLLBACK"); throw error; }
     } catch (error) {
@@ -900,10 +914,10 @@ app.post("/api/reviews/:id/ai", async (req, res) => {
     }
     // 같은 그림에서 다른 조사 탭이 일치를 확인한 숫자는 이 탭에서 연보라(함께 실린 다른 조사 값)로 둔다(처음 검토와 같음).
     if (updated.length > 1) markSiblingImageValues(updated.map((u, k) => ({ findings: u.findings, number: profiles[k].number })));
-    const write = db.prepare("UPDATE reviews SET result_json=?, model=? WHERE id=?");
+    const write = db.prepare("UPDATE reviews SET result_json=?, model=?, rule_version=? WHERE id=?");
     db.exec("BEGIN");
     try {
-      updated.forEach((u, k) => { if (members[k].result.ai?.reason === "rules_only") write.run(store.packResult(u), u.ai.model || aiModel, members[k].id); });
+      updated.forEach((u, k) => { if (members[k].result.ai?.reason === "rules_only") write.run(store.packResult(u), u.ai.model || aiModel, RULE_FINGERPRINT, members[k].id); });
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
     recordAiCost(updated.filter((_, k) => members[k].result.ai?.reason === "rules_only"), "ai_button");

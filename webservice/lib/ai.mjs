@@ -564,6 +564,8 @@ const PAGE_SCHEMA = { type: "object", additionalProperties: false, required: ["t
     } } },
   } } },
 } };
+// 쪽 읽기 저장 답의 판(2026-12-30): 지시문·답 모양을 고치면 판이 저절로 바뀌어 새로 읽는다(버전 숫자를 올리는 것을 잊어도).
+export const PAGE_READ_KEY = `${PAGE_READ_VERSION}-${createHash("sha256").update(PAGE_SYSTEM).update(JSON.stringify(PAGE_SCHEMA)).digest("hex").slice(0, 8)}`;
 
 // images: [{page, images: [png(base64) 전체, 조각…]}] → { state, model, pages: [{page, state, tables}], usage }
 export async function readTablePagesWithAi(images) {

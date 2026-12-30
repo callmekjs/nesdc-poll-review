@@ -335,7 +335,6 @@ async function mapThree(items, work) {
     $('autoMore').hidden = true;
     let done = 0,
       fresh = 0,
-      reused = 0,
       serverGone = false;
     const pending = [];
     const rowOf = k => $('autoRows').querySelector(`tr[data-k="${k}"]`);
@@ -398,20 +397,8 @@ async function mapThree(items, work) {
         if (c) c.textContent = serverGone ? '검토 안 함(서버 멈춤)' : '검토 안 함(멈춤)';
         continue;
       }
-      // 이 기사를 찾은 조사 모두가 이미 이 기사를 검토했으면 저장 결과만 보여 준다(2026-12-14 담당자: 비용). 일부만 했으면 함께 새로 검토한다.
-      const olds = a.which.map(s => surveys[s].before[key]);
-      if (olds.every(Boolean)) {
-        const tr = rowOf(k),
-          cell = tr.querySelector('.autostate');
-        try {
-          await showSaved(tr, cell, olds, model);
-          reused++;
-          done++;
-          continue;
-        } catch (error) {
-          /* 저장 결과를 못 열면 새로 검토한다 */
-        }
-      }
+      // 다시 검토(2026-12-30 고침): 여기 오는 기사는 모두 담당자가 체크한 기사다. 이미 검토한 기사도 체크했으면 새로 검토한다
+      // (예전엔 저장 결과만 다시 보여 줘 12-24 '다시 검토'가 실제로는 안 됐다). 같은 질문의 AI 답은 서버가 저장해 둔 것을 써서 비용이 거의 없다.
       // 주제가 다른 기사(2026-12-16 담당자 결정: 정당 지지도·차기 대선 후보·차기 총선 기사만 자동 검토)는 검토하지 않고 직접 확인으로.
       // 이미 구글 시트에 적힌 기사 표시(2026-12-23 담당자): 시트를 한 번 읽어 주소·제목이 같은 기사에 '시트에 있음'을 붙이고, [모두 고르기]에서 뺀다(직접 체크하면 검토 가능).
       // 기사 골라 검토(2026-12-16 담당자 요청): 담당자가 직접 고른 기사는 주제·지정일시 표시가 있어도 검토한다(목록에 미리 알려 둠).
@@ -530,7 +517,7 @@ async function mapThree(items, work) {
       }
     }
     ctx.pending = pending;
-    status.textContent = `${serverGone ? '검토 서버가 3분 넘게 멈춰 중단(서버가 켜지면 [남은 기사 이어서 검토])' : autoStop ? '멈춤' : '자동 검토 끝'} · 이번에 ${ks.length}건 중 ${done}건 검토${reused ? `(이미 검토한 ${reused}건은 저장된 결과)` : ''}${pending.length ? ` · 남은 기사 ${pending.length}건` : ''} · 모두 "자동 검토 · 사람 확인 전" 결과입니다.`;
+    status.textContent = `${serverGone ? '검토 서버가 3분 넘게 멈춰 중단(서버가 켜지면 [남은 기사 이어서 검토])' : autoStop ? '멈춤' : '자동 검토 끝'} · 이번에 ${ks.length}건 중 ${done}건 검토${pending.length ? ` · 남은 기사 ${pending.length}건` : ''} · 모두 "자동 검토 · 사람 확인 전" 결과입니다.`;
     if (pending.length) {
       const b = $('autoMore');
       b.hidden = false;
@@ -804,6 +791,7 @@ async function mapThree(items, work) {
       lastRun = { articles, reviewLimit, surveys, model, pending: [], picked: true };
       // 이미 검토한 기사는 저장된 결과를 바로 보여 주고(AI·접속 안 함), 나머지는 담당자가 고를 때까지 기다린다.
       const rowOf = k => $('autoRows').querySelector(`tr[data-k="${k}"]`);
+      let stale = 0;
       for (const [k, a] of articles.entries()) {
         const tr = rowOf(k),
           cell = tr.querySelector('.autostate'),
@@ -814,6 +802,18 @@ async function mapThree(items, work) {
         if (olds.every(Boolean)) {
           try {
             await showSaved(tr, cell, olds, model);
+            // 옛 판 프로그램 결과(2026-12-30 담당자: "한 번 AI가 돌렸어도 지금 업데이트된 것이 다 적용되게"): 판정 규칙이 바뀐 뒤의 저장 결과는
+            // 체크해 두어 [고른 기사 검토]로 최신 규칙으로 다시 판정한다. AI 답은 서버에 저장된 것을 다시 써 비용이 거의 없다.
+            if (olds.some(o => o.stale)) {
+              box.checked = true;
+              stale++;
+              tr.style.opacity = '';
+              cell.insertAdjacentHTML(
+                'beforeend',
+                '<br><span class="badge review">옛 판 결과</span> <span class="muted" style="font-size:11px">그 뒤 판정 규칙이 바뀌어 최신 규칙으로 다시 판정하도록 체크해 두었습니다(저장된 AI 답을 다시 써 비용 거의 없음)</span>'
+              );
+              continue;
+            }
             box.checked = false;
             box.dataset.reviewed = '1';
             continue;
@@ -835,7 +835,7 @@ async function mapThree(items, work) {
       $('autoRows').onchange = e => {
         if (e.target.classList.contains('autopick')) pickCount();
       };
-      status.textContent = `기사 ${articles.length}건을 찾았습니다. 검토할 기사를 왼쪽 칸에서 골라 [고른 기사 검토]를 누르세요.`;
+      status.textContent = `기사 ${articles.length}건을 찾았습니다. 검토할 기사를 왼쪽 칸에서 골라 [고른 기사 검토]를 누르세요.${stale ? ` 이미 검토한 기사 중 ${stale}건은 옛 판 규칙 결과라 다시 판정하도록 체크해 두었습니다.` : ''}`;
     } catch (error) {
       status.className = 'error';
       status.textContent = '실패: ' + error.message;
